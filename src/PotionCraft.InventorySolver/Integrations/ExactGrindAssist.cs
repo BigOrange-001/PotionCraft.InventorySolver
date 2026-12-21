@@ -39,7 +39,7 @@ internal sealed class ExactGrindAssist
     internal string Execute(bool enabled, RecipeStep? step, WorldSnapshot? world, SearchRequest? probe, out bool completed)
     {
         completed = false;
-        if (!RuntimeReadiness.InputReady) return "等待游戏输入与场景就绪。";
+        if (!RuntimeReadiness.GameReady) return "等待游戏输入与场景就绪。";
         if (!GameUiState.InAlchemy) return "请回到局内炼金室后操作。";
         return ExecuteReady(enabled, step, world, probe, out completed);
     }

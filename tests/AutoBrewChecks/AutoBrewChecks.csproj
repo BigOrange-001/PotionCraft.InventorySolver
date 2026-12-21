@@ -7,6 +7,8 @@
     <Compile Include="../../src/PotionCraft.InventorySolver/Snapshotting/MaterialRevision.cs" Link="MaterialRevision.cs" />
     <ProjectReference Include="../../src/PotionCraft.InventorySolver.Core/PotionCraft.InventorySolver.Core.csproj" />
     <Compile Include="../../src/PotionCraft.InventorySolver/Planning/AutoBrewGuard.cs" Link="AutoBrewGuard.cs" />
+    <Compile Include="../../src/PotionCraft.InventorySolver/Planning/VortexRecovery.cs" Link="VortexRecovery.cs" />
+    <Compile Include="../../src/PotionCraft.InventorySolver/Integrations/GrindAssistPolicy.cs" Link="GrindAssistPolicy.cs" />
     <Compile Include="../../src/PotionCraft.InventorySolver/Integrations/ProbeInput.cs" Link="ProbeInput.cs" />
     <Compile Include="../../src/PotionCraft.InventorySolver/Integrations/CrystalTransfer.cs" Link="CrystalTransfer.cs" />
   </ItemGroup>

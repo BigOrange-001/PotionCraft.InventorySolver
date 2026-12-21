@@ -353,11 +353,11 @@ internal sealed partial class SolverController : IDisposable
         ShowChoice(panel, request, index);
     }
 
-    private void ShowChoice(InventoryPanel panel, SearchRequest request, int index)
+    private void ShowChoice(InventoryPanel panel, SearchRequest request, int index, int completed = 0)
     {
         _choice = index;
         var plan = _choices[index].Plan;
-        panel.SetPlan(plan, request.Snapshot);
+        panel.SetPlan(plan, request.Snapshot, completed);
         panel.SetAlternatives(_choices, index);
         _publishedStatus = PlanSummary.Status(plan);
         _stockWarning = false;

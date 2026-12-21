@@ -101,6 +101,57 @@ resumed.Check(Pot(1,2,"Healing",3), 1, true);
 Reject(() => resumed.Check(Pot(1,1), 1, false), "resume prefix reset");
 Check(ProbeInput.StirInput(.25f,.25f,1,.01f,1) == 0, "queued motion prevents overstir");
 Check(ProbeInput.PourInput(.001f, f => .01f + f) == 0, "ladle minimum would overshoot");
+foreach (var dt in new[] { 1f / 240, 1f / 60, 1f / 15, .25f })
+foreach (var heat in new[] { 1f, .45f, .000001f })
+{
+    var rate = ProbeInput.CoolingRate(heat, dt, false, false, false);
+    Check(Math.Clamp(heat - rate * dt, 0f, 1f) == 0, "cool residual heat in a single update");
+}
+Check(ProbeInput.CoolingRate(1, .02f, true, false, false) == 0 &&
+    ProbeInput.CoolingRate(1, .02f, false, true, false) == 0 &&
+    ProbeInput.CoolingRate(1, .02f, false, false, true) == 0, "retain heat during lock, flight or vortex attraction");
+Check(ProbeInput.CoolingRate(1, 0, false, false, false) == 0 &&
+    ProbeInput.CoolingRate(0, .02f, false, false, false) == 0, "paused or cold pot");
+
+// Two-key cubic approximation of the local ladle curve. Reproduce the game's
+// update order, including the loss of the speed bonus on the final ticks.
+static float LadleSpeed(float x) => .04f + x * (.024505f + x * (1.297375f + x * .63812f));
+static (float Seconds, float Error, bool Accelerated) PourTrial(float target, float swamp, bool fast, params float[] frames)
+{
+    var radius = target + 2.5f;
+    var initialRadius = radius;
+    var held = 0f;
+    var elapsed = 0f;
+    var boosted = false;
+    for (var tick = 0; tick < 100000; tick++)
+    {
+        var dt = frames[tick % frames.Length];
+        var left = target - (initialRadius - radius);
+        var input = fast ? ProbeInput.AutoPourInput(left, dt * swamp, 6, .05f, LadleSpeed)
+            : ProbeInput.PourInput(left, x => LadleSpeed(x) * dt * swamp);
+        if (input == 0) return (elapsed, left, boosted);
+        held = input > .95f ? held + dt : 0;
+        boosted |= held > 1;
+        radius -= Math.Min(6, LadleSpeed(input) + Math.Max(0, held - 1)) * dt * swamp;
+        elapsed += dt;
+    }
+    throw new Exception("pour did not finish");
+}
+foreach (var distance in new[] { 17.6355267f, 20.97609f })
+{
+    var old = PourTrial(distance, 1, false, 1f / 240);
+    var fast = PourTrial(distance, 1, true, 1f / 240);
+    Check(old.Seconds > 18 && fast.Seconds < 6 && fast.Accelerated && Math.Abs(fast.Error) < .0001f,
+        "long pour accelerates, then lands at the planned radius");
+    Console.WriteLine($"Pour simulation {distance:F2} units: {old.Seconds:F2}s -> {fast.Seconds:F2}s, error={fast.Error:F6}");
+}
+foreach (var distance in new[] { .00002f, .003f, .734966f, 1.25358868f, 12.5335741f, 20.97609f })
+foreach (var swamp in new[] { .15f, 1f })
+{
+    var result = PourTrial(distance, swamp, true, 1f / 144, 1f / 30, 1f / 60, 1f / 15);
+    Check(Math.Abs(result.Error) <= .0015f, "precise partial pour with varying frame times and swamp slowdown");
+}
+Check(PourTrial(20.97609f, .15f, true, 1f / 60).Seconds > 18, "a slow but valid pour can exceed the old timeout");
 Check(!ProbeInput.NeedsSalt(2,2,2,2), "stop after last grain");
 Reject(() => ProbeInput.NeedsSalt(2,1,2,1), "salt stock mismatch");
 
@@ -259,6 +310,88 @@ Check(secondSlice.Diagnostics is { CheckpointStates: > 0, ResumedSlices: 1, Fron
 // Continue the seed along a real straight-line recipe instead of only
 // asserting that an empty time slice can be resumed.
 var east = new EffectTarget("Water/East", "East", "East", new Point2(1, 0), 0, EffectDiscovery.Known);
+var recoveryBefore = passed;
+var ice = new RecipeStep("Icefruit", "", 6.66934374E-09f, "", default(Point2));
+Check(GrindAssistPolicy.AtTarget(ice, 0) && GrindAssistPolicy.AtTarget(root, 0), "fresh Icefruit roundoff needs no grinding");
+Check(!GrindAssistPolicy.AtTarget(ice, .01f) && !GrindAssistPolicy.AtTarget(ice, float.NaN) &&
+    !GrindAssistPolicy.AtTarget(flower, 0), "do not skip real grinding or ignore an overground stack");
+Check(GrindAssistPolicy.AtTarget(new RecipeStep("Icefruit", "", 1e-6f, "", null), 0) &&
+    !GrindAssistPolicy.AtTarget(new RecipeStep("Icefruit", "", 1.1e-6f, "", null), 0), "same boundary as native grind assist");
+
+// A pulse leaves the same amount of path, but the entire curve has moved.
+// Only the original flower was spent. No further ingredients are in inventory.
+var pulse = new RecipeStep("pulse", "", 0, "", new Point2(.5f,0), RecipeAction.VortexPulse,
+    targetHeat: .52f, expectedRemainingPathLength: .6403f);
+var shortStir = new RecipeStep("", "", 0, "", east.Position, RecipeAction.Stir, travelDistance: .5f,
+    stirToEnd: false, expectedRemainingPathLength: .1403f);
+var driftPlan = new RecipePlan(1, east.Id, new[] { flower, pulse, shortStir, Collect("East") }, "", usesVortex:true);
+var driftGuard = new AutoBrewGuard(driftPlan, Pot(), 0);
+var drifted = Pot(1, x:.43728f, tail:.6403f);
+var prior = State(Pot(), 1, 0);
+var liveTail = new Polyline(new Point2[] { default, new(.64f, 0), new(.6403f, 0) });
+var liveRequest = new SearchRequest(world, State(drifted,0,0), east, .002f, liveTail, true, false, "live", allowVortex:true);
+Check(driftGuard.NeedsVortexRecovery(drifted, 2) && !driftGuard.NeedsVortexRecovery(drifted, 1) &&
+    !driftGuard.NeedsVortexRecovery(Pot(1,x:.5f,tail:.64f), 2), "recover only a displaced vortex boundary");
+Reject(() => driftGuard.Check(drifted, 2, false), "prior stop cannot be silently accepted");
+var recovered = VortexRecovery.Recover(liveRequest, driftPlan, 2, 1f/240, default)!.Plan;
+Check(recovered.Steps.Count == 4 && recovered.Steps[0] == flower && recovered.IngredientCount == 1 &&
+    recovered.Steps[1].ExpectedPosition!.Value.DistanceTo(drifted.Position) < .00001f &&
+    Math.Abs(recovered.Steps[2].TravelDistance - .56272f) < .0001f &&
+    Math.Abs(recovered.Steps[2].ExpectedRemainingPathLength!.Value - .07758f) < .0001f, "slide along actual remaining curve");
+var fixedGuard = new AutoBrewGuard(recovered, Pot(), 0);
+fixedGuard.Check(drifted, 2, false);
+fixedGuard.Check(drifted, 2, true);
+fixedGuard.Check(Pot(1,touching:"East",tier:3,x:1,tail:.07758f), 3, true);
+Reject(() => fixedGuard.Check(Pot(1,touching:"East",tier:2,x:1,tail:.07758f), 3, true), "no downgrade after rebinding");
+Check(PlanExecutionGuard.IsConsistent(liveRequest.Snapshot, prior, recovered, "East", false, out var driftReason) &&
+    driftReason.Length == 0, "recovery does not charge for the first ingredient twice");
+var noPath = new SearchRequest(world, State(drifted,0,0), east, .002f, Polyline.Empty, false, false, "missing", allowVortex:true);
+Check(VortexRecovery.Recover(noPath, driftPlan, 2, 1f/60, default) == null, "missing path cannot be invented");
+var exitStep = new RecipeStep("vortex:one", "", 0, "", east.Position, RecipeAction.Vortex);
+var arrived = new RecipePlan(1, east.Id, new[] { exitStep, Collect("East") }, "", usesVortex:true);
+var exitGuard = new AutoBrewGuard(arrived, Pot(), 0);
+var overshoot = Pot(x:1.06272f);
+Check(exitGuard.NeedsVortexRecovery(overshoot, 1) &&
+    !exitGuard.NeedsVortexRecovery(Pot(touching:"East",tier:3,x:1.06272f), 1), "prefer live tier at collection");
+var fromExit = new SearchRequest(world, State(overshoot,0,0), east, .002f, Polyline.Empty, true, false, "exit", allowVortex:true);
+var radial = VortexRecovery.Recover(fromExit, arrived, 1, 1f/60, default)!.Plan;
+Check(radial.Steps.Count == 3 && radial.Steps[1].Action == RecipeAction.Pour &&
+    Math.Abs(radial.Steps[1].TravelDistance - .06272f) < .0001f, "add a short radial correction at portal exit");
+var undershoot = VortexRecovery.Recover(liveRequest, arrived, 1, 1f/60, default)!.Plan;
+Check(undershoot.Steps.Count == 3 && undershoot.Steps[1].Action == RecipeAction.Stir &&
+    Math.Abs(undershoot.Steps[1].TravelDistance - .56272f) < .0001f, "use existing path when a pulse stops just short");
+var unavailable = new RecipePlan(1, east.Id, new[] { exitStep, flower, Collect("East") }, "");
+Check(VortexRecovery.Recover(fromExit, unavailable, 1, 1f/60, default) == null, "respect stock on the unspent suffix");
+
+// Two successive finite heats with a partial stir in between. The second
+// heat is deliberately off by .005 and must be corrected at the actual fps.
+var swirl = new VortexDefinition("spin", default, default, 1.3f, new Point2(-5,0));
+var spinMap = new MapGeometry(78, new Bounds2(-12,-12,12,12), Array.Empty<ZoneShape>(), vortexes:new[]{swirl});
+var spinWorld = new WorldSnapshot(spinMap, world.Physics, world.Tiers, world.Ingredients, default, 0, 0);
+var spinSim = new BrewingSimulator(spinMap, world.Physics, allowVortex:true);
+var spinPath = new Polyline(new Point2[] { default, new(2.5f,0) });
+foreach (var frame in new[] { 1f/60, 1f/240 })
+{
+    var fromSpin = Pot(1, x:.43728f, tail:2.5f, vortex:true);
+    var secondStart = fromSpin.Position + new Point2(.5f,0);
+    var secondEnd = spinSim.SimulateHeatPulse(secondStart,0,1,.215f,frame).Position;
+    var goal = new EffectTarget("Water/Spin","Spin","Spin",secondEnd + new Point2(2,0),0,EffectDiscovery.Known);
+    var repeat = new SearchRequest(spinWorld,State(fromSpin,0,0),goal,.0002f,spinPath,true,false,"twice",allowVortex:true);
+    var nextHeat = new RecipeStep("pulse","",0,"",secondEnd,RecipeAction.VortexPulse,targetHeat:.21f);
+    var finish = new RecipeStep("","",0,"",goal.Position,RecipeAction.Stir,travelDistance:2);
+    var twice = new RecipePlan(1,goal.Id,new[] { flower,pulse,shortStir,nextHeat,finish,Collect("Spin") },"",usesVortex:true);
+    var adjusted = VortexRecovery.Recover(repeat,twice,2,frame,default)?.Plan;
+    Check(adjusted != null && adjusted.Steps.Count == 6 && Math.Abs(adjusted.Steps[3].TargetHeat - .215f) < .00001f &&
+        adjusted.Steps[3].ExpectedPosition!.Value.DistanceTo(secondEnd) < .0002f &&
+        Math.Abs(adjusted.Steps[3].ExpectedRemainingPathLength!.Value - 2) < .0001f, "second pulse corrected at dt=" + frame);
+    var reboundGuard = new AutoBrewGuard(adjusted!, Pot(), 0);
+    var afterPulse = new BrewSnapshot(secondEnd, 0, 1, 0, 1, "", 0, "", 0, fromSpin.UsedComponents, Array.Empty<string>(),
+        new BrewMotion(2,inVortex:true));
+    reboundGuard.Check(afterPulse,4,true);
+    Check(!reboundGuard.NeedsVortexRecovery(afterPulse,4), "corrected pulse does not immediately re-trigger");
+}
+var recoveryChecks = passed - recoveryBefore;
+
 var reachable = new SearchRequest(world, initial, east, .5f, new Polyline(new[] { default(Point2) }), false, false, "reachable");
 var brewing = new HybridAStarSearch();
 brewing.Search(reachable, new SearchOptions(0, lane: SearchLane.Economy, memoryMiB: 16));
@@ -271,4 +404,4 @@ using (var session = new SearchSession())
     session.Start(fixture, new SearchOptions(5));
     Check(session.DeadlineReached && session.Poll() == null && !session.IsRunning, "expired search cannot start");
 }
-Console.WriteLine($"PASS {passed} checks including {budgetBefore - crystalsBefore} crystal/queue and {passed - budgetBefore} budget/UI checks.");
+Console.WriteLine($"PASS {passed} checks including {budgetBefore - crystalsBefore} crystal/queue, {recoveryChecks} grind/vortex and {passed - budgetBefore - recoveryChecks} budget/UI checks.");

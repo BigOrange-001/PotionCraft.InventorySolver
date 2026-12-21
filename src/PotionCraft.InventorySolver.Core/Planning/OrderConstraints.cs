@@ -45,7 +45,7 @@ public sealed class OrderConstraints
     public string? InitialViolation(GameSnapshot state, EffectTarget target, bool respectOrder)
     {
         if (respectOrder && state.Order != null && state.Order.DesiredEffectIds.Count > 0 && !state.Order.DesiredEffectIds.Contains(target.EffectId))
-            return "所选药效不在顾客可接受目标中；手动配药可关闭“遵守顾客限制”。";
+            return $"顾客不接受「{target.Name}」。自行配药请取消勾选「遵守顾客限制」。";
         var used = state.Brew!.UsedComponents;
         if (_requirements.Where(r => r.Type == "QuestRequirementPotionQuality").Select(r => r.Amount).Distinct().Count() > 1)
             return "必须条件要求多个互相冲突的精确等级。";

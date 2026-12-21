@@ -1,9 +1,12 @@
 using System;
 using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
 using PotionCraft.ManagersSystem;
 using PotionCraftInventorySolver.Core.Model;
 using PotionCraftInventorySolver.Core.Planning;
 using PotionCraftInventorySolver.Core.Simulation;
+using PotionCraftInventorySolver.GameAccess;
 using PotionCraftInventorySolver.Integrations;
 using PotionCraftInventorySolver.Snapshotting;
 using UnityEngine;
@@ -16,6 +19,8 @@ internal sealed partial class SolverController
     private NativeProbeDriver? _brewDriver;
     private BrewTakeover? _takeover;
     private AutoBrewGuard? _brewGuard;
+    private Task<SearchCandidate?>? _vortexRecovery;
+    private CancellationTokenSource? _recoveryCancellation;
     private int _brewIndex;
     private float _brewStart;
     internal bool AutoBrewActive => _brewDriver != null;
@@ -46,11 +51,13 @@ internal sealed partial class SolverController
                 var current = _reader.Capture();
                 if (index == 0 && !Matches(current, request))
                     throw new InvalidOperationException("锅、库存或目标已变化，请重新求解");
-                if (!PlanStillValid(current, request, plan, out var reason) || reason.Length > 0)
+                // Recovery can replace the remaining commands between ticks.
+                var active = panel.Plan ?? throw new InvalidOperationException("当前路线已被替换");
+                if (!PlanStillValid(current, request, active, out var reason) || reason.Length > 0)
                     throw new InvalidOperationException(reason);
-                guard.Check(current.Brew!, index, true);
-                var step = plan.Steps[index];
-                _log(FormattableString.Invariant($"[AutoBrew] step={index+1}/{plan.Steps.Count} action={step.Action} name={step.Name} id={step.IngredientId} grind={step.GrindFraction:R} amount={step.Amount} distance={step.TravelDistance:R}"));
+                _brewGuard!.Check(current.Brew!, index, true);
+                var step = active.Steps[index];
+                _log(FormattableString.Invariant($"[AutoBrew] step={index+1}/{active.Steps.Count} action={step.Action} name={step.Name} id={step.IngredientId} grind={step.GrindFraction:R} amount={step.Amount} distance={step.TravelDistance:R}"));
             }
 
             var fresh = _reader.Capture();
@@ -66,6 +73,7 @@ internal sealed partial class SolverController
             _takeover = new BrewTakeover(Managers.Cursor);
             _brewDriver = driver;
             _brewGuard = guard;
+            RuntimeReadiness.BeginBrew();
             panel.SetAutoBrewing(true);
             _log($"[AutoBrew] start target={plan.TargetId} tier={plan.PredictedTier} ingredients={plan.IngredientCount} salt={plan.SaltGrains}");
         }
@@ -86,20 +94,21 @@ internal sealed partial class SolverController
             var panel = _panel;
             var request = _published;
             var plan = panel?.Plan;
-            if (panel == null || !panel.IsRenderingReady) throw new InvalidOperationException("面板渲染暂不可用");
+            if (panel == null || !GameUiState.InLoadedGame) throw new InvalidOperationException("已退出当前存档");
             if (request == null || plan == null || _choice >= _choices.Count || plan != _choices[_choice].Plan)
                 throw new InvalidOperationException("当前路线已被替换");
             if (_map.World != request.World)
                 throw new InvalidOperationException("地图模型已变化，" + _map.Status);
-            if (!Application.isFocused || !GameUiState.InAlchemy || Time.timeScale <= 0)
-                throw new InvalidOperationException("已暂停、离开炼金室或切换窗口");
             if (_takeover == null || _takeover.Taken)
                 throw new InvalidOperationException("已手动接管炼药");
+            if (Time.timeScale <= 0 || !GameUiState.InAlchemy || Managers.Room.CameraMover.IsMoving() ||
+                Managers.Tutorial.IsTutorialActive()) return;
             // Give the player a moment to cancel before the first inventory debit.
             if (Time.unscaledTime - _brewStart < .65f) return;
 
             var index = _brewIndex;
-            if (!driver.Tick(index, plan.Steps[index]))
+            if (_vortexRecovery != null && !_vortexRecovery.IsCompleted) return;
+            if (_vortexRecovery == null && !driver.Tick(index, plan.Steps[index], panel.FastCooling))
             {
                 panel.SetBrewPhase(driver.PlayerStatus);
                 return;
@@ -108,6 +117,36 @@ internal sealed partial class SolverController
             if (!PlanStillValid(now, request, plan, out var reason) || reason.Length > 0)
                 throw new InvalidOperationException(reason);
             var brew = now.Brew!;
+            if (_vortexRecovery != null)
+            {
+                var candidate = _vortexRecovery.GetAwaiter().GetResult();
+                ClearRecovery();
+                if (candidate == null || RecipeMapExtractor.VerifyNative(candidate, request) != candidate.Plan.PredictedTier)
+                    throw new InvalidOperationException("漩涡落点偏移，沿用原材料无法确认能达到目标等级");
+                plan = candidate.Plan;
+                var rebound = new AutoBrewGuard(plan, request.Snapshot.Brew!, request.PendingSegments.Count(s => s.IsTeleportation),
+                    isCompound: request.Compound != null);
+                _brewGuard = rebound;
+                _choices = PlanAlternative.Select(new[] { candidate });
+                _publishedTechDetail = "已根据漩涡实际落点重新计算后续步骤";
+                ShowChoice(panel, request, 0, completed: index);
+                _log($"[AutoBrew] vortex resumed next={index + 2}/{plan.Steps.Count} tier={plan.PredictedTier}");
+            }
+            else if (_brewGuard!.NeedsVortexRecovery(brew, index + 1))
+            {
+                if (!_map.TryCreateRequest(now, request.Target, request.RespectOrder, request.AllowRotationSalts,
+                    request.AllowVortex, out var live, out var failure, request.Optimization, request.SelectedBonuses,
+                    request.MaxTargetTier, request.Compound?.Goals))
+                    throw new InvalidOperationException("漩涡落点重算失败：" + failure);
+                var step = plan.Steps[index];
+                var frame = Mathf.Clamp(Time.smoothDeltaTime, .0001f, .25f);
+                _log(FormattableString.Invariant($"[AutoBrew] vortex drift step={index+1} expected=({step.ExpectedPosition?.X:F4},{step.ExpectedPosition?.Y:F4}) actual=({brew.Position.X:F4},{brew.Position.Y:F4}) tail={brew.Motion!.RemainingPathLength:F4} dt={frame:R}"));
+                panel.SetBrewPhase("正在按漩涡落点重算");
+                _recoveryCancellation = new CancellationTokenSource();
+                var token = _recoveryCancellation.Token;
+                _vortexRecovery = Task.Run(() => VortexRecovery.Recover(live!, plan, index + 1, frame, token), token);
+                return;
+            }
             _brewGuard!.Check(brew, index + 1, false);
             _log(FormattableString.Invariant($"[AutoBrew] done={index+1} position=({brew.Position.X:F4},{brew.Position.Y:F4}) angle={brew.Angle:F2} tail={brew.Motion!.RemainingPathLength:F4} hp={brew.Health:F3} effects={string.Join(",",brew.CollectedEffects)}"));
             _brewIndex++;
@@ -122,10 +161,20 @@ internal sealed partial class SolverController
         }
     }
 
+    private void ClearRecovery()
+    {
+        _recoveryCancellation?.Cancel();
+        _recoveryCancellation?.Dispose();
+        _recoveryCancellation = null;
+        _vortexRecovery = null;
+    }
+
     internal void StopAutoBrew(string reason, bool success = false)
     {
         if (_brewDriver == null) return;
         _brewDriver = null;
+        ClearRecovery();
+        RuntimeReadiness.EndBrew();
         _takeover?.Dispose(); _takeover = null;
         _brewGuard = null;
         _log($"[AutoBrew] completed={_brewIndex} success={success} elapsed={Time.unscaledTime - _brewStart:F2}s {reason}");

@@ -51,6 +51,27 @@ internal sealed class AutoBrewGuard
     // still belongs to the primary. Single-effect plans can leave Amount at 1.
     private int Tier(RecipeStep step) => _isCompound ? step.Amount : _plan.PredictedTier;
 
+    private static bool OffTarget(RecipeStep step, BrewSnapshot brew) =>
+        step.ExpectedPosition is { } target && !(brew.Position.DistanceTo(target) <= step.PositionTolerance) ||
+        !(Math.Abs(TierRules.DeltaAngle(brew.Angle, step.ExpectedAngle)) <= AutomaticStepProgress.AngleTolerance);
+
+    private static bool TailChanged(RecipeStep step, BrewSnapshot brew) =>
+        step.ExpectedRemainingPathLength is { } tail &&
+        !(Math.Abs(brew.Motion!.RemainingPathLength - tail) <= AutomaticStepProgress.PathTolerance);
+
+    // Only a settled native vortex action can move the reference point.
+    // The replacement plan must still pass Check before any new input.
+    internal bool NeedsVortexRecovery(BrewSnapshot brew, int completed)
+    {
+        if (completed <= 0 || completed >= _plan.Steps.Count || brew.Motion == null || !(brew.Health > 0)) return false;
+        var last = _plan.Steps[completed - 1];
+        if (last.Action != RecipeAction.Vortex && last.Action != RecipeAction.VortexPulse) return false;
+        var next = _plan.Steps[completed];
+        if (next.Action == RecipeAction.Collect)
+            return brew.Motion.InVortex || next.IngredientId != "effect:" + brew.TouchingEffectId || brew.LiveTier != Tier(next);
+        return OffTarget(last, brew) || TailChanged(last, brew);
+    }
+
     // Call only after PlanExecutionGuard has validated the order, effect sequence,
     // upper bounds on usage and stock for the rest of the plan.
     internal void Check(BrewSnapshot brew, int completed, bool beforeAction)
@@ -83,11 +104,9 @@ internal sealed class AutoBrewGuard
             var last = _plan.Steps[completed - 1];
             if (next.Action != RecipeAction.Collect || last.Action == RecipeAction.Teleport || last.IsTeleportation)
             {
-                if (last.ExpectedPosition is { } target && !(brew.Position.DistanceTo(target) <= last.PositionTolerance) ||
-                    !(Math.Abs(TierRules.DeltaAngle(brew.Angle, last.ExpectedAngle)) <= AutomaticStepProgress.AngleTolerance))
+                if (OffTarget(last, brew))
                     throw new InvalidOperationException("药瓶偏离预计停点，请按当前锅重新求解");
-                if (last.ExpectedRemainingPathLength is { } tail &&
-                    !(Math.Abs(brew.Motion.RemainingPathLength - tail) <= AutomaticStepProgress.PathTolerance))
+                if (TailChanged(last, brew))
                     throw new InvalidOperationException("剩余路径与预计不符，请重新求解");
             }
         }

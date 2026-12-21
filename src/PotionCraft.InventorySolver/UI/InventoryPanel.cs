@@ -113,6 +113,7 @@ internal sealed partial class InventoryPanel : IDisposable
     public bool RespectOrder => _respectOrder.isOn;
     public bool AllowRotationSalts => _allowRotationSalts.interactable && _allowRotationSalts.isOn;
     public bool AllowVortex => _allowVortex.isOn;
+    public bool FastCooling => _layout.FastCooling;
     public bool ShowMapMarkers => _showMapMarkers.isOn;
     public int MaxTargetTier => _maxTargetTier;
     public OptimizationMode Optimization => _layout.Optimization;
@@ -492,6 +493,7 @@ internal sealed partial class InventoryPanel : IDisposable
         _ui.Label(rect, "SettingsTitle", "求解与辅助设置", 15, 22, _skin.TitleFont);
         var list = _ui.Scroll(rect, "SettingsList");
         hybrid = AddSetting(list, "同时启用原版 Hybrid A*", Budget.EnableHybridAStar, _layout.SetHybrid);
+        AddSetting(list, "自动执行时快速冷却", FastCooling, value => _layout.FastCooling = value);
         AddSetting(list, "倒基底对齐线", _layout.PourRay, value => _layout.PourRay = value);
         AddSetting(list, "漩涡 / 骨头 / 沼泽边界", _layout.CollisionEdges, value => _layout.CollisionEdges = value);
         AddSetting(list, "瓶心与遮挡路径", _layout.BottlePeek, value => _layout.BottlePeek = value);
@@ -823,7 +825,7 @@ internal sealed partial class InventoryPanel : IDisposable
         RefreshCompact();
     }
 
-    public void SetPlan(RecipePlan plan, GameSnapshot baseline)
+    public void SetPlan(RecipePlan plan, GameSnapshot baseline, int completed = 0)
     {
         if (!_snapshot.IsReady || plan.TargetId != SelectedTarget?.Id) return;
         HideAlternatives();
@@ -831,6 +833,7 @@ internal sealed partial class InventoryPanel : IDisposable
         _steps.GetComponentInParent<ScrollRect>(true)?.StopMovement();
         _steps.anchoredPosition = Vector2.zero;
         _plan = plan; _automatic.Begin(plan, baseline, _progress, _snapshot);
+        for (var i = 0; i < completed; i++) _automatic.SetManual(i, true, _progress, _snapshot);
         RenderSteps(); UpdateLiveLabels(); RefreshProgress();
     }
 

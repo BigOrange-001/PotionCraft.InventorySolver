@@ -38,7 +38,7 @@ internal sealed class GameSnapshotReader
         if (Thread.CurrentThread.ManagedThreadId != _mainThread)
             throw new InvalidOperationException("Game snapshots must be captured on the Unity main thread.");
         var sequence = ++_sequence;
-        if (!RuntimeReadiness.InputReady) return GameSnapshot.Waiting(sequence, "等待游戏输入初始化。");
+        if (!RuntimeReadiness.GameReady) return GameSnapshot.Waiting(sequence, "等待游戏输入初始化。");
         return CaptureReady(sequence);
     }
     [MethodImpl(MethodImplOptions.NoInlining)]
