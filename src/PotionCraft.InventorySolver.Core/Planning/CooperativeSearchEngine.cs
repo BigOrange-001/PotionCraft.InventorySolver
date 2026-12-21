@@ -257,7 +257,8 @@ public sealed class CooperativeSearchEngine
         if(!improve&&candidates.Count>0&&clock.Elapsed.TotalSeconds<polishDeadline)
         {
             var polished=PlanShrinkPass.Optimize(request,candidates[0],()=>clock.Elapsed.TotalSeconds>=polishDeadline);
-            if (polished != null && (goal != 3 || ReachabilitySearch.ToleratesDrift(request, polished.Plan, () => clock.Elapsed.TotalSeconds >= polishDeadline)))
+            if (polished != null && CandidateVerification.Compare(polished,candidates[0])<0 &&
+                (goal != 3 || ReachabilitySearch.ToleratesDrift(request, polished.Plan, () => clock.Elapsed.TotalSeconds >= polishDeadline)))
             { candidates.Add(polished); candidates.Sort(CandidateVerification.Compare); }
         }
         candidates.RemoveAll(c => !constraints.Accepts(request, c.Plan.Steps, c.Plan.PredictedTier));

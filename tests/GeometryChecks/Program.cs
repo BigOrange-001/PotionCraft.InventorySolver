@@ -196,6 +196,14 @@ var split = new CooperativeSearchEngine().Search(midway,new SearchOptions(1,maxI
 Check(split.Candidates.Any(c=>c.Plan.Steps.Any(s=>s.Action==RecipeAction.Stir) &&
     c.Plan.Steps.Any(s=>s.Action==RecipeAction.Pour) && RecipeReplay.Run(midway,c.Plan).Success),
     "a mid-ingredient pull can reach a ray missed by every end grind");
+var zShape=Herb("elbows",8,4,native:Enumerable.Range(0,121).Select(i=>i<40 ? new Point2(.1f*i,0) :
+    i<80 ? new Point2(4,.1f*(i-40)) : new Point2(4+.1f*(i-80),4)).ToArray());
+var twoDraws=Make(new[]{zShape},new(5.8f,3.2f),walls:new[]{
+    ZoneShape.Circle(ZoneKind.Excluded,new(4,.7f),.48f),
+    ZoneShape.Circle(ZoneKind.Excluded,new(5,4),.5f)});
+var zigzag=new CooperativeSearchEngine().Search(twoDraws,new SearchOptions(1,maxIngredients:1,workers:1));
+Check(zigzag.Candidates.Any(c=>c.Plan.Steps.Count(s=>s.Action==RecipeAction.Pour)==2 &&
+    RecipeReplay.Run(twoDraws,c.Plan).Success),"two radial pulls on one ingredient avoid both walls");
 var rotating = Make(new[]{east},new(0,3),rotation:90,salt:90);
 var spun = new CooperativeSearchEngine().Search(rotating,new SearchOptions(1,maxIngredients:1,workers:1));
 Check(spun.Candidates.Any(c=>c.Plan.Steps[0].QueueOnly && c.Plan.SaltGrains==90 &&
@@ -211,6 +219,19 @@ var twiceResult = new CooperativeSearchEngine().Search(twice,new SearchOptions(1
 Check(twiceResult.Candidates.Any(c => c.Plan.IngredientCount==1 &&
     c.Plan.Steps.Count(s=>s.Action==RecipeAction.Vortex)==2 && RecipeReplay.Run(twice,c.Plan).Success),
     "one material can be paused across two portal transfers");
+// Every endpoint lies on y=0 or x=4. Move the vertical branch left
+// before entering the disk and keep enough path after teleportation.
+var lifted=Herb("corner",4,5,native:Enumerable.Range(0,91)
+    .Select(i=>i<40 ? new Point2(.1f*i,0) : new Point2(4,(i-40)*.1f)).ToArray());
+var lift=new VortexDefinition("lift",new(2,2),new(2,2),.46f,new(11,2),
+    new Polyline(new Point2[]{default,new(9,0)}));
+var bridge=Make(new[]{lifted},new(11,3.7f),portals:new[]{lift});
+var bridgeAnswer=new CooperativeSearchEngine().Search(bridge,new SearchOptions(2,maxIngredients:1,
+    workers:1,enableHybridAStar:false,enableReachability:true));
+Check(bridgeAnswer.Candidates.Any(c=>
+    c.Plan.Steps.Select(s=>s.Action).Take(5).SequenceEqual(new[]{RecipeAction.Ingredient,RecipeAction.Pour,
+        RecipeAction.Stir,RecipeAction.Vortex,RecipeAction.Stir}) &&
+    RecipeReplay.Run(bridge,c.Plan).Success),"translate the remaining contour into a vortex before reusing it");
 var pool = new SharedParetoPool();
 Check(pool.Publish(portalRequest,Probe(portalRequest,1)!) && pool.CoversVortex(3,1,1,0,1),
     "verified solution covers equivalent portal attempts");

@@ -57,6 +57,7 @@ internal sealed partial class ReachabilitySearch
     {
         public readonly IngredientPathProfile Path;
         public readonly PourRayTrack Track, Terminal;
+        public readonly int[] WaterCuts;
         public readonly double Price;
         public readonly int Limit;
         public string Id => Path.Definition.Id;
@@ -65,6 +66,7 @@ internal sealed partial class ReachabilitySearch
             Path = IngredientPathProfile.For(def, stock.Count);
             Track = PourRayTrack.Build(Path, axis);
             Terminal = def.IsTeleportation ? Track : PourRayTrack.Build(Path,axis,partial:true);
+            WaterCuts = WaterKnots(Path);
             Price = stock.BasePrice;
             used.TryGetValue(Id, out var previous);
             Limit = stock.Count + previous;

@@ -139,14 +139,16 @@ internal sealed partial class ReachabilitySearch
                     if (!portals && gap > path.Length - arc + .045f || gap < .001f && !terminal) return;
                     var stroke = new Stroke(from,end,arc,spin,salt,grains);
                     if (!WorthTrying(count,stroke.Cost,pool)) return;
-                    var guide = _field.DistanceAt(end);
+                    var risk=guided ? (index%3==0 ? 1f : .085f) : .32f;
+                    var guide = _field.DistanceAt(end,risk);
                     if (portals && _sim.TouchingVortex(end,root.Angle+spin,-.035f) is { } entrance)
                     {
-                        var exitDistance=Math.Min(entrance.ExitCenter.DistanceTo(_target),_field.DistanceAt(entrance.ExitCenter));
+                        var exitDistance=_field.DistanceAt(entrance.ExitCenter,risk);
                         guide=Math.Min(guide,exitDistance+.06f);
                     }
                     var priority = Spent(arc,stroke.Cost) + Math.Min(guide,gap+18)*.9f + gap*.11f;
-                    if (guided) priority=Spent(arc,stroke.Cost)+Math.Min(guide,gap+36)+gap*.015f;
+                    if (guided) priority=Spent(arc,stroke.Cost)+guide+gap*.015f;
+                    if (!float.IsFinite(priority)) return;
                     if (terminal) priority -= 6;
                     var key = ((int)(end.X*5),(int)(end.Y*5),(int)(arc*3));
                     if (strokeCost.TryGetValue(key,out var best) && priority >= best-.0001f) return;

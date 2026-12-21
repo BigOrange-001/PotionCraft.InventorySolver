@@ -16,11 +16,12 @@ internal sealed partial class ReachabilitySearch
         internal readonly Material? Ingredient;
         internal readonly Point2 End;
         internal readonly bool KeepTail;
+        internal readonly Draw Water;
         internal readonly Turn Spin;
         internal readonly float Grind, Cut, Sweep;
         internal readonly VortexDefinition? Portal;
-        internal Edge(Prefix source, Material? ingredient, float grind, Point2 end, VortexDefinition? portal, float cut, float sweep, bool keepTail, Turn spin=default)
-        { Spin=spin; KeepTail = keepTail; Cut = cut; Sweep = sweep; Source = source; Ingredient = ingredient; Grind = grind; End = end; Portal = portal; }
+        internal Edge(Prefix source, Material? ingredient, float grind, Point2 end, VortexDefinition? portal, float cut, float sweep, bool keepTail, Turn spin=default, Draw water=default)
+        { Water=water; Spin=spin; KeepTail = keepTail; Cut = cut; Sweep = sweep; Source = source; Ingredient = ingredient; Grind = grind; End = end; Portal = portal; }
     }
 
     internal sealed class Wave
@@ -112,7 +113,8 @@ internal sealed partial class ReachabilitySearch
         float Guide(Point2 end)
         {
             var gap = RayGap(end);
-            var d = _field?.DistanceAt(end) ?? gap;
+            var risk=(lane%4) switch { 0=>.025f,1=>1f,2=>.18f,_=>.045f };
+            var d = _field?.DistanceAt(end,risk) ?? gap;
             if (prices!=null)
             {
                 var budget=prices.At(end);
@@ -124,7 +126,7 @@ internal sealed partial class ReachabilitySearch
                 }
             }
             if (float.IsInfinity(d)) return gap + 100;
-            if (lane % 6 == 0) return gap * .96f + Math.Min(5, d) * .04f;
+            if (lane == 0) return gap * .96f + Math.Min(5, d) * .04f;
             return d + gap * (lane % 3 == 2 ? .08f : .006f);
         }
         (int,int,int,int) Cell(Point2 point, float health, IngredientUsage used, Remainder? tail = null, float angle = 0)
@@ -140,7 +142,7 @@ internal sealed partial class ReachabilitySearch
             return ((int)MathF.Floor(point.X * scale), (int)MathF.Floor(point.Y * scale),
                 (int)(health * 3), family);
         }
-        void Offer(Prefix node, Material? m, float grind, Point2 end, VortexDefinition? portal = null, float cut = 0, float sweep = 0, bool keep = false, Turn spin=default)
+        void Offer(Prefix node, Material? m, float grind, Point2 end, VortexDefinition? portal = null, float cut = 0, float sweep = 0, bool keep = false, Turn spin=default, Draw water=default)
         {
             var depth = node.Depth + (m == null ? 0 : 1);
             var paid = node.Cost + (m?.Price ?? 0) + spin.Price;
@@ -175,7 +177,7 @@ internal sealed partial class ReachabilitySearch
                 wave.Open.KeepBest(capacity*2/3);
                 Check();
             }
-            wave.Open.Push(new Edge(node, m, grind, end, portal, cut, sweep,keep,spin), score, paid);
+            wave.Open.Push(new Edge(node, m, grind, end, portal, cut, sweep,keep,spin,water), score, paid);
         }
         void Expand(Prefix node)
         {
@@ -281,6 +283,12 @@ internal sealed partial class ReachabilitySearch
                     var heading=lane%2==1 ? aim : _target;
                     turns.Suggest(node,m,heading,lane%4!=2,(grind,stop,spin)=>Offer(node,m,grind,stop,spin:spin));
                 }
+                if ((_lane.Count==1 || lane%4==1 || lane%7==0) &&
+                    (node.Depth<2 || m.Price<shortest*2.4 && lane%4==1) && node.Angle==_world.BaseAngle)
+                {
+                    var toward=lane%2==0 ? _target : aim;
+                    WaterChoices(node,m,toward,(arc,end,hold,draw)=>Offer(node,m,1,end,cut:arc,keep:hold,water:draw));
+                }
                 foreach (var template in m.Path.Templates)
                     Offer(node, m, template.Grind, p + template.Path.End);
                 var g = Project(m.Path, aim - p);
@@ -337,7 +345,8 @@ internal sealed partial class ReachabilitySearch
             if (Competitive(depth,paid) &&
                 (turns!=null || edge.KeepTail || src.Tail != null || signatures || _hasSwamp || !wave.Seen.TryGetValue(Cell(edge.End,1,src.Used), out var old) || old > Spent(paid,depth)))
             {
-                var child = edge.Spin.Salt!=null ? TurnAndAdvance(edge) :
+                var child = edge.Water.Distance>0 ? WaterStroke(edge) :
+                    edge.Spin.Salt!=null ? TurnAndAdvance(edge) :
                     edge.Portal != null ? Bend(edge, edge.Portal) :
                     edge.Cut > 0 ? AdvanceTail(edge) :
                     edge.Ingredient != null ? Advance(src, edge.Ingredient, edge.Grind) : Pull(src, edge.End);
