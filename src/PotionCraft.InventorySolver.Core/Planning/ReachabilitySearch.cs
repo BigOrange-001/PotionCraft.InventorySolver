@@ -38,7 +38,7 @@ internal sealed partial class ReachabilitySearch
         internal readonly object FieldGate = new();
         internal ObstaclePotential? Field;
         internal EconomyField? Prices;
-        internal readonly Arrivals Windows=new();
+        internal readonly Arrivals Windows=new(), Links=new();
         internal readonly object ReverseGate=new();
         internal SuffixField? Reverse;
     }

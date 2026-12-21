@@ -113,6 +113,11 @@ internal sealed partial class ReachabilitySearch
             }
         }
         var reverse=ReverseField();
+        if (reverse!=null)
+        {
+            InvertSuffixes(reverse);
+            if (_request.AllowVortex) Arrive(root);
+        }
         var arcs = _lane.Count == 1 || lane % 5 != 0;
         var chained=(_lane.Count==1 || lane%3==1 || lane%5==3) && _request.AllowVortex;
         var controls = _request.AllowVortex && _world.Map.Vortexes.Count > 0 &&

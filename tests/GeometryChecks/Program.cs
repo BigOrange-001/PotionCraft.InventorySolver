@@ -243,6 +243,13 @@ var detour = Make(new[] { east, up }, new(2.31f, 2.79f), walls:new[] { obstacle 
     var found=new CooperativeSearchEngine().Search(reverseQuery,new SearchOptions(2,maxIngredients:4,workers:1));
     Check(found.Diagnostics?.BridgeWins>0 && found.Candidates.Any(c=>c.Plan.IngredientCount==3 &&
         RecipeReplay.Run(reverseQuery,c.Plan).Success),"translated reverse suffix joins through a continuous grind");
+    var jump=new VortexDefinition("jump",new(2,0),new(2,0),.5f,new(4,4),
+        new Polyline(new Point2[]{default,new(2,4)}));
+    var jumpAndTail=Make(new[]{Herb("arc",4,0),Herb("raise",0,3)},new(6,7),portals:new[]{jump});
+    var joined=new CooperativeSearchEngine().Search(jumpAndTail,new SearchOptions(2,maxIngredients:3,workers:1));
+    Check(joined.Diagnostics?.BridgeWins>0 && joined.Candidates.Any(c=>c.Plan.IngredientCount==2 &&
+        c.Plan.Steps.Any(s=>s.Action==RecipeAction.Vortex) && RecipeReplay.Run(jumpAndTail,c.Plan).Success),
+        "finish the current path after flight and append a reverse suffix");
 }
 Check(Probe(detour, 2)?.Plan.Steps[0].IngredientId == "up", "same endpoint, blocked first order");
 var teeth = new[] { 0,2,3,4 }.Select(x=>ZoneShape.Circle(ZoneKind.Excluded,new(x,1),.12f)).ToArray();

@@ -146,7 +146,7 @@ internal sealed partial class ReachabilitySearch
             CompleteCrossing(node,m,first,stop,end);
     }
 
-    private bool CompleteCrossing(Prefix node,Material m,Crossing first,float stop,Point2 end)
+    private bool CompleteCrossing(Prefix node,Material m,Crossing first,float stop,Point2 end,Backward? tail=null)
     {
         var path=m.Path.Full;
         var steps=new List<RecipeStep>(node.Steps);
@@ -157,17 +157,27 @@ internal sealed partial class ReachabilitySearch
         {
             var add=cursor==0;
             position+=path.AtDistance(link.Arc)-path.AtDistance(cursor);
-            steps.Add(new RecipeStep(m.Id,m.Path.Definition.Name,add?1:0,"搅至漩涡入口",position,
+            var grind=tail==null ? 1 : m.Path.GrindAtArc(stop);
+            steps.Add(new RecipeStep(m.Id,m.Path.Definition.Name,add?grind:0,"搅至漩涡入口",position,
                 add?RecipeAction.Ingredient:RecipeAction.Stir,angle,link.Arc-cursor,stirToEnd:false));
             steps.Add(PortalStep(link.Portal,angle));
             position=link.Portal.ExitCenter;
             cursor=link.Arc;
         }
-        steps.Add(new RecipeStep(m.Id,m.Path.Definition.Name,0,"搅至药效延长线",end,
-            RecipeAction.Stir,angle,stop-cursor,stop>=path.Length-.002f));
+        steps.Add(new RecipeStep(m.Id,m.Path.Definition.Name,0,tail==null ? "搅至药效延长线" : "搅完剩余路径",end,
+            RecipeAction.Stir,angle,stop-cursor,tail!=null || stop>=path.Length-.002f));
+        if (tail!=null)
+        {
+            end+=_target-tail.Start;
+            for (var part=tail;part?.Item!=null;part=part.Next) steps.Add(part.Item.Step(part.Grind));
+        }
         _stats.ReverseAttempts++;
         if (!Finish(steps.ToArray(),end,angle)) return false;
-        if (_hit!=null && _lane.Shared.Pool!.Publish(_request,_hit)) _stats.ReverseWins++;
+        if (_hit!=null && _lane.Shared.Pool!.Publish(_request,_hit))
+        {
+            _stats.ReverseWins++;
+            if (tail!=null) _stats.BridgeWins++;
+        }
         _hit=null;
         _stats.GeometrySolved=true;
         return true;
@@ -183,8 +193,10 @@ internal sealed partial class ReachabilitySearch
             internal readonly Crossing Link;
             internal readonly Point2 Center,End;
             internal readonly float Radius,Stop;
-            internal Window(Material m,Crossing link,Point2 center,float radius,float stop,Point2 end)
-            { M=m; Link=link; Center=center; Radius=radius; Stop=stop; End=end; }
+            internal readonly Backward? Tail;
+            internal double Price => M.Price+(Tail?.Price ?? 0);
+            internal Window(Material m,Crossing link,Point2 center,float radius,float stop,Point2 end,Backward? tail=null)
+            { M=m; Link=link; Center=center; Radius=radius; Stop=stop; End=end; Tail=tail; }
         }
         private sealed class Cell { internal Window[] Entries=Array.Empty<Window>(); }
         private readonly ConcurrentDictionary<(int,int),Cell> _cells=new();
@@ -206,8 +218,8 @@ internal sealed partial class ReachabilitySearch
                     bool duplicate=false;
                     foreach (var old in list)
                     {
-                        if (old.M.Price<=item.M.Price) at++;
-                        if (old.M==item.M && old.Link.Portal==item.Link.Portal &&
+                        if (old.Price<=item.Price) at++;
+                        if (old.M==item.M && old.Price<=item.Price && old.Link.Portal==item.Link.Portal &&
                             Math.Abs(item.Link.Arc-old.Link.Arc)<.48f &&
                             old.Link.Next?.Portal==item.Link.Next?.Portal)
                         { duplicate=true; break; }
@@ -225,18 +237,25 @@ internal sealed partial class ReachabilitySearch
 
     private void Arrive(Prefix node)
     {
-        if (node.Tail!=null || node.Depth==0 || node.Depth>=_options.MaxIngredients) return;
+        if (node.Tail!=null || node.Depth>=_options.MaxIngredients) return;
         var position=node.Position+_world.Physics.Offset.Rotate(node.Angle);
-        var options=_lane.Shared.Windows.At(position);
-        int trials=0;
-        foreach (var ticket in options)
+        Connect(_lane.Shared.Windows.At(position));
+        Connect(_lane.Shared.Links.At(position));
+
+        void Connect(Arrivals.Window[] options)
         {
-            var m=ticket.M;
-            if (!WorthTrying(node.Depth+1,node.Cost+m.Price,_lane.Shared.Pool!)) break;
-            if (position.DistanceTo(ticket.Center)>ticket.Radius || !CanAdd(node.Used,m,node.Cost) ||
-                !_order.TerminalMaterialsSatisfied(node.Used.Add(m.Id))) continue;
-            Check();
-            if (CompleteCrossing(node,m,ticket.Link,ticket.Stop,ticket.End) || ++trials>=3) return;
+            int trials=0;
+            foreach (var ticket in options)
+            {
+                var m=ticket.M;
+                int depth=node.Depth+1+(ticket.Tail?.Depth ?? 0);
+                if (depth>_options.MaxIngredients || !WorthTrying(depth,node.Cost+ticket.Price,_lane.Shared.Pool!)) continue;
+                if (position.DistanceTo(ticket.Center)>ticket.Radius || !CanAdd(node.Used,m,node.Cost) ||
+                    ticket.Tail==null && !_order.TerminalMaterialsSatisfied(node.Used.Add(m.Id))) continue;
+                Check();
+                if (ticket.Tail!=null) _stats.BridgeAttempts++;
+                if (CompleteCrossing(node,m,ticket.Link,ticket.Stop,ticket.End,ticket.Tail) || ++trials>=3) return;
+            }
         }
     }
 }
