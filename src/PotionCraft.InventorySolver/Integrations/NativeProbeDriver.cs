@@ -290,11 +290,11 @@ internal sealed class NativeProbeDriver
                     throw new InvalidOperationException("本次投放的材料已离开研钵，停止以免重复取料");
                 if (!Stable(true, .65f)) break;
                 var completed = true;
-                var response = s.GrindFraction == 0 ? "无需研磨" :
+                var response = GrindAssistPolicy.AtTarget(s, stack.overallGrindStatus) ? "无需研磨" :
                     _grind.Execute(true, s, _request.World, _beforeAction == null ? _request : null, out completed);
                 var actual = stack.overallGrindStatus;
                 _log(FormattableString.Invariant($"[PhysicsGrind] id={s.IngredientId} target={s.GrindFraction:R} actual={actual:R} result={response}"));
-                if (!completed || !(Math.Abs(actual - s.GrindFraction) <= .00002f)) throw new InvalidOperationException(response);
+                if (!completed || !(Math.Abs(actual - s.GrindFraction) <= GrindAssistPolicy.Tolerance)) throw new InvalidOperationException(response);
                 Enter(Phase.Ground);
                 break;
             case Phase.Ground:

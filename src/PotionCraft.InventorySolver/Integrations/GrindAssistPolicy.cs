@@ -23,11 +23,21 @@ internal static class GrindAssistPolicy
         var target = Target(step);
         if (float.IsNaN(current) || float.IsInfinity(current) || current < 0 || current > 1 ||
             float.IsNaN(target) || target < 0 || target > 1) return "研磨读数异常，本次未执行。";
-        if (target <= current + 1e-6f) return "已达到或超过目标；无法还原已磨碎的材料。";
+        if (target <= current + InputEpsilon) return "已达到或超过目标；无法还原已磨碎的材料。";
         return null;
     }
 
+    private const float InputEpsilon = 1e-6f;
     internal const float Tolerance = .00002f;
+
+    // The solver can land a few ulps above zero. The manual assist cannot
+    // advance by that amount, and a fresh ingredient is already on target.
+    internal static bool AtTarget(RecipeStep step, float current)
+    {
+        var target = Target(step);
+        return Unit(current) && Unit(target) && Unit(step.GrindFraction) &&
+            Math.Abs(current - target) <= InputEpsilon && Math.Abs(current - step.GrindFraction) <= Tolerance;
+    }
 
     // A change in the path inputs invalidates the step. The game accumulates
     // segment fractions; Core cuts at total length * fraction. Comparing those

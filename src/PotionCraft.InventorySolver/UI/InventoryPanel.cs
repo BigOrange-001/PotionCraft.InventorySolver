@@ -825,7 +825,7 @@ internal sealed partial class InventoryPanel : IDisposable
         RefreshCompact();
     }
 
-    public void SetPlan(RecipePlan plan, GameSnapshot baseline)
+    public void SetPlan(RecipePlan plan, GameSnapshot baseline, int completed = 0)
     {
         if (!_snapshot.IsReady || plan.TargetId != SelectedTarget?.Id) return;
         HideAlternatives();
@@ -833,6 +833,7 @@ internal sealed partial class InventoryPanel : IDisposable
         _steps.GetComponentInParent<ScrollRect>(true)?.StopMovement();
         _steps.anchoredPosition = Vector2.zero;
         _plan = plan; _automatic.Begin(plan, baseline, _progress, _snapshot);
+        for (var i = 0; i < completed; i++) _automatic.SetManual(i, true, _progress, _snapshot);
         RenderSteps(); UpdateLiveLabels(); RefreshProgress();
     }
 
