@@ -47,6 +47,7 @@ internal sealed partial class ReachabilitySearch
         internal List<Prefix>? Nodes;
         internal int Depth, Single, Pair;
         internal bool PortalsChecked, ControlsChecked;
+        internal int Steering, GuidedSteering;
         internal Frontier(Inputs shared, int index, int count)
         { Shared = shared; Index = index; Count = count; }
     }
@@ -182,6 +183,8 @@ internal sealed partial class ReachabilitySearch
         }
         _openings = _lane.Count == 1 ? _materials :
             _materials.Where((_, i) => i % _lane.Count == _lane.Index).ToArray();
+        if (_openings.Length == 0 && _materials.Length > 0)
+            _openings = new[] { _materials[_lane.Index % _materials.Length] };
         if (_openings.Length == 0) return;
         if (_lane.Work != null)
         {
@@ -189,7 +192,7 @@ internal sealed partial class ReachabilitySearch
             SearchWave(root);
             return;
         }
-        if (inputs.Pool != null && _goal == 3 && !_lane.ControlsChecked)
+        if (inputs.Pool != null && _options.MaxIngredients > 0 && _goal == 3 && !_lane.ControlsChecked)
         {
             foreach (var m in _openings)
             {
@@ -198,6 +201,11 @@ internal sealed partial class ReachabilitySearch
                 if (ControlFinish(root, m, true)) Publish();
             }
             _lane.ControlsChecked = true;
+        }
+        if (_request.AllowRotationSalts && !_order.ForbidsSalts && _goal == 3 && inputs.Pool != null)
+        {
+            for (; _lane.Steering < _openings.Length; _lane.Steering++)
+                SteerSingle(root, _openings[_lane.Steering]);
         }
         // A lane checking a one- or two-material finish need not wait for
         // another lane to finish building the obstacle field.
@@ -233,6 +241,12 @@ internal sealed partial class ReachabilitySearch
                 }
                 if (inputs.Pool != null && _goal == 3 && (_lane.Count == 1 || _lane.Index % 6 != 5))
                 {
+                    if (_field != null && _request.AllowRotationSalts && !_order.ForbidsSalts)
+                    {
+                        SearchChords(root);
+                        for (; _lane.GuidedSteering < _openings.Length; _lane.GuidedSteering++)
+                            SteerSingle(root, _openings[_lane.GuidedSteering], true);
+                    }
                     SearchWave(root);
                     return;
                 }

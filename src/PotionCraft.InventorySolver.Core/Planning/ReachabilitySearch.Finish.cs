@@ -63,8 +63,13 @@ internal sealed partial class ReachabilitySearch
                 if (grains <= 0 || !Fits(angle + grains * unit)) continue;
                 // Leave room for small grind and travel errors. At the exact
                 // threshold even the last float conversion can lose a grade.
+                var turns = prefix.Count(s => s.Action == RecipeAction.Salt);
+                var turnsInFlow = prefix.Count(s => s.Action == RecipeAction.VortexArc);
+                var margin = turnsInFlow > 0 ? Math.Min(.026f, .005f + turnsInFlow*.002f) :
+                    turns > 1 ? Math.Min(.024f, .0035f + turns*.00105f) :
+                    prefix.Length <= 5 ? .00072f : .002f;
                 bool Stable(float a) => Fits(a) &&
-                    _world.Tiers.RawPower(distance + .002f, TierRules.DeltaAngle(a, _request.Target.Rotation)) >= 1;
+                    _world.Tiers.RawPower(distance + margin, TierRules.DeltaAngle(a, _request.Target.Rotation)) >= 1;
                 var room = Stable(angle + grains * unit);
                 var lo = 0;
                 while (grains > lo + 1)

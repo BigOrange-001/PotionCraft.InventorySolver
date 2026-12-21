@@ -36,35 +36,6 @@ internal sealed partial class ReachabilitySearch
         return cost <= _options.GoldLimit && cost + 1e-6 < pool.GoalGold(_goal, depth);
     }
 
-    internal static bool ToleratesDrift(SearchRequest request, RecipePlan plan, Func<bool> expired,
-        BrewingSimulator? simulator = null, Action? checkpoint = null)
-    {
-        var steps = plan.Steps;
-        var g = new float[steps.Count];
-        for (var trial = 0; trial < 6; trial++)
-        {
-            for (var i = 0; i < steps.Count; i++)
-            {
-                int mask = trial < 2 ? 0 : trial < 4 ? i : i >> 1;
-                g[i] = Math.Clamp(steps[i].GrindFraction + (((mask ^ trial) & 1) == 0 ? .0001f : -.0001f), 0, 1);
-            }
-            if (expired()) return false;
-            var result = RecipeReplay.Run(request, plan, g, simulator:simulator, checkpoint:checkpoint);
-            if (!result.Success || result.Tier != plan.PredictedTier) return false;
-        }
-        if (steps.Any(s => s.Action == RecipeAction.VortexArc))
-        {
-            foreach (int fps in new[] { 30, 60, 90, 120, 144, 165, 240 })
-            {
-                if (expired()) return false;
-                var moved = RecipeReplay.Run(request, plan, simulator:simulator, checkpoint:checkpoint,
-                    pulseDelta:(_,_) => 1f/fps);
-                if (!moved.Success || moved.Tier != plan.PredictedTier) return false;
-            }
-        }
-        return true;
-    }
-
     private Prefix? Pull(Prefix parent, Point2 end)
     {
         var distance = parent.Position.DistanceTo(end);

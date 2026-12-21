@@ -27,7 +27,7 @@ public static class RecipeReplay
         IList<RecipeStep>? trace = null, Action? checkpoint = null, Point2? nominalStart = null,
         Action<int, Point2, float, float, float>? observe = null,
         Func<int, int, float>? pulseDelta = null, PulseTiming pulseTiming = PulseTiming.WithCooling,
-        Action<float, PendingSegment[]>? onCollect = null)
+        Action<float, PendingSegment[]>? onCollect = null, bool correctFinalPour = true)
     {
         var profiles = capturedProfiles ?? MakeProfiles(request);
         request = CustomerBonuses.Apply(request);
@@ -134,7 +134,7 @@ public static class RecipeReplay
                     fraction = Math.Min(1, s.TravelDistance / actualTotal);
                 var end = position + (basePosition - position) * fraction;
                 var last = index + 1 == (compound == null ? plan.Steps.Count - 1 : nextCollect) && plan.Steps[index + 1].Action == RecipeAction.Collect;
-                if (last && total > 1e-6f && actualTotal > 1e-6f && Math.Abs(TierRules.DeltaAngle(angle, request.World.BaseAngle)) < 0.00001f)
+                if (correctFinalPour && last && total > 1e-6f && actualTotal > 1e-6f && Math.Abs(TierRules.DeltaAngle(angle, request.World.BaseAngle)) < 0.00001f)
                 {
                     var delta = basePosition - nominalPosition;
                     var f = Math.Max(0, Math.Min(1, Point2.Dot(target.Position - nominalPosition, delta) / Point2.Dot(delta, delta)));

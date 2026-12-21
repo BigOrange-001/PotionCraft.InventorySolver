@@ -1,0 +1,91 @@
+using System;
+using System.Linq;
+using PotionCraftInventorySolver.Core.Simulation;
+
+namespace PotionCraftInventorySolver.Core.Planning;
+
+internal sealed partial class ReachabilitySearch
+{
+    // A finite stress screen, independent of the interval certificate. Use
+    // fixed-distance pours even when replay could automatically re-aim one.
+    internal static bool ToleratesDrift(SearchRequest request, RecipePlan plan, Func<bool> expired,
+        BrewingSimulator? simulator = null, Action? checkpoint = null)
+    {
+        var steps = plan.Steps;
+        var g = new float[steps.Count];
+        for (var trial = 0; trial < 6; trial++)
+        {
+            for (var i = 0; i < steps.Count; i++)
+            {
+                int mask = trial < 2 ? 0 : trial < 4 ? i : i >> 1;
+                g[i] = Math.Clamp(steps[i].GrindFraction + (((mask ^ trial) & 1) == 0 ? .0001f : -.0001f), 0, 1);
+            }
+            if (expired()) return false;
+            var result = RecipeReplay.Run(request, plan, g, simulator:simulator, checkpoint:checkpoint, correctFinalPour:false);
+            if (!result.Success || result.Tier != plan.PredictedTier) return false;
+        }
+        var bends = steps.Any(s => s.Action == RecipeAction.VortexArc);
+        if (bends)
+        {
+            foreach (int fps in new[] { 30, 60, 90, 120, 144, 165, 240 })
+            foreach (var timing in new[] {PulseTiming.WithCooling, PulseTiming.AfterCooling})
+            {
+                if (expired()) return false;
+                var moved = RecipeReplay.Run(request, plan, simulator:simulator, checkpoint:checkpoint,
+                    pulseDelta:(_,_) => 1f/fps, pulseTiming:timing, correctFinalPour:false);
+                if (!moved.Success || moved.Tier != plan.PredictedTier) return false;
+            }
+        }
+        bool Sensitive(RecipeStep s) => s.Action is RecipeAction.Pour or RecipeAction.VortexArc ||
+            s.Action is RecipeAction.Stir or RecipeAction.Ingredient && !s.StirToEnd && !s.QueueOnly;
+        RecipeStep Shift(RecipeStep s, float delta) => new RecipeStep(s.IngredientId,s.Name,s.GrindFraction,s.Instruction,
+            s.ExpectedPosition,s.Action,s.ExpectedAngle,Math.Max(0,s.TravelDistance+delta),s.StirToEnd,
+            s.MinimumGrind,s.IsTeleportation,s.Amount,s.TargetHeat,s.ExpectedRemainingPathLength,s.GrindInterval,
+            s.PositionTolerance,s.AdaptiveStir,s.QueueOnly);
+        if (steps.Any(Sensitive))
+        {
+            var altered = steps.ToArray();
+            bool Test(int fps, PulseTiming timing, int seed)
+            {
+                var other = new RecipePlan(plan.SnapshotSequence,plan.TargetId,altered,plan.Consumption,plan.PredictedTier);
+                var result = RecipeReplay.Run(request,other,g,simulator:simulator,checkpoint:checkpoint,
+                    pulseTiming:timing,correctFinalPour:false,
+                    pulseDelta:!bends ? null : (step,frame) =>
+                        (1 + .16f * MathF.Sin(step*3.31f+frame*1.61f+seed)) / fps);
+                return result.Success && result.Tier == plan.PredictedTier;
+            }
+            var rand = new Random(152401);
+            for (int k=0; k<(bends ? 14 : 6); k++)
+            {
+                if (expired()) return false;
+                for (int i=0; i<steps.Count; ++i)
+                {
+                    var s = steps[i];
+                    g[i] = Math.Clamp(s.GrindFraction + (float)(rand.NextDouble()*2-1)*.0001f,0,1);
+                    if (Sensitive(s))
+                        altered[i] = Shift(s,(k<2 ? 2*k-1 : (float)(rand.NextDouble()*2-1))*.0005f);
+                }
+                if (!Test((k%3) switch { 0=>30, 1=>144, _=>240 },k%2==0 ? PulseTiming.AfterCooling : PulseTiming.WithCooling,k))
+                    return false;
+            }
+            if (bends || plan.SaltGrains > 0)
+            {
+                for (int i=0; i<steps.Count; ++i) { g[i] = steps[i].GrindFraction; altered[i] = steps[i]; }
+                for (int i=0; i<steps.Count; ++i)
+                {
+                    if (!Sensitive(steps[i])) continue;
+                    foreach (float delta in new[] {-.0005f,.0005f})
+                    {
+                        if (expired()) return false;
+                        altered[i] = Shift(steps[i],delta);
+                        var input = new RecipePlan(plan.SnapshotSequence,plan.TargetId,altered,plan.Consumption,plan.PredictedTier);
+                        var replay = RecipeReplay.Run(request,input,simulator:simulator,checkpoint:checkpoint,correctFinalPour:false);
+                        if (!replay.Success || replay.Tier != plan.PredictedTier) return false;
+                    }
+                    altered[i] = steps[i];
+                }
+            }
+        }
+        return true;
+    }
+}

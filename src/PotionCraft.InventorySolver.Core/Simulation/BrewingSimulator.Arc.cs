@@ -8,7 +8,7 @@ namespace PotionCraftInventorySolver.Core.Simulation;
 public static class VortexArcControl
 {
     public const float Tolerance = .00065f;
-    public const float MaxDrive = .014f;
+    public const float MaxDrive = .0082f;
     public static float HeatFor(VortexSettings settings, float remaining, float dt)
     {
         if (!(remaining > Tolerance) || !(dt > 0) || !(settings.MovementSpeed > 0)) return 0;

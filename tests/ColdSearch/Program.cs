@@ -16,16 +16,35 @@ var workers = int.Parse(args.ElementAtOrDefault(6) ?? Environment.ProcessorCount
 var mode = Enum.Parse<OptimizationMode>(args.ElementAtOrDefault(7) ?? "CostFirst");
 var vortex = bool.Parse(args.ElementAtOrDefault(8) ?? "true");
 var memory = int.Parse(args.ElementAtOrDefault(9) ?? "4096");
+var segmented = bool.Parse(args.ElementAtOrDefault(10) ?? "false");
+if (segmented && (seconds < 1 || Math.Round(seconds) != seconds)) throw new ArgumentException("whole seconds required for segments");
+CooperativeSearchEngine.PreferredWorkers = workers;
 var request = WorldData.Load(args[0], map, effect, tier, stock, mode, vortex);
 ThreadPool.GetMinThreads(out var threads, out var io);
 ThreadPool.SetMinThreads(Math.Max(threads, workers), io);
 using var process = Process.GetCurrentProcess();
 var startCpu = process.TotalProcessorTime;
 var engine = new CooperativeSearchEngine(routes: null);
-var opts = new SearchOptions(seconds, beamWidth:192, maxIngredients:24, workers:workers,
+var budget = new SearchBudget((int)seconds,segmented,memory);
+var opts = segmented ? budget.Options(0,0) : new SearchOptions(seconds, beamWidth:192, maxIngredients:24, workers:workers,
     memoryMiB:memory, enableReachability:true, enableHybridAStar:false);
 var watch = Stopwatch.StartNew();
 var result = engine.Search(request, opts);
+var slices = new List<object>();
+double? firstGoal = null;
+double start = 0;
+int round = 0;
+while (true)
+{
+    var now = watch.Elapsed.TotalSeconds;
+    var d = result.Diagnostics;
+    if (d?.FirstGoalSeconds is { } first) firstGoal ??= start + first;
+    slices.Add(new { start, now, opts.MaxIngredients, d?.CheckpointStates, d?.GeometryPrefixes, d?.GeometryDepth });
+    if (!segmented || !budget.ShouldAdvance(now,result.Status,false)) break;
+    start = now;
+    opts = budget.Options(++round,now);
+    result = engine.Continue(opts);
+}
 watch.Stop();
 var elapsed = watch.Elapsed.TotalSeconds;
 process.Refresh();
@@ -38,7 +57,7 @@ Console.WriteLine(JsonSerializer.Serialize(new {
     map, effect, tier, stock, mode = mode.ToString(), vortex, seconds, opts.Workers, opts.MemoryMiB,
     process.Id, elapsed, cpu, peak, overrun = elapsed > seconds,
     status = result.Status.ToString(), result.Detail, stats?.GeometryDepth, stats?.GeometryIntersections,
-    stats?.GeometryReplays, stats?.GeometryPrefixes, stats?.VortexSimulations, stats?.FirstGoalSeconds,
+    stats?.GeometryReplays, stats?.GeometryPrefixes, stats?.VortexSimulations, FirstGoalSeconds = firstGoal, segmented, slices,
     stats?.GeometryLanes, stats?.PeakWorkers, stats?.GeometryTimedOut, stats?.MemoryLimited, plans
 }));
 
@@ -53,10 +72,11 @@ object Evaluate(RecipePlan plan)
     var errors = new Dictionary<string,int>();
     var minHealth = nominal.MinimumHealth;
     var maxShift = 0f;
-    void Check(string name, RecipePlan input, int fps = 0)
+    void Check(string name, RecipePlan input, int fps = 0,
+        PulseTiming timing = PulseTiming.WithCooling, Func<int,int,float>? jitter = null)
     {
         var replay = RecipeReplay.Run(request, input, grinds, simulator:simulator,
-            pulseDelta:fps == 0 ? null : (_,_) => 1f / fps);
+            pulseDelta:jitter ?? (fps == 0 ? null : (_,_) => 1f / fps), pulseTiming:timing, correctFinalPour:false);
         if (!checks.TryGetValue(name, out var totals)) checks.Add(name, totals = new int[2]);
         totals[1]++;
         if (!replay.Success || replay.Tier != tier)
@@ -77,6 +97,8 @@ object Evaluate(RecipePlan plan)
             grinds[i] = Math.Clamp(f + delta,0,1);
             if (grinds[i] != f) Check("single", plan);
         }
+        foreach (var shifted in new[] {MathF.BitIncrement(f), MathF.BitDecrement(f)})
+            if (shifted is >=0 and <=1) { grinds[i] = shifted; Check("ulp", plan); }
         grinds[i] = f;
     }
     var random = new Random(3901);
@@ -90,19 +112,37 @@ object Evaluate(RecipePlan plan)
     for (int i=0; i<steps.Count; i++)
     {
         var s = steps[i];
-        if (!(s.Action == RecipeAction.Pour || (s.Action is RecipeAction.Stir or RecipeAction.Ingredient && !s.StirToEnd && !s.QueueOnly))) continue;
+        if (!HasTravel(s)) continue;
         foreach (var delta in new[]{-.0005f,.0005f})
         {
             var altered = steps.ToArray();
-            altered[i] = new RecipeStep(s.IngredientId,s.Name,s.GrindFraction,s.Instruction,s.ExpectedPosition,
-                s.Action,s.ExpectedAngle,Math.Max(0,s.TravelDistance+delta),s.StirToEnd,s.MinimumGrind,
-                s.IsTeleportation,s.Amount,s.TargetHeat,s.ExpectedRemainingPathLength,s.GrindInterval,
-                s.PositionTolerance,s.AdaptiveStir,s.QueueOnly);
+            altered[i] = ChangeTravel(s,delta);
             Check("travel", new RecipePlan(plan.SnapshotSequence,plan.TargetId,altered,plan.Consumption,tier));
         }
     }
+    static bool HasTravel(RecipeStep s) => s.Action is RecipeAction.Pour or RecipeAction.VortexArc ||
+        (s.Action is RecipeAction.Stir or RecipeAction.Ingredient && !s.StirToEnd && !s.QueueOnly);
+    static RecipeStep ChangeTravel(RecipeStep s, float delta) => new(s.IngredientId,s.Name,s.GrindFraction,s.Instruction,s.ExpectedPosition,
+        s.Action,s.ExpectedAngle,Math.Max(0,s.TravelDistance+delta),s.StirToEnd,s.MinimumGrind,
+        s.IsTeleportation,s.Amount,s.TargetHeat,s.ExpectedRemainingPathLength,s.GrindInterval,
+        s.PositionTolerance,s.AdaptiveStir,s.QueueOnly);
     if (steps.Any(s => s.Action is RecipeAction.VortexPulse or RecipeAction.VortexArc))
-        foreach (int fps in new[]{30,60,90,120,144,165,240}) Check("pulse"+fps,plan,fps);
+        foreach (int fps in new[]{30,60,90,120,144,165,240})
+        {
+            Check("pulse"+fps,plan,fps);
+            Check("after"+fps,plan,fps,PulseTiming.AfterCooling);
+        }
+    // Independent random stream and timings, no lane can read the test outcomes.
+    for (int j = 0; j < 32; ++j)
+    {
+        foreach (var i in active) grinds[i] = Math.Clamp(steps[i].GrindFraction +
+            .0001f * (random.NextSingle()*2-1),0,1);
+        var altered = steps.Select(s => HasTravel(s) ? ChangeTravel(s,.0005f*(random.NextSingle()*2-1)) : s);
+        var mixed = new RecipePlan(plan.SnapshotSequence,plan.TargetId,altered,plan.Consumption,tier);
+        var hz = new[]{30,60,144,240}[j%4];
+        Check("combined",mixed,hz,j%8 < 4 ? PulseTiming.AfterCooling : PulseTiming.WithCooling,
+            (_,_) => (.86f + .28f*random.NextSingle()) / hz);
+    }
     return new {
         cost = plan.MaterialCost?.Added, count = plan.IngredientCount, salt = plan.SaltGrains,
         nominal.Success, nominal.Tier, nominal.Failure, minHealth, maxShift,

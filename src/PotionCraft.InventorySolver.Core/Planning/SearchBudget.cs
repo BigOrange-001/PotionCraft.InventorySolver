@@ -23,7 +23,7 @@ public sealed class SearchBudget
     public SearchOptions Options(int round, double elapsed) => new SearchOptions(
         Math.Max(0, Math.Min(Segmented ? SegmentSeconds : Seconds, Seconds - elapsed -
             Math.Min(0.25, (Seconds - elapsed) * 0.12))),
-        round <= 0 ? 64 : round == 1 ? 192 : 384, round <= 0 ? 15 : round == 1 ? 18 : 24,
+        round <= 0 ? 64 : round == 1 ? 192 : 384, !EnableHybridAStar ? SharedParetoPool.MaxCount : round <= 0 ? 15 : round == 1 ? 18 : 24,
         memoryMiB: MemoryMiB, checkpoint: Segmented && round > 0, enableHybridAStar: EnableHybridAStar);
 
     public bool ShouldAdvance(double elapsed, SolverStatus status, bool rejected) => Segmented &&

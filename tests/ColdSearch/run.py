@@ -22,6 +22,7 @@ def main():
     parser.add_argument("--mode", default="CostFirst", choices=("CostFirst", "CountFirst"))
     parser.add_argument("--workers", type=int, default=20)
     parser.add_argument("--memory", type=int, default=4096)
+    parser.add_argument("--segmented", action="store_true")
     parser.add_argument("--no-vortex", action="store_true")
     parser.add_argument("--only", nargs="+", help="Water/Healing or Oil (whole map)")
     args = parser.parse_args()
@@ -40,7 +41,7 @@ def main():
     for m, effect in cases:
         cmd = ["dotnet", str(dll), str(args.maps.resolve()), m, effect, str(args.tier),
                args.stock, str(args.seconds), str(args.workers), args.mode,
-               str(not args.no_vortex), str(args.memory)]
+               str(not args.no_vortex), str(args.memory), str(args.segmented)]
         try:
             job = subprocess.run(cmd, capture_output=True, cwd=dll.parent, timeout=args.seconds + 20)
             if job.returncode:

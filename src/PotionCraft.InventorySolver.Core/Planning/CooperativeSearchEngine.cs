@@ -45,8 +45,11 @@ public sealed class CooperativeSearchEngine
         _lastOptions = options;
         var kinds = request.Snapshot.Inventory.Count(i => i.IsIngredient && i.Count > 0);
         var cpu = options.EnableHybridAStar ? Math.Max(1, options.Workers / 2) : options.Workers;
+        // With a tiny inventory give each opening several different heuristics.
+        // Keep the original one-group-per-opening partition for small proof cases.
+        var partitions = kinds >= 3 && options.MaxIngredients > 2 ? Math.Min(cpu, kinds * 5) : kinds;
         var groups = options.EnableReachability && request.PendingSegments.Count == 0
-            ? Math.Max(1, Math.Min(Math.Min(cpu, kinds), options.MemoryMiB / 8)) : 0;
+            ? Math.Max(1, Math.Min(Math.Min(cpu, partitions), options.MemoryMiB / 8)) : 0;
         var inputs = new ReachabilitySearch.Inputs { Pool = _pool };
         _geometry = Enumerable.Range(0, groups).Select(i => new ReachabilitySearch.Frontier(inputs, i, groups)).ToArray();
         var extra = Math.Min(Math.Max(0, options.Workers - 4), Math.Min(kinds * 3, options.MemoryMiB / 24));
