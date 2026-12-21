@@ -61,6 +61,22 @@ SearchCandidate? Probe(SearchRequest r, int max = 15, double gold = double.Posit
     return c;
 }
 
+// Frontier compaction must preserve paid price and deterministic tie order.
+{
+    var rng=new Random(42442);
+    for (int n=1;n<=192;n++)
+    {
+        var heap=new MinPriorityQueue<int>();
+        var keys=Enumerable.Range(0,n).Select(i=>(i,p:rng.Next(6),g:rng.Next(3))).ToArray();
+        foreach (var key in keys) heap.Push(key.i,key.p,key.g);
+        int keep=rng.Next(n+1);
+        heap.KeepBest(keep);
+        var actual=new List<int>();
+        while (heap.TryPop(out var i,out var priority)) actual.Add(i);
+        Check(actual.SequenceEqual(keys.OrderBy(k=>k.p).ThenBy(k=>k.g).Take(keep).Select(k=>k.i)),"stable bounded frontier");
+    }
+}
+
 // Generate reachable turns on multi-segment paths without providing the
 // turn position or the stop position to the intersection routine.
 {

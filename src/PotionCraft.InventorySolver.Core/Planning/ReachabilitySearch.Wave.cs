@@ -26,7 +26,8 @@ internal sealed partial class ReachabilitySearch
     {
         internal MinPriorityQueue<Edge> Open = new();
         internal readonly Dictionary<(int,int,int,int),float> Seen = new();
-        internal bool Started, Trimmed;
+        internal bool Started;
+        internal readonly Queue<(int,int,int,int)> History = new();
         internal float BestDistance = float.PositiveInfinity;
         internal int Expanded;
     }
@@ -66,7 +67,7 @@ internal sealed partial class ReachabilitySearch
         var costLane = lane % 3 != 0;
         var priceWeight = (lane % 5) switch { 0 => .4f, 1 => .2f, 2 => .62f, 3 => .12f, _ => .33f };
         EconomyField? prices=null;
-        if (costLane && lane%4!=1 && _options.BudgetSeconds>=1 && _materials.Length>=3)
+        if (costLane && (lane%5==2 || lane%5==4) && _options.BudgetSeconds>=1 && _materials.Length>=3)
         {
             lock (_lane.Shared.FieldGate)
             {
@@ -139,12 +140,9 @@ internal sealed partial class ReachabilitySearch
             if (wave.Open.Count >= capacity)
             {
                 stats.MemoryLimited = true;
-                if (wave.Trimmed || !wave.Open.TryPeek(out _,out var best) || score > best + 1.5f) return;
-                float Rank(Edge e) => Spent(e.Source.Cost + (e.Ingredient?.Price ?? 0),
-                    e.Source.Depth + (e.Ingredient == null ? 0 : 1)) + Guide(e.End);
-                wave.Open.Rebuild(Rank, e => Rank(e) < best + 4);
-                wave.Trimmed = wave.Open.Count >= capacity * .9;
-                if (wave.Open.Count >= capacity) return;
+                if (!wave.Open.TryPeek(out _,out var best) || score>best+4f) return;
+                wave.Open.KeepBest(capacity*2/3);
+                Check();
             }
             wave.Open.Push(new Edge(node, m, grind, end, portal, cut, sweep,keep), score, paid);
         }
@@ -154,6 +152,17 @@ internal sealed partial class ReachabilitySearch
             var spent = Spent(node.Cost, node.Depth);
             var key = Cell(p, node.Health, node.Used, node.Tail);
             if (wave.Seen.TryGetValue(key, out var prior) && prior <= spent + .0001f) return;
+            if (!wave.Seen.ContainsKey(key))
+            {
+                // Retain the best open edges even after a long run fills its
+                // transposition table. Only bounded history is evicted.
+                if (wave.History.Count>=capacity)
+                {
+                    stats.MemoryLimited=true;
+                    wave.Seen.Remove(wave.History.Dequeue());
+                }
+                wave.History.Enqueue(key);
+            }
             wave.Seen[key] = spent;
             stats.GeometryPrefixes++;
             wave.Expanded++;
@@ -216,7 +225,8 @@ internal sealed partial class ReachabilitySearch
             var near = RayGap(p) <= maxReach + .1f;
             // Different heuristics need access to low-cost openings even when
             // they did not own the corresponding initial pair-intersection job.
-            var sharedStart = _lane.Count > 2 && _materials.Length >= 8;
+            var sharedStart = _lane.Count > 2 && _materials.Length >= 8 &&
+                (lane%5==0 || (_target-root.Position).Length<24 && lane%3!=0);
             foreach (var m in node.Depth == 0 && !sharedStart ? _openings : _materials)
             {
                 Check();
@@ -273,22 +283,13 @@ internal sealed partial class ReachabilitySearch
         if (!wave.Started)
         {
             // Re-open the source only if a previous slice ended during expansion.
-            wave.Seen.Remove(Cell(root.Position,root.Health,root.Used));
+            wave.Seen.Clear(); wave.History.Clear();
             Expand(root);
             wave.Started = true;
         }
         while (wave.Open.TryPeek(out var edge, out _))
         {
             Check();
-            if (wave.Seen.Count > capacity)
-            {
-                // Re-admit only on a different, finer or coarser lane instead of
-                // letting a small-memory search renew cold cycles indefinitely.
-                stats.MemoryLimited = true;
-                wave.Open = new MinPriorityQueue<Edge>();
-                break;
-            }
-            if (wave.Open.Count < capacity * .6) wave.Trimmed = false;
             stats.FrontierBytes = Math.Max(stats.FrontierBytes, wave.Open.Count * 200L + wave.Seen.Count * 96L);
             var src = edge.Source;
             var depth = src.Depth + (edge.Ingredient == null ? 0 : 1);
