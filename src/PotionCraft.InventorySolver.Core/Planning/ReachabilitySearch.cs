@@ -54,7 +54,7 @@ internal sealed partial class ReachabilitySearch
         internal List<Prefix>? Nodes;
         internal int Depth, Single, Pair;
         internal bool PortalsChecked, ControlsChecked, PairsRotated;
-        internal int Steering, GuidedSteering, Round;
+        internal int Steering, GuidedSteering, Round, SteeringPass;
         internal Frontier(Inputs shared, int index, int count)
         { Shared = shared; Index = index; Count = count; }
     }
@@ -235,6 +235,10 @@ internal sealed partial class ReachabilitySearch
         if (_lane.Work != null)
         {
             _field = inputs.Field;
+            if (_lane.Index%6==3 && _lane.Count>=8 && _options.Checkpoint && _options.BudgetSeconds>=1 &&
+                _request.AllowRotationSalts && !_order.ForbidsSalts && inputs.Pool!=null &&
+                _target.DistanceTo(root.Position)>=12 && double.IsPositiveInfinity(inputs.Pool.GoalGold(_goal,1)))
+                SearchChords(root,retry:++_lane.SteeringPass);
             SearchWave(root);
             return;
         }

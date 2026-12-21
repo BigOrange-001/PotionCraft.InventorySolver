@@ -36,7 +36,7 @@ internal sealed partial class ReachabilitySearch
 
     // A lower-cost or shorter route can be hidden behind a bend. Search
     // orientation and remaining contour together, paying only for actual salt.
-    private void SearchChords(Prefix root, bool replacing=false)
+    private void SearchChords(Prefix root, bool replacing=false,int retry=0)
     {
         if (_field == null || !_request.AllowRotationSalts || _order.ForbidsSalts || _options.MaxIngredients < 1) return;
         var salts = _world.Salts;
@@ -46,57 +46,68 @@ internal sealed partial class ReachabilitySearch
         var pool = _lane.Shared.Pool!;
         var range = root.Position.DistanceTo(_target);
         bool portals=_request.AllowVortex && _world.Map.Vortexes.Count>0;
-        bool pair=!replacing && _options.MaxIngredients>=2 && _lane.Count>2 && _lane.Index%5==2 && range>=12;
+        bool pair=!replacing && _options.MaxIngredients>=2 && _lane.Count>2 && (_lane.Index%5==2 || retry>0) && range>=12;
         var available = _materials.Where(m => !m.Path.Definition.IsTeleportation &&
             (m.Path.Full.Length > range+.1f || portals && m.Path.Full.Length > range*.65f || pair)
             && CanAdd(root.Used,m,root.Cost) &&
             _order.TerminalMaterialsSatisfied(root.Used.Add(m.Id)) && WorthTrying(root.Depth+1,root.Cost+m.Price,pool))
             .OrderByDescending(m => m.Path.Full.Length).ToArray();
         if (available.Length == 0) return;
-        int index = _lane.Index - _lane.Index / 6;
+        int index = _lane.Index - _lane.Index / 6 + retry*7;
         var n = Math.Max(1,_lane.Count - _lane.Count / 6);
         var stopwatch = Stopwatch.StartNew();
-        var seconds = Math.Min(_options.BudgetSeconds*.32,6);
+        var seconds = Math.Min(_options.BudgetSeconds*(retry>0 ? .52 : .32),6);
         int work = pair || replacing ? 1 : Math.Min(available.Length, Math.Max(1,(available.Length+n-1)/n));
         for (int attempt=0; attempt<work && stopwatch.Elapsed.TotalSeconds < seconds; attempt++)
         {
             var id = index + attempt*n;
             Material first=available[replacing ? _lane.Index%3==1 && available.Length>1 ? 1 : 0 : id % available.Length];
-            Material? second=null;
+            Material? second=null,third=null;
             if (pair)
             {
-                var k=_lane.Index/5;
+                var k=_lane.Index/5+retry;
                 first=available[(k%2)%available.Length];
                 var used=root.Used.Add(first.Id);
                 var choices=available.Where(m=>CanAdd(used,m,first.Price) &&
                     _order.TerminalMaterialsSatisfied(used.Add(m.Id)) &&
                     m.Path.Full.Length+first.Path.Full.Length>range).ToArray();
-                if (choices.Length>0) second=choices[(k/2)%choices.Length];
+                if (choices.Length>0)
+                    second=choices[retry==0 ? (k/2)%choices.Length : retry%3==1 ? 0 : k%Math.Min(4,choices.Length)];
+                if (second!=null && retry>0 && range>=30 && (_lane.Index+retry)%3==0 &&
+                    root.Depth+3<=_options.MaxIngredients && double.IsPositiveInfinity(pool.GoalGold(_goal,2)))
+                {
+                    used=used.Add(second.Id);
+                    third=available.FirstOrDefault(m=>CanAdd(used,m,first.Price+second.Price) &&
+                        _order.TerminalMaterialsSatisfied(used.Add(m.Id)));
+                }
             }
-            Crawl(first,second,seconds*(attempt+1)/work);
+            var chain=new List<Material>{first};
+            if (second!=null) chain.Add(second);
+            if (third!=null) chain.Add(third);
+            Crawl(chain,seconds*(attempt+1)/work);
         }
 
-        void Crawl(Material material,Material? extra,double until)
+        void Crawl(List<Material> chain,double until)
         {
-            int count=root.Depth+(extra==null ? 1 : 2);
-            var path=extra==null ? material.Path.Full : material.Path.Full.Append(extra.Path.Full);
-            var cost=root.Cost+material.Price+(extra?.Price ?? 0);
+            int count=root.Depth+chain.Count;
+            var path=chain[0].Path.Full;
+            for (int i=1;i<chain.Count;i++) path=path.Append(chain[i].Path.Full);
+            var cost=root.Cost+chain.Sum(m=>m.Price);
             if (!WorthTrying(count,cost,pool)) return;
-            var m = material.Path.Definition;
             var queue = new MinPriorityQueue<Stroke>();
             var visited = new Dictionary<(int,int,int,int),float>();
             var capacity = Math.Clamp(_options.MemoryMiB * 1024 / _lane.Count, 384, 60000);
             var segment = new List<Point2>();
             RecipeStep Enqueue(Material part) => new(part.Id,part.Path.Definition.Name,1,
                 "投料后先不搅拌",root.Position,expectedAngle:root.Angle,queueOnly:true);
-            var opening=extra==null ? new[] {Enqueue(material)} : new[] {Enqueue(material),Enqueue(extra)};
-            var usage=root.Used.Add(m.Id);
-            if (extra!=null) usage=usage.Add(extra.Id);
+            var opening=chain.Select(Enqueue).ToArray();
+            var usage=root.Used;
+            foreach (var part in chain) usage=usage.Add(part.Id);
             var search = new Joint(root.Position,0,0,root.Health,cost,Append(root.Steps,opening));
             bool guided = pair || replacing && index%2==0 || index%4==0;
             var weight = guided ? .00015f : (index % 3) switch { 0 => .002f, 1 => .015f, _ => .045f };
-            var factor = guided ? .115f : index % 4 == 1 ? .64f : index % 4 == 2 ? .86f : .28f;
-            var resolution = index % 3 == 2 ? 1.5f : 2.5f;
+            var factor = retry>0 ? .03f+retry%4*.075f : guided ? .115f : index % 4 == 1 ? .64f : index % 4 == 2 ? .86f : .28f;
+            var resolution = retry>0 ? 1.2f+(retry+index%2)%4*.6f : index % 3 == 2 ? 1.5f : 2.5f;
             var widths = new[] { .85f,1.45f,2.3f,3.75f,5.9f,8.4f };
             var strokeCost = new Dictionary<(int,int,int),float>();
             float Spent(float cursor, double cost) => cursor*factor + (float)cost*weight;
@@ -230,7 +241,11 @@ internal sealed partial class ReachabilitySearch
                 if (visited.TryGetValue(key,out old) && old <= spent) continue;
                 visited[key] = spent;
                 _stats.GeometryPrefixes++;
-                var current=extra!=null && from.Cursor>=material.Path.Full.Length ? extra.Path.Definition : m;
+                var cursor=from.Cursor;
+                int item=0;
+                while (item+1<chain.Count && cursor>=chain[item].Path.Full.Length)
+                    cursor-=chain[item++].Path.Full.Length;
+                var current=chain[item].Path.Definition;
                 var stir = new RecipeStep(current.Id,current.Name,0,"搅至转折点",pos,RecipeAction.Stir,angle,
                     s.Arc-from.Cursor,stirToEnd:false);
                 var steps = s.Grains == 0 ? Append(from.Steps,stir) :

@@ -96,6 +96,11 @@ SearchCandidate? Probe(SearchRequest r, int max = 15, double gold = double.Posit
         var angle = (i%2==0 ? -1 : 1)*(3f+145f*bends.NextSingle());
         Point2 End(float s,float t) => path.AtDistance(s)+(path.AtDistance(t)-path.AtDistance(s)).Rotate(angle);
         var target = End(a,b);
+        float keep=(i%13)/13f;
+        Point2 AfterPour(float s,float t) => path.AtDistance(s)*keep+(path.AtDistance(t)-path.AtDistance(s)).Rotate(angle);
+        var aimAfterPour=AfterPour(a,b);
+        Check(ReachabilitySearch.Hinges(path,aimAfterPour,angle,(s,t)=>
+            t>s && AfterPour(s,t).DistanceTo(aimAfterPour)<.0001f,keep),"pour before turn "+i);
         var firstAngle=angle*.41f;
         var r=i%2==0 ? 0 : a*.45f;
         var start=path.AtDistance(r);

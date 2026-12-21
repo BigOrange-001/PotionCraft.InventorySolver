@@ -10,12 +10,15 @@ internal sealed partial class ReachabilitySearch
     // For fixed salt, the endpoint is P + (I-R)D(s) + RD(t), s < t.
     // Interval disks bound each term by its midpoint and its contour length.
     // At a leaf both parameters are linear. No grid of possible pivots.
-    internal static bool Hinges(Polyline path, Point2 offset, float degrees, Func<float,float,bool> visit)
+    internal static bool Hinges(Polyline path, Point2 offset, float degrees, Func<float,float,bool> visit,float retained=1)
     {
         var unit = new Point2(1,0).Rotate(degrees);
-        var scale = (new Point2(1,0)-unit).Length;
+        // Retaining a fraction h of the radius before turning generalises
+        // the first term to (hI-R)D(s). This is a similarity transform,
+        // so its interval bound is still exact up to the arc-length bound.
+        var scale = (new Point2(retained,0)-unit).Length;
         Point2 Turn(Point2 p) => new(p.X*unit.X-p.Y*unit.Y,p.X*unit.Y+p.Y*unit.X);
-        Point2 Left(Point2 p) => p-Turn(p);
+        Point2 Left(Point2 p) => p*retained-Turn(p);
         var pts = path.Points;
         bool Pair(int a, int b, int c, int d)
         {
@@ -67,6 +70,8 @@ internal sealed partial class ReachabilitySearch
             var limit=Math.Min(salt.Count,(int)Math.Ceiling(180/Math.Abs(unit)));
             if (aim*unit>0 && limit>=2 && Math.Abs(aim)>2f)
                 SplitTurn(node,m,salt,unit,Math.Min(limit,(int)Math.Round(aim/unit)),full);
+            if (full && aim*unit>0 && Math.Abs(aim)>3 && Math.Abs(TierRules.DeltaAngle(node.Angle,_world.BaseAngle))<1e-5f)
+                PullAndTurn(node,m,salt,unit,Math.Min(limit,(int)Math.Round(aim/unit)));
             var attempts=0;
             for (int n=1; n<=limit; n+=full ? n<45 ? 1 : n<150 ? 3 : 9 : 4)
             {
@@ -92,6 +97,63 @@ internal sealed partial class ReachabilitySearch
                     Publish();
                     return true;
                 });
+            }
+        }
+    }
+
+    // Spend part of the required rotation as the bottle leaves an
+    // intermediate pour. A complete return to the centre is allowed too.
+    private void PullAndTurn(Prefix node,Material m,InventoryEntry salt,float unit,int limit)
+    {
+        var path=m.Path.Full;
+        var origin=_world.BasePosition;
+        var offset=node.Position-origin;
+        var error=TierRules.DeltaAngle(node.Angle,_request.Target.Rotation);
+        var pool=_lane.Shared.Pool!;
+        var price=node.Cost+m.Price;
+        int lo=0,hi=limit;
+        if (hi==0) return;
+        while (lo+1<hi)
+        {
+            int mid=(lo+hi)/2;
+            if (_world.Tiers.RawPower(.0005f,error-mid*unit)>=1) hi=mid;
+            else lo=mid;
+        }
+        for (int part=0;part<14;part++)
+        {
+            int n=part<4 ? hi+part : (int)Math.Round(hi*(part-3)/11d);
+            if (n<1 || n>limit || !WorthTrying(node.Depth+1,price+n*salt.BasePrice,pool)) continue;
+            var angle=node.Angle+n*unit;
+            for (int k=0;k<10;k++)
+            {
+                Check();
+                var h=k*.1f;
+                var need=_target-origin-offset*h;
+                if (need.Length>path.Length+.0001f) continue;
+                int attempts=0;
+                bool done=false;
+                Hinges(path,need,n*unit,(s,t)=>
+                {
+                    if (++attempts>4) return true;
+                    var at=node.Position+path.AtDistance(s);
+                    var pulled=origin+(at-origin)*h;
+                    var water=at.DistanceTo(pulled);
+                    if (water<.01f) return false;
+                    var end=pulled+(path.AtDistance(t)-path.AtDistance(s)).Rotate(n*unit);
+                    var steps=Append(node.Steps,
+                        new RecipeStep(m.Id,m.Path.Definition.Name,1,"搅至加水点",at,
+                            expectedAngle:node.Angle,travelDistance:s,stirToEnd:false),
+                        new RecipeStep("base:"+_request.Snapshot.BaseId,"倒基底",0,"倒至标记处",pulled,
+                            RecipeAction.Pour,node.Angle,water),
+                        new RecipeStep(salt.Id,salt.Name,0,"旋转剩余路径",pulled,RecipeAction.Salt,angle,amount:n),
+                        new RecipeStep(m.Id,m.Path.Definition.Name,0,"搅至药效中心",end,RecipeAction.Stir,angle,
+                            t-s,t>=path.Length-.0001f));
+                    if (!Finish(steps,end,angle)) return false;
+                    Publish();
+                    done=true;
+                    return true;
+                },h);
+                if (done) return;
             }
         }
     }
