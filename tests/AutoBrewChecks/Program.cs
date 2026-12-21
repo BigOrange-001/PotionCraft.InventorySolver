@@ -101,6 +101,57 @@ resumed.Check(Pot(1,2,"Healing",3), 1, true);
 Reject(() => resumed.Check(Pot(1,1), 1, false), "resume prefix reset");
 Check(ProbeInput.StirInput(.25f,.25f,1,.01f,1) == 0, "queued motion prevents overstir");
 Check(ProbeInput.PourInput(.001f, f => .01f + f) == 0, "ladle minimum would overshoot");
+foreach (var dt in new[] { 1f / 240, 1f / 60, 1f / 15, .25f })
+foreach (var heat in new[] { 1f, .45f, .000001f })
+{
+    var rate = ProbeInput.CoolingRate(heat, dt, false, false, false);
+    Check(Math.Clamp(heat - rate * dt, 0f, 1f) == 0, "cool residual heat in a single update");
+}
+Check(ProbeInput.CoolingRate(1, .02f, true, false, false) == 0 &&
+    ProbeInput.CoolingRate(1, .02f, false, true, false) == 0 &&
+    ProbeInput.CoolingRate(1, .02f, false, false, true) == 0, "retain heat during lock, flight or vortex attraction");
+Check(ProbeInput.CoolingRate(1, 0, false, false, false) == 0 &&
+    ProbeInput.CoolingRate(0, .02f, false, false, false) == 0, "paused or cold pot");
+
+// Two-key cubic approximation of the local ladle curve. Reproduce the game's
+// update order, including the loss of the speed bonus on the final ticks.
+static float LadleSpeed(float x) => .04f + x * (.024505f + x * (1.297375f + x * .63812f));
+static (float Seconds, float Error, bool Accelerated) PourTrial(float target, float swamp, bool fast, params float[] frames)
+{
+    var radius = target + 2.5f;
+    var initialRadius = radius;
+    var held = 0f;
+    var elapsed = 0f;
+    var boosted = false;
+    for (var tick = 0; tick < 100000; tick++)
+    {
+        var dt = frames[tick % frames.Length];
+        var left = target - (initialRadius - radius);
+        var input = fast ? ProbeInput.AutoPourInput(left, dt * swamp, 6, .05f, LadleSpeed)
+            : ProbeInput.PourInput(left, x => LadleSpeed(x) * dt * swamp);
+        if (input == 0) return (elapsed, left, boosted);
+        held = input > .95f ? held + dt : 0;
+        boosted |= held > 1;
+        radius -= Math.Min(6, LadleSpeed(input) + Math.Max(0, held - 1)) * dt * swamp;
+        elapsed += dt;
+    }
+    throw new Exception("pour did not finish");
+}
+foreach (var distance in new[] { 17.6355267f, 20.97609f })
+{
+    var old = PourTrial(distance, 1, false, 1f / 240);
+    var fast = PourTrial(distance, 1, true, 1f / 240);
+    Check(old.Seconds > 18 && fast.Seconds < 6 && fast.Accelerated && Math.Abs(fast.Error) < .0001f,
+        "long pour accelerates, then lands at the planned radius");
+    Console.WriteLine($"Pour simulation {distance:F2} units: {old.Seconds:F2}s -> {fast.Seconds:F2}s, error={fast.Error:F6}");
+}
+foreach (var distance in new[] { .00002f, .003f, .734966f, 1.25358868f, 12.5335741f, 20.97609f })
+foreach (var swamp in new[] { .15f, 1f })
+{
+    var result = PourTrial(distance, swamp, true, 1f / 144, 1f / 30, 1f / 60, 1f / 15);
+    Check(Math.Abs(result.Error) <= .0015f, "precise partial pour with varying frame times and swamp slowdown");
+}
+Check(PourTrial(20.97609f, .15f, true, 1f / 60).Seconds > 18, "a slow but valid pour can exceed the old timeout");
 Check(!ProbeInput.NeedsSalt(2,2,2,2), "stop after last grain");
 Reject(() => ProbeInput.NeedsSalt(2,1,2,1), "salt stock mismatch");
 

@@ -14,7 +14,7 @@ internal sealed class PanelLayoutSettings
     private readonly ConfigEntry<OptimizationMode> _optimization;
     private readonly ConfigEntry<bool> _pourRay, _collisionEdges, _bottlePeek, _mapMarkers;
     private readonly ConfigEntry<bool> _traderStock, _autoHaggle, _autoHaggleStart;
-    private readonly ConfigEntry<bool> _exactGrind;
+    private readonly ConfigEntry<bool> _exactGrind, _fastCooling;
     private readonly ConfigEntry<int> _seconds, _memoryMiB;
     private readonly ConfigEntry<bool> _segmented, _hybrid;
 
@@ -31,6 +31,7 @@ internal sealed class PanelLayoutSettings
             "Estimated search state budget across lanes (64-4096 MiB). Excludes game, map caches and scratch space.");
         _segmented = config.Bind("Solver", "Segmented", true, "Continue the search in five-second segments until a verified goal or the deadline.");
         _hybrid = config.Bind("Search", "EnableHybridAStar", false, "Also run the original Hybrid A* solver alongside geometric search.");
+        _fastCooling = config.Bind("AutoBrew", "FastCooling", true, "Clear residual heat after collection or leaving a vortex during automatic brewing.");
         _optimization = config.Bind("Solver", "OptimizationMode", OptimizationMode.CostFirst, "CostFirst uses standard material prices; CountFirst prefers fewer ingredients. Ingredient-limit orders select CountFirst automatically.");
         _pourRay = config.Bind("MapAids", "PourRay", true, "Show a live ink line from the bottle to the base origin.");
         _collisionEdges = config.Bind("MapAids", "CollisionEdges", false, "Show captured bone/swamp colliders and effective vortex trigger edges.");
@@ -88,6 +89,7 @@ internal sealed class PanelLayoutSettings
     public bool AutoHaggle { get => _autoHaggle.Value; set => _autoHaggle.Value = value; }
     public bool AutoHaggleStart { get => _autoHaggleStart.Value; set => _autoHaggleStart.Value = value; }
     public bool EnableExactGrindAssist { get => _exactGrind.Value; set => _exactGrind.Value = value; }
+    public bool FastCooling { get => _fastCooling.Value; set => _fastCooling.Value = value; }
     public Vector2 Position(PanelMode mode) => new Vector2(_x[mode].Value, _y[mode].Value);
     public void Save(PanelMode mode, Vector2 position) { _x[mode].Value = position.x; _y[mode].Value = position.y; }
     public void Remember(PanelMode mode) { if (mode != PanelMode.Bookmark) _expanded.Value = mode; }

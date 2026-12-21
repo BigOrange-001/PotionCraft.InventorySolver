@@ -187,15 +187,13 @@ internal sealed class NativeProbeDriver
             Mathf.Abs(Mathf.DeltaAngle(_map.indicatorRotation.Value, _map.indicatorRotation.VisualValue)) < .01f;
     }
 
-    internal bool Tick(int index, RecipeStep s)
+    internal bool Tick(int index, RecipeStep s, bool fastCooling = false)
     {
-        if (!RuntimeReadiness.InputReady || !GameUiState.InAlchemy || !Application.isFocused)
-            throw new InvalidOperationException("已离开炼金室或窗口失焦");
+        if (_beforeAction == null && (!RuntimeReadiness.InputReady || !Application.isFocused || !GameUiState.InAlchemy))
+            throw new InvalidOperationException("自动对账需要前台炼金室");
         if (_map != Managers.RecipeMap || _map.currentMap.potionBase.name != _request.Snapshot.BaseId)
             throw new InvalidOperationException("炼金地图或基底已改变");
         if (_coals != Managers.Ingredient.coals) throw new InvalidOperationException("风箱已重新载入");
-        if (_beforeAction != null && (Managers.Room.CameraMover.IsMoving() || Managers.Tutorial.IsTutorialActive()))
-            throw new InvalidOperationException("镜头正在移动或教程已启动");
         var held = Managers.Cursor.grabbedInteractiveItem;
         // Player brewing uses BrewTakeover before Tick. Diagnostic probes
         // still require an entirely idle cursor for reproducible measurements.
@@ -212,7 +210,10 @@ internal sealed class NativeProbeDriver
             _step = index; Enter(Phase.Start);
             _log($"[PhysicsAuto] step={index+1} action={s.Action} frame={Time.frameCount}");
         }
-        if (Time.unscaledTime - _since > (_phase == Phase.Stir ? 60f : 18f)) throw new TimeoutException($"步骤 {index+1} 等待超时 {_phase}");
+        // Only diagnostic runs have a time limit. A valid long pour can take
+        // more than 18 seconds, especially through a swamp or at low frame rates.
+        if (_beforeAction == null && Time.unscaledTime - _since > (_phase == Phase.Stir ? 60f : 18f))
+            throw new TimeoutException($"步骤 {index+1} 等待超时 {_phase}");
         var manager = Managers.Ingredient;
         if (Math.Abs(manager.cauldron.StirringValue) > .0001f || manager.ladle.waterStream.Pouring > .0001f)
             throw new InvalidOperationException("检测到手动搅拌或倒液");
@@ -344,6 +345,7 @@ internal sealed class NativeProbeDriver
                 Enter(Phase.Cooling);
                 break;
             case Phase.Cooling:
+                if (fastCooling) CoolResidualHeat(s.Action);
                 if (_coals.Heat <= 0 && !_map.indicator.IsIndicatorTeleporting())
                 {
                     RestoreClock();
@@ -352,7 +354,10 @@ internal sealed class NativeProbeDriver
                 break;
             case Phase.Collecting:
                 if (Managers.Potion.collectedPotionEffects.Count(e => e != null && e.name == _collectId) > _effectsBefore)
+                {
+                    if (fastCooling) CoolResidualHeat(s.Action);
                     Enter(Phase.Settling);
+                }
                 break;
             case Phase.Settling:
                 if (Stable(Still() && !_map.isMovingByLadleStarted, .18f)) Enter(Phase.Done);
@@ -604,14 +609,36 @@ internal sealed class NativeProbeDriver
     private void Pour(float travel)
     {
         var remaining = travel - (_startRadius - Radius());
-        var input = ProbeInput.PourInput(remaining, _map.GetSpeedOfMovingTowardsBase);
+        float input;
+        if (_beforeAction == null) input = ProbeInput.PourInput(remaining, _map.GetSpeedOfMovingTowardsBase);
+        else
+        {
+            var settings = Settings<RecipeMapManagerPouringSettings>.Asset;
+            var swamp = ZonePart.GetZonesActivePartsCount(typeof(SwampZonePart)) > 0;
+            var scale = swamp ? Settings<RecipeMapManagerIndicatorSettings>.Asset.indicatorInSwampSpeed : 1f;
+            input = ProbeInput.AutoPourInput(remaining, Time.deltaTime * scale, settings.maxSpeedByPouring,
+                settings.thresholdForResettingSpeed, settings.standardSpeedByPouring.Evaluate);
+        }
         if (input == 0)
         {
-            _log(FormattableString.Invariant($"[PhysicsPour] requested={travel:R} actual={travel-remaining:R} residual={remaining:R} minStep={_map.GetSpeedOfMovingTowardsBase(.00001f):R}"));
+            _log(FormattableString.Invariant($"[PhysicsPour] requested={travel:R} actual={travel-remaining:R} residual={remaining:R} minStep={_map.GetSpeedOfMovingTowardsBase(.00001f):R} seconds={Time.unscaledTime-_since:F3}"));
             Enter(Phase.Settling);
             return;
         }
         _map.MoveIndicatorByLadle(input);
+    }
+
+    private void CoolResidualHeat(RecipeAction action)
+    {
+        if (_beforeAction == null || _coals.Heat <= 0) return;
+        var heat = _coals.Heat;
+        var rate = ProbeInput.CoolingRate(heat, Time.deltaTime, _coals.disableCoolingDown,
+            _map.indicator.IsIndicatorTeleporting(), _map.CurrentVortexMapItem != null);
+        if (rate <= 0) return;
+        // This native coals method only changes heat. It does not pour liquid,
+        // move the bottle, rotate the path or add a ladle mark.
+        _coals.CoolOnPouring(rate);
+        _log(FormattableString.Invariant($"[AutoBrew] cooled after={action} heat={heat:R}->{_coals.Heat:R}"));
     }
 
     private float BellowsAngle(float requested)

@@ -4,6 +4,7 @@ using PotionCraft.ManagersSystem;
 using PotionCraftInventorySolver.Core.Model;
 using PotionCraftInventorySolver.Core.Planning;
 using PotionCraftInventorySolver.Core.Simulation;
+using PotionCraftInventorySolver.GameAccess;
 using PotionCraftInventorySolver.Integrations;
 using PotionCraftInventorySolver.Snapshotting;
 using UnityEngine;
@@ -66,6 +67,7 @@ internal sealed partial class SolverController
             _takeover = new BrewTakeover(Managers.Cursor);
             _brewDriver = driver;
             _brewGuard = guard;
+            RuntimeReadiness.BeginBrew();
             panel.SetAutoBrewing(true);
             _log($"[AutoBrew] start target={plan.TargetId} tier={plan.PredictedTier} ingredients={plan.IngredientCount} salt={plan.SaltGrains}");
         }
@@ -86,20 +88,20 @@ internal sealed partial class SolverController
             var panel = _panel;
             var request = _published;
             var plan = panel?.Plan;
-            if (panel == null || !panel.IsRenderingReady) throw new InvalidOperationException("面板渲染暂不可用");
+            if (panel == null || !GameUiState.InLoadedGame) throw new InvalidOperationException("已退出当前存档");
             if (request == null || plan == null || _choice >= _choices.Count || plan != _choices[_choice].Plan)
                 throw new InvalidOperationException("当前路线已被替换");
             if (_map.World != request.World)
                 throw new InvalidOperationException("地图模型已变化，" + _map.Status);
-            if (!Application.isFocused || !GameUiState.InAlchemy || Time.timeScale <= 0)
-                throw new InvalidOperationException("已暂停、离开炼金室或切换窗口");
             if (_takeover == null || _takeover.Taken)
                 throw new InvalidOperationException("已手动接管炼药");
+            if (Time.timeScale <= 0 || !GameUiState.InAlchemy || Managers.Room.CameraMover.IsMoving() ||
+                Managers.Tutorial.IsTutorialActive()) return;
             // Give the player a moment to cancel before the first inventory debit.
             if (Time.unscaledTime - _brewStart < .65f) return;
 
             var index = _brewIndex;
-            if (!driver.Tick(index, plan.Steps[index]))
+            if (!driver.Tick(index, plan.Steps[index], panel.FastCooling))
             {
                 panel.SetBrewPhase(driver.PlayerStatus);
                 return;
@@ -126,6 +128,7 @@ internal sealed partial class SolverController
     {
         if (_brewDriver == null) return;
         _brewDriver = null;
+        RuntimeReadiness.EndBrew();
         _takeover?.Dispose(); _takeover = null;
         _brewGuard = null;
         _log($"[AutoBrew] completed={_brewIndex} success={success} elapsed={Time.unscaledTime - _brewStart:F2}s {reason}");

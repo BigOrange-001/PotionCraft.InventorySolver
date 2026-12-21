@@ -62,13 +62,38 @@ internal static class ProbeInput
         return Math.Min(cap, Math.Max(0, left - queued) / (speed * dt));
     }
 
+    // The coals component subtracts rate * dt and clamps the result to zero.
+    // Keep the heat while it still drives the trajectory.
+    internal static float CoolingRate(float heat, float dt, bool locked, bool teleporting, bool inVortex)
+    {
+        if (locked || teleporting || inVortex || !(heat > 0 && heat <= 1 && dt > 0)) return 0;
+        var rate = (heat + .00001f) / dt;
+        return float.IsFinite(rate) ? rate : 0;
+    }
+
+    // Full flow engages the game's gradual acceleration. On the final ticks
+    // the game resets its speed bonus BEFORE computing the distance moved.
+    internal static float AutoPourInput(float remaining, float frameScale, float maxSpeed, float resetThreshold,
+        Func<float, float> standardSpeed)
+    {
+        if (!float.IsFinite(remaining) || !float.IsFinite(frameScale) || frameScale <= 0)
+            throw new InvalidOperationException("倒液距离或帧间隔异常");
+        if (remaining <= .00002f) return 0;
+        var full = standardSpeed(1);
+        if (!(full > 0) || !float.IsFinite(full + maxSpeed))
+            throw new InvalidOperationException("原版倒液速度异常");
+        if (remaining > Math.Max(full, maxSpeed) * frameScale + .0001f) return 1;
+        var cap = Math.Min(.7f, 1 - resetThreshold - .0001f);
+        return PourInput(remaining, input => standardSpeed(input) * frameScale, cap);
+    }
+
     // The vanilla ladle can have a nonzero floor even at nearly zero input.
     // Choose between stopping and one last native tick by absolute residual.
-    internal static float PourInput(float remaining, Func<float, float> arc)
+    internal static float PourInput(float remaining, Func<float, float> arc, float cap = .7f)
     {
         if (!float.IsFinite(remaining)) throw new InvalidOperationException("倒液余量异常");
         if (remaining <= .00002f) return 0;
-        var input = Invert(remaining, arc, .7f);
+        var input = Invert(remaining, arc, cap);
         if (input > 0) return input;
         const float smallest = .00001f;
         var unit = arc(smallest);

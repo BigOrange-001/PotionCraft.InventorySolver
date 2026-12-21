@@ -25,7 +25,7 @@ public sealed class Plugin : BaseUnityPlugin
 {
     public const string PluginGuid = "dev.potioncraft.inventorysolver";
     public const string PluginName = "Potion Craft Inventory Solver";
-    public const string PluginVersion = "0.9.1";
+    public const string PluginVersion = "0.9.2";
     private readonly NativeAssets _assets = new NativeAssets();
     private readonly RuntimeStartupGate _startup = new RuntimeStartupGate();
     private GameSnapshotReader _reader = null!;
@@ -81,9 +81,15 @@ public sealed class Plugin : BaseUnityPlugin
         var inputReady = RuntimeReadiness.InputReady;
         if (_runtimeActive && _solver.AutoBrewActive)
         {
-            if (!inputReady || !Application.isFocused || Time.timeScale <= 0)
-                _solver.StopAutoBrew("已暂停或切换窗口");
-            else if (Keyboard.current is { } keys && (keys.f10Key.wasPressedThisFrame || keys.escapeKey.wasPressedThisFrame))
+            if (!inputReady && RuntimeReadiness.GameReady)
+            {
+                // LateUpdate still drives the active recipe in this scene.
+                _inputGuard?.SetUiInputReady(false); _panel?.SuspendInteraction();
+                _nextCapture = 0;
+                return;
+            }
+            if (Application.isFocused && inputReady && Keyboard.current is { } keys &&
+                (keys.f10Key.wasPressedThisFrame || keys.escapeKey.wasPressedThisFrame))
                 _solver.StopAutoBrew("已手动停止");
         }
         if (VisibilityPolicy.KeepWhileUnfocused(_runtimeActive, Application.isFocused, inputReady))
@@ -115,7 +121,6 @@ public sealed class Plugin : BaseUnityPlugin
         {
             _nextCapture = Time.unscaledTime + 0.25f;
             var captured = _reader.Capture();
-            if (!captured.IsReady) _solver.StopAutoBrew("暂时无法读取当前锅");
             // Room transitions may briefly lack map data, without unloading the save.
             // A confirmed main-menu/loading transition is handled by SuspendRuntime.
             if (captured.IsReady || !_snapshot.IsReady) _snapshot = captured;
@@ -142,8 +147,9 @@ public sealed class Plugin : BaseUnityPlugin
         }
         _panel?.RefreshRendering();
         var module = EventSystem.current != null ? EventSystem.current.GetComponent<InputSystemUIInputModule>() : null;
-        _inputGuard?.SetUiInputReady(_panel != null && _panel.IsRenderingReady && module != null && module.isActiveAndEnabled);
-        _panel?.UpdateInteraction(_inputGuard?.AllowUi ?? false, _guardReady);
+        _inputGuard?.SetUiInputReady(Application.isFocused && _panel != null && _panel.IsRenderingReady && module != null && module.isActiveAndEnabled);
+        if (Application.isFocused) _panel?.UpdateInteraction(_inputGuard?.AllowUi ?? false, _guardReady);
+        else _panel?.SuspendInteraction();
     }
 
     private void LateUpdate()
@@ -151,9 +157,8 @@ public sealed class Plugin : BaseUnityPlugin
         var inputReady = RuntimeReadiness.InputReady;
         if (_runtimeActive && _solver.AutoBrewActive)
         {
-            if (!inputReady || !Application.isFocused)
-                _solver.StopAutoBrew("游戏暂不可操作");
-            else _solver.DriveAutoBrew();
+            _solver.DriveAutoBrew();
+            if (!inputReady) return;
         }
         if (VisibilityPolicy.KeepWhileUnfocused(_runtimeActive, Application.isFocused, inputReady))
         { _panel?.SuspendInteraction(); return; }
@@ -245,11 +250,6 @@ public sealed class Plugin : BaseUnityPlugin
             Logger.LogInfo(string.Format(CultureInfo.InvariantCulture, "Bottle: base={0}, position=({1:F4},{2:F4}), angle={3:F2}, health={4:F3}, heat={5:F3}",
                 _snapshot.BaseId, brew.Position.X, brew.Position.Y, brew.Angle, brew.Health, brew.Heat));
         }
-    }
-
-    private void OnApplicationFocus(bool focused)
-    {
-        if (!focused) _solver?.StopAutoBrew("已切换窗口");
     }
 
     private void OnDisable()

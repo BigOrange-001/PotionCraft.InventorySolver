@@ -10,6 +10,29 @@ internal static class RuntimeReadiness
 {
     private static PlayerInput? _checkedPlayer;
     private static InputActionAsset? _checkedActions;
+    private static Scene? _brewScene;
+    private static bool _restoreBackground;
+
+    // Only a brew started in the fully initialized game can outlive player
+    // input. Keyboard, cursor and UI hooks still require a live PlayerInput.
+    internal static void BeginBrew()
+    {
+        _brewScene = SceneManager.GetActiveScene();
+        _restoreBackground = !Application.runInBackground;
+        if (_restoreBackground) Application.runInBackground = true;
+    }
+
+    internal static void EndBrew()
+    {
+        _brewScene = null;
+        if (_restoreBackground) Application.runInBackground = false;
+        _restoreBackground = false;
+    }
+
+    internal static bool GameReady => _brewScene is { } scene
+        ? scene.IsValid() && scene.isLoaded && SceneManager.GetActiveScene() == scene
+        : InputReady;
+
     private static readonly string[] RequiredActions = {
         "Click Primary", "Click Secondary", "Click Middle", "Cursor Position", "Cursor Scroll", "Any Keyboard Key",
         "Gamepad LS", "Gamepad RS", "Gamepad LS Click", "Gamepad RS Click", "Gamepad DPad", "Gamepad A", "Gamepad B",

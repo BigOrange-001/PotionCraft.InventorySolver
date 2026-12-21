@@ -15,7 +15,7 @@ internal static class GameUiState
     {
         get
         {
-            if (!RuntimeReadiness.InputReady) return false;
+            if (!RuntimeReadiness.GameReady) return false;
             return ReadLoadedGame();
         }
     }
