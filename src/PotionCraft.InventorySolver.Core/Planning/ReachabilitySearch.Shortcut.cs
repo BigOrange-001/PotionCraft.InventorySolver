@@ -72,7 +72,9 @@ internal sealed partial class ReachabilitySearch
                     actions.AddRange(inserted);
                     for (int i=b.at;i<last;i++) actions.Add(steps[i]);
                     _stats.RefitTrials++;
-                    if (!Fit(actions.ToArray(),dict,a.at,rng,pass>0)) return false;
+                    int end=a.at+inserted.Length;
+                    if (!(pass!=1 && RestoreJoin(actions.ToArray(),dict,end,b.pos,rng,pass>0)) &&
+                        !Fit(actions.ToArray(),dict,a.at,rng,pass>0)) return false;
                     improved=_hit!=null && pool.Publish(_request,_hit);
                     _hit=null;
                     if (improved) _stats.RefitWins++;
@@ -84,6 +86,9 @@ internal sealed partial class ReachabilitySearch
                 foreach (var m in _materials)
                 {
                     if (!Compete(1,m.Price)) break;
+                    if ((lane/4+pass)%2==0 && m.Price<b.cost-a.cost-.001 &&
+                        ShortcutControl(m,a.pos,b.pos,a.at>0 ? steps[a.at-1].ExpectedAngle :
+                            _request.Snapshot.Brew!.Angle,Probe)) break;
                     if (!m.Path.Full.Bounds.Expand(3.6f).Contains(delta)) continue;
                     var g=Project(m.Path,delta);
                     if (m.Path.EndAtGrind(g).DistanceTo(delta)>3.6f) continue;

@@ -353,6 +353,28 @@ var east = Herb("east", 4, 0);
 }
 var up = Herb("up", 0, 4);
 {
+    var l=Herb("turn",6,4,native:new Point2[]{default,new(6,0),new(6,4)});
+    var r=Make(new[]{l,Herb("exit",0,6,.98f),Herb("diagonal",3,4,.98f)},new(3,10));
+    var pieces=new[]{
+        new RecipeStep("diagonal","",1,"",new(3,4),expectedRemainingPathLength:0),
+        new RecipeStep("exit","",1,"",new(3,10),expectedRemainingPathLength:0),
+        new RecipeStep("effect:Test","",0,"",r.Target.Position,RecipeAction.Collect)
+    };
+    var old=new RecipePlan(1,"Water/Test",pieces,"",materialCost:new MaterialCost(0,5));
+    var offers=new SharedParetoPool();
+    Check(offers.Publish(r,new SearchCandidate(old,r.Target.Position,0,1)),"paid diagonal before interior repair");
+    var held=new IngredientUsage(new Dictionary<string,int>(),r.World.Ingredients.Select(m=>m.Id).ToArray());
+    var input=new ReachabilitySearch.Inputs { Pool=offers,
+        Materials=r.World.Ingredients.Select((m,i)=>new ReachabilitySearch.Material(m,r.Snapshot.Inventory[i],held,
+            r.Target.Position/r.Target.Position.Length)).ToArray() };
+    var diagnostics=new SearchDiagnostics();
+    ReachabilitySearch.RefitPool(r,new SearchOptions(3,maxIngredients:2),diagnostics,new OrderConstraints(null,false),
+        ()=>false,default,new ReachabilitySearch.Frontier(input,0,4));
+    Check(diagnostics.DetourWins>0 && diagnostics.LocalFinishes>0 && offers.GoalGold(3)==3 &&
+        offers.At(2) is { } repaired && repaired.Plan.Steps[1].Action==RecipeAction.Pour &&
+        RecipeReplay.Run(r,repaired.Plan).Success,"repair an interior stop by introducing a new free control");
+}
+{
     var a=new VortexDefinition("in",new(.53f,0),new(.53f,0),.48f,new(6,0),
         new Polyline(new Point2[]{default,new(5.47f,0)}));
     var b=new VortexDefinition("rim",new(8,-1.4f),new(8,-1.4f),1.8f,new(4,-10),

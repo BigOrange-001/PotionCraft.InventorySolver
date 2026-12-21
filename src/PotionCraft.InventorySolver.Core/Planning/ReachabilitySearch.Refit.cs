@@ -254,13 +254,28 @@ internal sealed partial class ReachabilitySearch
         }
     }
 
-    private bool Fit(RecipeStep[] actions, Dictionary<string,Material> materials, int edit, Random rng, bool perturb, Point2? preferred=null)
+    // Restore a join on the old route before moving the entire suffix.
+    // In particular a small upstream displacement can completely change
+    // the point of entry to the next whirlpool. The suffix must still
+    // survive an actual replay, even if the local equations are exact.
+    private bool RestoreJoin(RecipeStep[] actions, Dictionary<string,Material> materials,
+        int cut,Point2 at,Random rng,bool perturb)
+    {
+        if (cut<=0 || cut>=actions.Length || actions[cut].Action==RecipeAction.Vortex) return false;
+        _stats.LocalTrials++;
+        if (!Fit(actions,materials,cut,rng,perturb,at,true)) return false;
+        _stats.LocalFinishes++;
+        return true;
+    }
+
+    private bool Fit(RecipeStep[] actions, Dictionary<string,Material> materials, int edit, Random rng, bool perturb,
+        Point2? preferred=null,bool local=false)
     {
         var first = Math.Min(edit,actions.Length);
         while (first > 0 && actions[first-1].Action != RecipeAction.Vortex) first--;
         var end = Math.Min(edit,actions.Length);
-        while (end < actions.Length && actions[end].Action != RecipeAction.Vortex) end++;
-        var reset = end < actions.Length ? _world.Map.Vortexes.FirstOrDefault(v=>"vortex:"+v.Id==actions[end].IngredientId) : null;
+        if (!local) while (end < actions.Length && actions[end].Action != RecipeAction.Vortex) end++;
+        var reset = !local && end < actions.Length ? _world.Map.Vortexes.FirstOrDefault(v=>"vortex:"+v.Id==actions[end].IngredientId) : null;
         var aim = reset?.EntryCenter ?? preferred ?? _target;
         var controls = new List<(int Index,float Min,float Max,float Scale)>();
         var values = new float[actions.Length];
@@ -387,7 +402,7 @@ internal sealed partial class ReachabilitySearch
             if (residual.Length < (reset == null ? .0003f : reset.ColliderRadius*.86f) ||
                 iteration == 13 || controls.Count == 0)
             {
-                if (reset == null && residual.Length>.45f && RayGap(here)>.08f) return false;
+                if (reset == null && residual.Length>.45f && (local || RayGap(here)>.08f)) return false;
                 foreach (var c in controls)
                 {
                     var a=actions[c.Index];

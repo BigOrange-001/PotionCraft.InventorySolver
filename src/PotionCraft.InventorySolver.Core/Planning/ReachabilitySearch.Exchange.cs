@@ -120,7 +120,8 @@ internal sealed partial class ReachabilitySearch
                 Array.Copy(init.Steps,actions,init.Steps.Length);
                 for (int j=anchor.index;j<last;j++) actions[init.Steps.Length+j-anchor.index]=steps[j];
                 _stats.ExchangeTrials++;
-                if (Fit(actions,index,init.Steps.Length,rng,n>6) && _hit!=null)
+                bool restored=lane%4==0 && RestoreJoin((RecipeStep[])actions.Clone(),index,init.Steps.Length,anchor.p,rng,n>6);
+                if ((restored || Fit(actions,index,init.Steps.Length,rng,n>6)) && _hit!=null)
                 {
                     if (pool.Publish(_request,_hit)) _stats.ExchangeWins++;
                     _hit=null;

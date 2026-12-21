@@ -48,6 +48,8 @@ while (true)
         d?.SweepPairs,d?.SweepWins,
         d?.SingleReplays,d?.SingleNominal,d?.SingleFragile,
         d?.ExchangeTrials,d?.ExchangeWins,d?.LinkPairs,d?.LinkFinishes,
+        d?.LocalTrials,d?.LocalFinishes,
+        d?.DetourTrials,d?.DetourWins,
         d?.ChordMoves,d?.ChordFinishes,d?.OneGap,d?.PairGap,d?.FocusedLanes,d?.DiversifiedLanes,d?.PeakWorkers,
         cost=goals.Min(p=>p.MaterialCost?.Added), count=goals.Min(p=>(int?)p.IngredientCount) });
     if (!segmented || !budget.ShouldAdvance(now,result.Status,false,d?.DeferredEdges ?? 0)) break;
