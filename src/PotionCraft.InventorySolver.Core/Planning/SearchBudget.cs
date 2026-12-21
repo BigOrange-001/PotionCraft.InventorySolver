@@ -26,9 +26,10 @@ public sealed class SearchBudget
         round <= 0 ? 64 : round == 1 ? 192 : 384, !EnableHybridAStar ? SharedParetoPool.MaxCount : round <= 0 ? 15 : round == 1 ? 18 : 24,
         memoryMiB: MemoryMiB, checkpoint: Segmented && round > 0, enableHybridAStar: EnableHybridAStar);
 
-    public bool ShouldAdvance(double elapsed, SolverStatus status, bool rejected) => Segmented &&
+    public bool ShouldAdvance(double elapsed, SolverStatus status, bool rejected, int deferredEdges = 0) => Segmented &&
         Seconds - elapsed >= 0.1 && (rejected || status == SolverStatus.BudgetExhausted ||
-        status == SolverStatus.BudgetExhaustedFallback);
+        status == SolverStatus.BudgetExhaustedFallback ||
+        deferredEdges > 0 && status is SolverStatus.Tier3PlanReady or SolverStatus.OrderPlanReady);
 }
 
 // Admission estimate for retained search structures, not a process RSS limit.

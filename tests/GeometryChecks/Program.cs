@@ -154,6 +154,17 @@ var rotating = Make(new[]{east},new(0,3),rotation:90,salt:90);
 var spun = new CooperativeSearchEngine().Search(rotating,new SearchOptions(1,maxIngredients:1,workers:1));
 Check(spun.Candidates.Any(c=>c.Plan.Steps[0].QueueOnly && c.Plan.SaltGrains==90 &&
     RecipeReplay.Run(rotating,c.Plan).Success),"a queued path rotates before stirring");
+var line = Herb("line",6,0,native:Enumerable.Range(0,61).Select(i => new Point2(i*.1f,0)).ToArray());
+var hops = new[]{0,1}.Select(i => {
+    var entry = new Point2(2+2*i,6*i);
+    return new VortexDefinition("gate"+i,entry,entry,.31f,entry+new Point2(0,6),
+        new Polyline(new Point2[]{default,new(0,6)}));
+}).ToArray();
+var twice = Make(new[]{line},new(5.3f,12),portals:hops);
+var twiceResult = new CooperativeSearchEngine().Search(twice,new SearchOptions(1,maxIngredients:1,workers:1));
+Check(twiceResult.Candidates.Any(c => c.Plan.IngredientCount==1 &&
+    c.Plan.Steps.Count(s=>s.Action==RecipeAction.Vortex)==2 && RecipeReplay.Run(twice,c.Plan).Success),
+    "one material can be paused across two portal transfers");
 var pool = new SharedParetoPool();
 Check(pool.Publish(portalRequest,Probe(portalRequest,1)!) && pool.CoversVortex(3,1,1,0,1),
     "verified solution covers equivalent portal attempts");

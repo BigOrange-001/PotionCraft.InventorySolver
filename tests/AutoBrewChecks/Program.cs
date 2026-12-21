@@ -272,6 +272,10 @@ var maximum = new SearchBudget(999, true, 9999);
 Check(maximum.Seconds == 300 && maximum.MemoryMiB == 4096, "five minute ceiling");
 var minimum = new SearchBudget(-1, false, 0);
 Check(minimum.Seconds == 1 && minimum.MemoryMiB == 64, "budget minima");
+Check(maximum.Options(0,0).MaxIngredients >= 17, "opening segment admits long inexpensive paths");
+Check(maximum.ShouldAdvance(5,SolverStatus.Tier3PlanReady,false,12) &&
+    !maximum.ShouldAdvance(300,SolverStatus.Tier3PlanReady,false,12) &&
+    !maximum.ShouldAdvance(5,SolverStatus.KnownImpossible,false,12), "resume only a useful deferred frontier within time");
 Check(maximum.Options(0, 0).BudgetSeconds == 5 && !maximum.Options(0, 0).Checkpoint, "initial slice");
 Check(maximum.Options(1, 5).Checkpoint && maximum.Options(1, 5).MemoryMiB == 4096, "later checkpoint");
 Check(maximum.Options(3, 299.7).BudgetSeconds is > 0 and < .31 && maximum.Options(3, 301).BudgetSeconds == 0, "one shared clock");

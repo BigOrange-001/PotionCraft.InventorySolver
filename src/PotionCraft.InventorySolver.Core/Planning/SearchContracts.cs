@@ -164,6 +164,7 @@ public sealed class SearchDiagnostics
     public double GeometryMilliseconds { get; internal set; }
     public bool GeometrySolved { get; internal set; }
     public bool GeometryTimedOut { get; internal set; }
+    public int DeferredEdges { get; internal set; }
     internal void AccumulateGeometry(SearchDiagnostics other)
     {
         GeometryPrefixes += other.GeometryPrefixes;

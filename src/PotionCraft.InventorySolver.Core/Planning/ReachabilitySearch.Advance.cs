@@ -88,7 +88,7 @@ internal sealed partial class ReachabilitySearch
                 start,expectedAngle:angle,travelDistance:edge.Cut,stirToEnd:false));
         }
         var pivot = new Prefix(start,steps,m == null ? parent.Used : parent.Used.Add(m.Id),
-            parent.Cost + (m?.Price ?? 0),health,angle,parent.Depth + (m == null ? 0 : 1));
+            parent.Cost + (m?.Price ?? 0),health,angle,parent.Depth + (m == null ? 0 : 1),parent.Tail);
         if (edge.Sweep <= 0)
         {
             var exit = ThroughPortal(pivot,vortex);
@@ -103,7 +103,7 @@ internal sealed partial class ReachabilitySearch
             var step = new RecipeStep("vortex:"+vortex.Id, "漩涡转向",0,"沿漩涡转至标记处",
                 arc.EndPosition,RecipeAction.VortexArc,angle,edge.Sweep);
             pivot = new Prefix(arc.EndPosition,Append(steps,step),pivot.Used,pivot.Cost,
-                arc.Health,angle,pivot.Depth);
+                arc.Health,angle,pivot.Depth,pivot.Tail);
         }
         if (tail == null) return pivot;
         var last = RecipeReplay.Stir(_world.Physics,_sim,pivot.Position,tail,angle,pivot.Health,Check);
@@ -123,6 +123,6 @@ internal sealed partial class ReachabilitySearch
         var travel = _sim.SimulateVortex(vortex, parent.Position, parent.Angle, parent.Health, step.TargetHeat, out _);
         if (!travel.Success) return null;
         return new Prefix(vortex.ExitCenter, Append(parent.Steps, step), parent.Used,
-            parent.Cost, travel.Health, parent.Angle, parent.Depth);
+            parent.Cost, travel.Health, parent.Angle, parent.Depth,parent.Tail);
     }
 }

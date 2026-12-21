@@ -80,8 +80,9 @@ internal sealed partial class ReachabilitySearch
         public readonly double Cost;
         public readonly int Depth;
         public readonly float Health, Angle;
-        public Prefix(Point2 position, RecipeStep[] steps, IngredientUsage used, double cost, float health, float angle, int depth = 0)
-        { Depth = depth; Position = position; Steps = steps; Used = used; Cost = cost; Health = health; Angle = angle; }
+        public readonly Remainder? Tail;
+        public Prefix(Point2 position, RecipeStep[] steps, IngredientUsage used, double cost, float health, float angle, int depth = 0, Remainder? tail = null)
+        { Tail = tail; Depth = depth; Position = position; Steps = steps; Used = used; Cost = cost; Health = health; Angle = angle; }
     }
 
     private ReachabilitySearch(SearchRequest request, SearchOptions options, SearchDiagnostics stats, int goal,
@@ -217,6 +218,8 @@ internal sealed partial class ReachabilitySearch
         {
             Check();
             var depth = _lane.Depth;
+            var refine = depth == 0 && inputs.Pool != null && _goal == 3 && (cap > 2 || _request.AllowVortex && _world.Map.Vortexes.Count > 0) &&
+                (_lane.Count == 1 || _lane.Index % 6 != 5);
             _stats.GeometryDepth = depth;
             _stats.FrontierBytes = Math.Max(_stats.FrontierBytes, frontier.Count * (1024L + depth * 512L));
             // Advance a cursor only after the whole prefix was checked. A timed-out
@@ -224,13 +227,25 @@ internal sealed partial class ReachabilitySearch
             for (; _lane.Single < frontier.Count; _lane.Single++)
             {
                 _stats.GeometryPrefixes++;
-                if (Close(frontier[_lane.Single], false)) return;
+                if (Close(frontier[_lane.Single], false))
+                {
+                    if (!refine) return;
+                    Publish();
+                }
             }
-            if (_request.AllowVortex && !_lane.PortalsChecked && DirectPortal(frontier)) return;
+            if (_request.AllowVortex && !_lane.PortalsChecked && DirectPortal(frontier))
+            {
+                if (!refine) return;
+                Publish();
+            }
             _lane.PortalsChecked = true;
-            if (depth + 1 >= cap) break;
-            for (; _lane.Pair < frontier.Count; _lane.Pair++)
-                if (Close(frontier[_lane.Pair], true)) return;
+            if (depth + 1 >= cap && !refine) break;
+            for (; depth + 1 < cap && _lane.Pair < frontier.Count; _lane.Pair++)
+                if (Close(frontier[_lane.Pair], true))
+                {
+                    if (!refine) return;
+                    Publish();
+                }
             if (depth == 0)
             {
                 lock (inputs.FieldGate)
@@ -239,7 +254,7 @@ internal sealed partial class ReachabilitySearch
                     if (inputs.Field == null) { PrepareField(brew); inputs.Field = _field; }
                     else _field = inputs.Field;
                 }
-                if (inputs.Pool != null && _goal == 3 && (_lane.Count == 1 || _lane.Index % 6 != 5))
+                if (refine)
                 {
                     if (_field != null && _request.AllowRotationSalts && !_order.ForbidsSalts)
                     {

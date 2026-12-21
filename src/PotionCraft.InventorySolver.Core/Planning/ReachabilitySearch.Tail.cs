@@ -1,0 +1,93 @@
+using System;
+using PotionCraftInventorySolver.Core.Geometry;
+using PotionCraftInventorySolver.Core.Model;
+using PotionCraftInventorySolver.Core.Simulation;
+
+namespace PotionCraftInventorySolver.Core.Planning;
+
+internal sealed partial class ReachabilitySearch
+{
+    // A freely moving ingredient still owns the suffix after a pull or a
+    // whirlpool. Cursor is measured on its original arclength, not in map space.
+    internal sealed class Remainder
+    {
+        internal readonly Material Material;
+        internal readonly int Start;
+        internal readonly float Cursor;
+        internal Remainder(Material material, int start, float cursor)
+        { Material = material; Start = start; Cursor = cursor; }
+    }
+
+    private Prefix? AdvanceTail(Edge edge)
+    {
+        var source = edge.Source;
+        var tail = source.Tail;
+        var m = edge.Ingredient ?? tail!.Material;
+        var first = edge.Ingredient != null;
+        var cursor = tail?.Cursor ?? 0;
+        var cut = edge.Cut;
+        var path = m.Path.Full;
+        if (cut < cursor+.001f || cut > path.Length+.0001f ||
+            !edge.KeepTail && cut < path.Length*m.Path.Definition.UngroundFraction-.0001f) return null;
+        var part = first ? path.Prefix(cut) : path.TailRelative(cursor).Prefix(cut-cursor);
+        var stroke = RecipeReplay.Stir(_world.Physics,_sim,source.Position,part,source.Angle,source.Health,Check);
+        if (!stroke.Success || !_sim.InitialPositionAllowed(stroke.EndPosition)) return null;
+        var step = new RecipeStep(m.Id,m.Path.Definition.Name,first ? 1 : 0,"搅至标记处",stroke.EndPosition,
+            first ? RecipeAction.Ingredient : RecipeAction.Stir,source.Angle,cut-cursor,stirToEnd:!edge.KeepTail);
+        var steps = Append(source.Steps,step);
+        var index = tail?.Start ?? source.Steps.Length;
+        if (!edge.KeepTail && cut < path.Length-.0001f)
+        {
+            // Retrospectively shorten the original grind. Prior intermediate
+            // actions must all occur strictly before the resulting endpoint.
+            var old = steps[index];
+            var grind = m.Path.GrindAtArc(cut);
+            steps[index] = new RecipeStep(m.Id,m.Path.Definition.Name,grind,old.Instruction,old.ExpectedPosition,
+                expectedAngle:old.ExpectedAngle,travelDistance:old.TravelDistance,stirToEnd:old.StirToEnd);
+        }
+        return new Prefix(stroke.EndPosition,steps,first ? source.Used.Add(m.Id) : source.Used,
+            source.Cost+(first ? m.Price : 0),stroke.Health,source.Angle,source.Depth+(first ? 1 : 0),
+            edge.KeepTail ? new Remainder(m,index,cut) : null);
+    }
+
+    private void ContinueTail(Prefix node, Remainder tail, Point2 aim, Action<float,Point2,bool> offer)
+    {
+        var m = tail.Material;
+        var path = m.Path.Full;
+        var start = tail.Cursor;
+        var offset = node.Position - path.AtDistance(start);
+        var min = Math.Max(start+.01f, path.Length*m.Path.Definition.UngroundFraction);
+        if (_order.TerminalMaterialsSatisfied(node.Used) && RayGap(node.Position) <= path.Length-start+.06f)
+        {
+            int trials = 0;
+            VisitRay(offset,path,0,(arc,end) =>
+            {
+                if (arc <= start+.005f || arc > path.Length-.005f) return false;
+                var stir = new RecipeStep(m.Id,m.Path.Definition.Name,0,"搅至药效延长线",end,RecipeAction.Stir,
+                    node.Angle,arc-start,stirToEnd:false);
+                if (Finish(Append(node.Steps,stir),end,node.Angle)) { Publish(); return true; }
+                return ++trials > 5;
+            });
+        }
+        foreach (var t in m.Path.Templates)
+            if (t.Path.Length >= min) offer(t.Path.Length,offset+t.Path.End,false);
+        var projected = m.Path.AtGrind(Project(m.Path,aim-offset));
+        if (projected.Length >= min) offer(projected.Length,offset+projected.End,false);
+        // Event points are inexpensive. A stroke which reaches another vortex
+        // may stop again; the new state retains all remaining motion.
+        var next = start+.28f;
+        for (int i=1; i<path.Points.Count-1; i++)
+        {
+            var arc = path.ArcAt(i);
+            if (arc < next) continue;
+            var point = offset+path.Points[i];
+            var inside = _sim.TouchingVortex(point,node.Angle,-.015f) != null;
+            if (inside || arc-start > 1.2f && _lane.Index % 4 == 1)
+            {
+                offer(arc,point,true);
+                next = arc + (inside ? .76f : 2.5f);
+            }
+            else next = arc+.23f;
+        }
+    }
+}

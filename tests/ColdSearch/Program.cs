@@ -39,8 +39,8 @@ while (true)
     var now = watch.Elapsed.TotalSeconds;
     var d = result.Diagnostics;
     if (d?.FirstGoalSeconds is { } first) firstGoal ??= start + first;
-    slices.Add(new { start, now, opts.MaxIngredients, d?.CheckpointStates, d?.GeometryPrefixes, d?.GeometryDepth });
-    if (!segmented || !budget.ShouldAdvance(now,result.Status,false)) break;
+    slices.Add(new { start, now, opts.MaxIngredients, d?.CheckpointStates, d?.GeometryPrefixes, d?.GeometryDepth, d?.DeferredEdges });
+    if (!segmented || !budget.ShouldAdvance(now,result.Status,false,d?.DeferredEdges ?? 0)) break;
     start = now;
     opts = budget.Options(++round,now);
     result = engine.Continue(opts);

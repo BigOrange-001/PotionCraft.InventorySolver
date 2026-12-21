@@ -199,6 +199,7 @@ public sealed class CooperativeSearchEngine
         catch(AggregateException ex)
         {var cancelled=true;foreach(var e in ex.Flatten().InnerExceptions)cancelled &= e is OperationCanceledException;if(cancelled)throw new OperationCanceledException(cancellation);throw;}
         diagnostics.PeakWorkers = peakHere;
+        diagnostics.DeferredEdges = _geometry.Sum(g => g.Work?.Open.Count ?? 0);
         cancellation.ThrowIfCancellationRequested();
         revision?.Check(expected, cancellation);
         foreach (var stats in geometricStats)
