@@ -21,10 +21,10 @@ internal sealed class PourRayTrack
     private readonly float _maxX, _minY, _maxY;
     private const float Epsilon = .00001f;
 
-    public static PourRayTrack Build(IngredientPathProfile profile, Point2 axis)
+    public static PourRayTrack Build(IngredientPathProfile profile, Point2 axis,bool partial=false)
     {
         var path = profile.Full;
-        var min = path.Length * profile.Definition.UngroundFraction;
+        var min = partial && !profile.Definition.IsTeleportation ? 0 : path.Length * profile.Definition.UngroundFraction;
         var points = new List<Vertex>(path.Points.Count + 1) { new(path.AtDistance(min), axis, min) };
         for (var i = 1; i < path.Points.Count; i++)
             if (path.ArcAt(i) > min) points.Add(new Vertex(path.Points[i], axis, path.ArcAt(i)));

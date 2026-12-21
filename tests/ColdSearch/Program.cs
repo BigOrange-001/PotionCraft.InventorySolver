@@ -39,7 +39,11 @@ while (true)
     var now = watch.Elapsed.TotalSeconds;
     var d = result.Diagnostics;
     if (d?.FirstGoalSeconds is { } first) firstGoal ??= start + first;
-    slices.Add(new { start, now, opts.MaxIngredients, d?.CheckpointStates, d?.GeometryPrefixes, d?.GeometryDepth, d?.RefitTrials, d?.RefitWins, d?.DeferredEdges });
+    var goals=result.Candidates.Select(c=>c.Plan).Where(p=>p.MeetsOrder && p.PredictedTier==tier).ToArray();
+    slices.Add(new { start, now, opts.MaxIngredients, d?.CheckpointStates,d?.GeometryPrefixes,
+        d?.GeometryDepth,d?.RefitTrials,d?.RefitWins,d?.DeferredEdges,d?.MemoryLimited,
+        d?.ChordMoves,d?.ChordFinishes,d?.OneGap,d?.PairGap,
+        cost=goals.Min(p=>p.MaterialCost?.Added), count=goals.Min(p=>(int?)p.IngredientCount) });
     if (!segmented || !budget.ShouldAdvance(now,result.Status,false,d?.DeferredEdges ?? 0)) break;
     start = now;
     opts = budget.Options(++round,now);
@@ -58,5 +62,6 @@ Console.WriteLine(JsonSerializer.Serialize(new {
     process.Id, elapsed, cpu, peak, overrun = elapsed > seconds,
     status = result.Status.ToString(), result.Detail, stats?.GeometryDepth, stats?.GeometryIntersections,
     stats?.GeometryReplays, stats?.GeometryPrefixes, stats?.VortexSimulations, FirstGoalSeconds = firstGoal, segmented, slices,
+    stats?.ChordMoves, stats?.ChordFinishes, stats?.OneGap, stats?.PairGap,
     stats?.GeometryLanes, stats?.PeakWorkers, stats?.GeometryTimedOut, stats?.MemoryLimited, plans
 }));

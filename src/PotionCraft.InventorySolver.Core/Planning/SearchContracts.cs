@@ -167,6 +167,10 @@ public sealed class SearchDiagnostics
     public int DeferredEdges { get; internal set; }
     public int RefitTrials { get; internal set; }
     public int RefitWins { get; internal set; }
+    public int ChordMoves { get; internal set; }
+    public int ChordFinishes { get; internal set; }
+    public float? OneGap { get; internal set; }
+    public float? PairGap { get; internal set; }
     internal void AccumulateGeometry(SearchDiagnostics other)
     {
         GeometryPrefixes += other.GeometryPrefixes;
@@ -175,6 +179,10 @@ public sealed class SearchDiagnostics
         GeometryReplays += other.GeometryReplays;
         RefitTrials += other.RefitTrials;
         RefitWins += other.RefitWins;
+        ChordMoves += other.ChordMoves;
+        ChordFinishes += other.ChordFinishes;
+        if (other.OneGap is { } one) OneGap=Math.Min(OneGap ?? float.MaxValue,one);
+        if (other.PairGap is { } two) PairGap=Math.Min(PairGap ?? float.MaxValue,two);
         GeometrySolved |= other.GeometrySolved;
         GeometryTimedOut |= other.GeometryTimedOut;
         VortexSimulations += other.VortexSimulations;

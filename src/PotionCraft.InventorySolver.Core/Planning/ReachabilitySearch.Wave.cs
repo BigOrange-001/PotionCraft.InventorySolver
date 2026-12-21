@@ -69,6 +69,7 @@ internal sealed partial class ReachabilitySearch
         var cap = Math.Min(_options.MaxIngredients, SharedParetoPool.MaxCount);
         var lane = _lane.Index;
         var costLane = lane % 3 != 0;
+        bool economyOnly=costLane && lane%3==1 && _lane.Count>3;
         var priceWeight = (lane % 5) switch { 0 => .4f, 1 => .2f, 2 => .62f, 3 => .12f, _ => .33f };
         EconomyField? prices=null;
         if (costLane && (lane%5==2 || lane%5==4) && _options.BudgetSeconds>=1 && _materials.Length>=3)
@@ -105,6 +106,7 @@ internal sealed partial class ReachabilitySearch
         var axis = _axis;
         var stats = _stats;
         stats.CheckpointStates = wave.Open.Count;
+        bool Competitive(int depth,double paid) => WorthTrying(economyOnly ? cap : depth,paid,pool);
         float Spent(double price, int depth) => costLane ? (float)price * priceWeight + depth * .12f :
             depth * (lane % 2 == 0 ? 2.6f : 4.2f) + (float)price * .001f;
         float Guide(Point2 end)
@@ -148,7 +150,7 @@ internal sealed partial class ReachabilitySearch
                 angle+=BrewingSimulator.PourRotation(node.Position,end,_world.BasePosition,angle,
                     _world.BaseAngle,_world.PourDegreesPerUnit);
             }
-            if (!WorthTrying(depth, paid, pool)) return;
+            if (!Competitive(depth,paid)) return;
             var spent = Spent(paid, depth) + (turns?.Due(angle) ?? 0)*priceWeight;
             if (!keep && node.Tail == null && !signatures && !_hasSwamp && wave.Seen.TryGetValue(Cell(end, 1, node.Used,angle:angle), out var old) && old <= spent) return;
             var score = spent + Guide(end) + (sweep > 0 ? .04f + sweep * .012f : 0);
@@ -199,6 +201,9 @@ internal sealed partial class ReachabilitySearch
             stats.GeometryDepth = Math.Max(stats.GeometryDepth, node.Depth);
             if (node.Depth > 0 && _order.TerminalMaterialsSatisfied(node.Used) && Finish(node.Steps, p, node.Angle))
                 Publish();
+            if ((lane%5==0 || lane%6==4 || _lane.Count==1) && node.Depth>0 &&
+                (node.Depth<=3 || wave.Expanded%5==0) && node.Steps[^1].Action!=RecipeAction.Pour)
+                FitNearby(node);
             if (_request.AllowVortex && _sim.TouchingVortex(p, node.Angle, -.008f) is { } v)
             {
                 Offer(node, null, 0, v.ExitCenter, v);
@@ -247,7 +252,7 @@ internal sealed partial class ReachabilitySearch
                 ContinueTail(node, node.Tail, aim, (cursor,end,keep) => Offer(node,null,0,end,cut:cursor,keep:keep));
                 return;
             }
-            if (node.Depth >= cap || !WorthTrying(node.Depth + 1, node.Cost + shortest, pool)) return;
+            if (node.Depth >= cap || !Competitive(node.Depth+1,node.Cost+shortest)) return;
             var deltaTarget = _target - p;
             var x = Point2.Dot(axis, deltaTarget);
             var y = Point2.Cross(axis, deltaTarget);
@@ -261,7 +266,8 @@ internal sealed partial class ReachabilitySearch
                 Check();
                 if (sharedStart && node.Depth == 0 && m.Price > shortest * (costLane ? 2.4 : 3.6) &&
                     Array.IndexOf(_openings,m) < 0) continue;
-                if (!CanAdd(node.Used, m, node.Cost) || !WorthTrying(node.Depth+1, node.Cost + m.Price, pool)) continue;
+                if (!Competitive(node.Depth+1,node.Cost+m.Price)) break;
+                if (!CanAdd(node.Used,m,node.Cost)) continue;
                 if (near && node.Depth > 0 && m.Track.Overlaps(PourRayTrack.Zero,x,y,_joinMargin) &&
                     _order.TerminalMaterialsSatisfied(node.Used.Add(m.Id)) && Join(node,m,null,x,y)) Publish();
                 if (node.Depth > 0 && (near || _request.AllowVortex && node.Depth < 3) &&
@@ -328,7 +334,7 @@ internal sealed partial class ReachabilitySearch
             var src = edge.Source;
             var depth = src.Depth + (edge.Ingredient == null ? 0 : 1);
             var paid = src.Cost + (edge.Ingredient?.Price ?? 0)+edge.Spin.Price;
-            if (WorthTrying(depth, paid, pool) &&
+            if (Competitive(depth,paid) &&
                 (turns!=null || edge.KeepTail || src.Tail != null || signatures || _hasSwamp || !wave.Seen.TryGetValue(Cell(edge.End,1,src.Used), out var old) || old > Spent(paid,depth)))
             {
                 var child = edge.Spin.Salt!=null ? TurnAndAdvance(edge) :

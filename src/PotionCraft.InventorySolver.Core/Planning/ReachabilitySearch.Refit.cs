@@ -10,6 +10,42 @@ namespace PotionCraftInventorySolver.Core.Planning;
 internal sealed partial class ReachabilitySearch
 {
     private bool _refitting;
+    private Dictionary<string,Material>? _fitIndex;
+    private Random? _nearby;
+
+    // A cheap chain may miss the target but span it when earlier grinds,
+    // sweeps and pours slide together. Fit it before discarding its family.
+    private void FitNearby(Prefix node)
+    {
+        if (node.Depth==0 || node.Steps.Length==0 ||
+            !_order.TerminalMaterialsSatisfied(node.Used)) return;
+        var gap=RayGap(node.Position);
+        if (gap<.0003f || gap>2.7f) return;
+        var pool=_lane.Shared.Pool!;
+        if (!WorthTrying(node.Depth,node.Cost,pool)) return;
+        var forward=Point2.Dot(_axis,node.Position-_target);
+        var goal=_target+_axis*Math.Max(0,forward);
+        var rng=_nearby ??= new Random(_lane.Index*313+731);
+        var index=_fitIndex ??= _materials.ToDictionary(m=>m.Id,StringComparer.Ordinal);
+        var steps=node.Steps;
+        // Tilt towards stopping short on the last material, even before its
+        // minimum grind endpoint. The remaining path can stay in the pot.
+        if (steps[^1].Action==RecipeAction.Ingredient && !steps[^1].IsTeleportation &&
+            steps[^1].StirToEnd && !steps[^1].QueueOnly && _lane.Index%2==0)
+        {
+            var last=steps[^1];
+            var path=index[last.IngredientId].Path;
+            var length=path.AtGrind(last.GrindFraction).Length;
+            steps=steps.ToArray();
+            steps[^1]=new RecipeStep(last.IngredientId,last.Name,1,"搅到标记处停手",
+                node.Position,expectedAngle:node.Angle,travelDistance:length,stirToEnd:false);
+        }
+        _stats.RefitTrials++;
+        var actions=steps.ToArray();
+        if (!Fit(actions,index,actions.Length,rng,false,goal)) return;
+        if (_hit!=null && pool.Publish(_request,_hit)) _stats.RefitWins++;
+        _hit=null;
+    }
 
     // Only the current request's verified Pareto pool can provide starting
     // points. No catalogue, previous query or target-specific list is consulted.
@@ -20,8 +56,51 @@ internal sealed partial class ReachabilitySearch
         var pass = new ReachabilitySearch(request,options,stats,3,order,expired,token,lane) {
             _materials = lane.Shared.Materials, _refitting = true
         };
-        try { pass.Refit(); }
+        try
+        {
+            if (lane.Index%3!=1 && request.AllowRotationSalts && !order.ForbidsSalts && !expired())
+                pass.Rewire(token);
+            if (!expired()) pass.Refit();
+        }
         catch (EndOfProbe) { stats.GeometryTimedOut = true; }
+    }
+
+    // Use only a prefix from this search. Select a real settled stop and
+    // recover its health from replay. Discard the rest of the recipe and
+    // independently steer one new contour from that point.
+    private void Rewire(CancellationToken token)
+    {
+        var shared=_lane.Shared;
+        _field=shared.Field;
+        if (_field==null || _options.MaxIngredients<3) return;
+        var pool=shared.Pool!;
+        var candidates=Enumerable.Range(1,Math.Min(_options.MaxIngredients,SharedParetoPool.MaxCount))
+            .Select(k=>pool.At(k)).OfType<SearchCandidate>().Where(x=>x.Plan.PredictedTier==3).ToArray();
+        if (candidates.Length==0 || candidates[0].Plan.IngredientCount<=2) return;
+        var plan=candidates[_lane.Index % 4 == 2 ? _lane.Round % candidates.Length : 0].Plan;
+        var held=new IngredientUsage(_request.Snapshot.Brew!.UsedComponents.Where(i=>i.IsIngredient)
+            .ToDictionary(i=>i.Id,i=>i.Count),_materials.Select(m=>m.Id).ToArray());
+        var options=new List<Prefix>();
+        int count=0;
+        var price=0d;
+        var verified=RecipeReplay.Run(_request,plan,simulator:_sim,checkpoint:Check,
+            observe:(i,position,angle,health,remaining) =>
+            {
+                token.ThrowIfCancellationRequested();
+                var action=plan.Steps[i];
+                if (action.Action==RecipeAction.Ingredient) count++;
+                if (action.Action is RecipeAction.Ingredient or RecipeAction.Salt)
+                {
+                    if (action.Action==RecipeAction.Ingredient) held=held.Add(action.IngredientId);
+                    price+=_prices.Price(action.IngredientId)*action.Amount;
+                }
+                if (remaining>.0001f || count<1 || count+1>=candidates[0].Plan.IngredientCount ||
+                    action.Action is RecipeAction.Collect or RecipeAction.Salt || !WorthTrying(count+1,price,pool)) return;
+                options.Add(new Prefix(position,plan.Steps.Take(i+1).ToArray(),held,price,health,angle,count));
+            });
+        if (!verified.Success || options.Count==0) return;
+        var ix=(_lane.Index*5+_lane.Round*7)%options.Count;
+        SearchChords(options[ix],true);
     }
 
     private void Refit()
@@ -111,14 +190,14 @@ internal sealed partial class ReachabilitySearch
         }
     }
 
-    private bool Fit(RecipeStep[] actions, Dictionary<string,Material> materials, int edit, Random rng, bool perturb)
+    private bool Fit(RecipeStep[] actions, Dictionary<string,Material> materials, int edit, Random rng, bool perturb, Point2? preferred=null)
     {
         var first = Math.Min(edit,actions.Length);
         while (first > 0 && actions[first-1].Action != RecipeAction.Vortex) first--;
         var end = Math.Min(edit,actions.Length);
         while (end < actions.Length && actions[end].Action != RecipeAction.Vortex) end++;
         var reset = end < actions.Length ? _world.Map.Vortexes.FirstOrDefault(v=>"vortex:"+v.Id==actions[end].IngredientId) : null;
-        var aim = reset?.EntryCenter ?? _target;
+        var aim = reset?.EntryCenter ?? preferred ?? _target;
         var controls = new List<(int Index,float Min,float Max,float Scale)>();
         var values = new float[actions.Length];
         for (int i=0; i<actions.Length; i++)
@@ -151,6 +230,7 @@ internal sealed partial class ReachabilitySearch
             var angle=brew.Angle;
             var spin=0f;
             Material? pending=null;
+            float limit=0;
             float cursor=0;
             for (int i=0;i<end;i++)
             {
@@ -160,6 +240,7 @@ internal sealed partial class ReachabilitySearch
                     case RecipeAction.Ingredient:
                         if (pending != null) return false;
                         pending=materials[a.IngredientId]; cursor=0; spin=0;
+                        limit=pending.Path.AtGrind(a.GrindFraction).Length;
                         if (a.QueueOnly) break;
                         if (a.StirToEnd) { p+=pending.Path.EndAtGrind(values[i]); pending=null; break; }
                         goto case RecipeAction.Stir;
@@ -167,8 +248,8 @@ internal sealed partial class ReachabilitySearch
                     case RecipeAction.Teleport:
                         if (pending==null) return false;
                         var path=pending.Path.Full;
-                        var after=a.StirToEnd ? path.Length : cursor+values[i];
-                        if (after>path.Length+.0001f) return false;
+                        var after=a.StirToEnd ? limit : cursor+values[i];
+                        if (after>limit+.0001f) return false;
                         p+=(path.AtDistance(after)-path.AtDistance(cursor)).Rotate(spin);
                         cursor=after;
                         if (a.StirToEnd) pending=null;
@@ -212,7 +293,7 @@ internal sealed partial class ReachabilitySearch
             Check();
             if (!Forward(out var here)) return false;
             var residual=aim-here;
-            if (residual.Length < (reset == null ? .003f : reset.ColliderRadius*.86f) ||
+            if (residual.Length < (reset == null ? .0003f : reset.ColliderRadius*.86f) ||
                 iteration == 13 || controls.Count == 0)
             {
                 if (reset == null && residual.Length>.45f && RayGap(here)>.08f) return false;

@@ -78,6 +78,49 @@ internal sealed partial class ReachabilitySearch
         return false;
     }
 
+    // Remaining paid portion + the complete contour of one more ingredient.
+    // The first parameter slides the earlier grind across a portal/pour; the
+    // second can stop before the next unground ingredient would have ended.
+    private void ClosePair(Prefix node,Remainder tail)
+    {
+        if (node.Depth>=Math.Min(SharedParetoPool.MaxCount,_options.MaxIngredients) ||
+            Math.Abs(tail.Rotation)>1e-5f || _hasSwamp && node.Depth>4) return;
+        var paid=tail.Material;
+        var delta=_target-node.Position+paid.Path.Full.AtDistance(tail.Cursor);
+        var x=Point2.Dot(_axis,delta);
+        var y=Point2.Cross(_axis,delta);
+        var pool=_lane.Shared.Pool!;
+        var count=node.Depth+1;
+        foreach (var m in _materials)
+        {
+            Check();
+            var total=node.Cost+m.Price;
+            if (!WorthTrying(count,total,pool)) break;
+            if (!paid.Track.Overlaps(m.Terminal,x,y,.00001f) || !CanAdd(node.Used,m,node.Cost) ||
+                !_order.TerminalMaterialsSatisfied(node.Used.Add(m.Id))) continue;
+            int trials=0;
+            bool Stop() { Check(); return trials>=4; }
+            bool Visit(float a,float b)
+            {
+                if (a<tail.Cursor+.015f || b<.015f) return false;
+                if (Stop()) return true;
+                trials++;
+                _stats.GeometryIntersections++;
+                var pivot=AdvanceTail(new Edge(node,null,0,default,null,a,0,false));
+                if (pivot==null) return false;
+                var path=m.Path.Full;
+                var partial=!m.Path.Definition.IsTeleportation && b<path.Length-.01f;
+                var step=partial ? new RecipeStep(m.Id,m.Path.Definition.Name,1,"搅到标记处停手",
+                    null,expectedAngle:pivot.Angle,travelDistance:b,stirToEnd:false) : m.Step(m.Path.GrindAtArc(b));
+                var end=pivot.Position+path.AtDistance(b);
+                if (!Finish(Append(pivot.Steps,step),end,pivot.Angle)) return false;
+                Publish();
+                return true;
+            }
+            paid.Track.Visit(m.Terminal,x,y,0,Visit,Stop);
+        }
+    }
+
     private void ContinueTail(Prefix node, Remainder tail, Point2 aim, Action<float,Point2,bool> offer)
     {
         var m = tail.Material;
@@ -86,6 +129,8 @@ internal sealed partial class ReachabilitySearch
         var offset = node.Position - path.AtDistance(start);
         var min = Math.Max(start+.01f, path.Length*m.Path.Definition.UngroundFraction);
         CloseTail(node,tail);
+        if ((_lane.Index%4==0 || _lane.Count==1 || node.Depth==1) &&
+            RayGap(node.Position) <= path.Length-start+11) ClosePair(node,tail);
         Point2 Orient(Point2 v) => Math.Abs(tail.Rotation)<1e-6f ? v : v.Rotate(tail.Rotation);
         foreach (var t in m.Path.Templates)
             if (t.Path.Length >= min) offer(t.Path.Length,offset+Orient(t.Path.End),false);

@@ -36,7 +36,7 @@ internal sealed partial class ReachabilitySearch
 
     // A lower-cost or shorter route can be hidden behind a bend. Search
     // orientation and remaining contour together, paying only for actual salt.
-    private void SearchChords(Prefix root)
+    private void SearchChords(Prefix root, bool replacing=false)
     {
         if (_field == null || !_request.AllowRotationSalts || _order.ForbidsSalts || _options.MaxIngredients < 1) return;
         var salts = _world.Salts;
@@ -46,22 +46,22 @@ internal sealed partial class ReachabilitySearch
         var pool = _lane.Shared.Pool!;
         var range = root.Position.DistanceTo(_target);
         bool portals=_request.AllowVortex && _world.Map.Vortexes.Count>0;
-        bool pair=_options.MaxIngredients>=2 && _lane.Count>2 && _lane.Index%5==2 && range>=12;
+        bool pair=!replacing && _options.MaxIngredients>=2 && _lane.Count>2 && _lane.Index%5==2 && range>=12;
         var available = _materials.Where(m => !m.Path.Definition.IsTeleportation &&
             (m.Path.Full.Length > range+.1f || portals && m.Path.Full.Length > range*.65f || pair)
             && CanAdd(root.Used,m,root.Cost) &&
-            _order.TerminalMaterialsSatisfied(root.Used.Add(m.Id)) && WorthTrying(1,m.Price,pool))
+            _order.TerminalMaterialsSatisfied(root.Used.Add(m.Id)) && WorthTrying(root.Depth+1,root.Cost+m.Price,pool))
             .OrderByDescending(m => m.Path.Full.Length).ToArray();
         if (available.Length == 0) return;
         int index = _lane.Index - _lane.Index / 6;
         var n = Math.Max(1,_lane.Count - _lane.Count / 6);
         var stopwatch = Stopwatch.StartNew();
         var seconds = Math.Min(_options.BudgetSeconds*.32,6);
-        int work = pair ? 1 : Math.Min(available.Length, Math.Max(1,(available.Length+n-1)/n));
+        int work = pair || replacing ? 1 : Math.Min(available.Length, Math.Max(1,(available.Length+n-1)/n));
         for (int attempt=0; attempt<work && stopwatch.Elapsed.TotalSeconds < seconds; attempt++)
         {
             var id = index + attempt*n;
-            Material first=available[id % available.Length];
+            Material first=available[replacing ? _lane.Index%3==1 && available.Length>1 ? 1 : 0 : id % available.Length];
             Material? second=null;
             if (pair)
             {
@@ -78,9 +78,9 @@ internal sealed partial class ReachabilitySearch
 
         void Crawl(Material material,Material? extra,double until)
         {
-            int count=extra==null ? 1 : 2;
+            int count=root.Depth+(extra==null ? 1 : 2);
             var path=extra==null ? material.Path.Full : material.Path.Full.Append(extra.Path.Full);
-            var cost=material.Price+(extra?.Price ?? 0);
+            var cost=root.Cost+material.Price+(extra?.Price ?? 0);
             if (!WorthTrying(count,cost,pool)) return;
             var m = material.Path.Definition;
             var queue = new MinPriorityQueue<Stroke>();
@@ -92,9 +92,10 @@ internal sealed partial class ReachabilitySearch
             var opening=extra==null ? new[] {Enqueue(material)} : new[] {Enqueue(material),Enqueue(extra)};
             var usage=root.Used.Add(m.Id);
             if (extra!=null) usage=usage.Add(extra.Id);
-            var search = new Joint(root.Position,0,0,root.Health,cost,opening);
-            var weight = (index % 3) switch { 0 => .002f, 1 => .015f, _ => .045f };
-            var factor = index % 4 == 1 ? .64f : index % 4 == 2 ? .86f : .28f;
+            var search = new Joint(root.Position,0,0,root.Health,cost,Append(root.Steps,opening));
+            bool guided = pair || replacing && index%2==0 || index%4==0;
+            var weight = guided ? .00015f : (index % 3) switch { 0 => .002f, 1 => .015f, _ => .045f };
+            var factor = guided ? .115f : index % 4 == 1 ? .64f : index % 4 == 2 ? .86f : .28f;
             var resolution = index % 3 == 2 ? 1.5f : 2.5f;
             var widths = new[] { .85f,1.45f,2.3f,3.75f,5.9f,8.4f };
             var strokeCost = new Dictionary<(int,int,int),float>();
@@ -145,16 +146,28 @@ internal sealed partial class ReachabilitySearch
                         guide=Math.Min(guide,exitDistance+.06f);
                     }
                     var priority = Spent(arc,stroke.Cost) + Math.Min(guide,gap+18)*.9f + gap*.11f;
+                    if (guided) priority=Spent(arc,stroke.Cost)+Math.Min(guide,gap+36)+gap*.015f;
                     if (terminal) priority -= 6;
                     var key = ((int)(end.X*5),(int)(end.Y*5),(int)(arc*3));
                     if (strokeCost.TryGetValue(key,out var best) && priority >= best-.0001f) return;
-                    if (queue.Count >= capacity) return;
+                    if (queue.Count >= capacity) queue.KeepBest(capacity/2);
                     strokeCost[key] = priority;
                     queue.Push(stroke,priority,stroke.Cost);
                 }
                 if (last > from.Cursor+.003f)
                     Suggest(path.AtDistance(last)-start,last,straight,true);
-                var guide = _field.TurningWaypoint(from.P,3.5f);
+                var extension=Point2.Dot(from.P-_target,_axis);
+                if (extension>.02f)
+                {
+                    var onRay=_target+_axis*extension;
+                    var toRay=onRay-from.P;
+                    if (toRay.Length>.02f)
+                    {
+                        var finish=CircleCrossing(path,from.Cursor,start,toRay.Length);
+                        if (finish>from.Cursor+.005f) Suggest(path.AtDistance(finish)-start,finish,toRay,true);
+                    }
+                }
+                var guide = _field.TurningWaypoint(from.P,guided ? 2.2f : 3.5f);
                 var unitGuide = guide - from.P;
                 if (unitGuide.Length < .04f) unitGuide = straight;
                 if (portals && index%3!=0)
@@ -219,8 +232,17 @@ internal sealed partial class ReachabilitySearch
                 var steps = s.Grains == 0 ? Append(from.Steps,stir) :
                     Append(from.Steps,new RecipeStep(s.Salt!.Id,s.Salt.Name,0,"旋转剩余路径",from.P,
                         RecipeAction.Salt,angle,amount:s.Grains),stir);
-                if (pos.DistanceTo(_target) < .055f && Finish(steps,pos,angle)) Publish();
-                if (visited.Count > capacity/2 || strokeCost.Count > capacity*3) break;
+                _stats.ChordMoves++;
+                var gap=RayGap(pos);
+                if (!replacing && count==1) _stats.OneGap=Math.Min(_stats.OneGap ?? float.MaxValue,gap);
+                else if (!replacing) _stats.PairGap=Math.Min(_stats.PairGap ?? float.MaxValue,gap);
+                if (gap < .055f)
+                {
+                    _stats.ChordFinishes++;
+                    if (Finish(steps,pos,angle)) Publish();
+                }
+                if (visited.Count > capacity/2) break;
+                if (strokeCost.Count > capacity*3) strokeCost.Clear();
                 if (pos.DistanceTo(_target) > .01f)
                     Expand(new Joint(pos,s.Arc,s.Spin,moved.Health,s.Cost,steps));
             }

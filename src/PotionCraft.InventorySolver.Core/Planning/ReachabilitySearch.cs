@@ -56,7 +56,7 @@ internal sealed partial class ReachabilitySearch
     internal sealed class Material
     {
         public readonly IngredientPathProfile Path;
-        public readonly PourRayTrack Track;
+        public readonly PourRayTrack Track, Terminal;
         public readonly double Price;
         public readonly int Limit;
         public string Id => Path.Definition.Id;
@@ -64,6 +64,7 @@ internal sealed partial class ReachabilitySearch
         {
             Path = IngredientPathProfile.For(def, stock.Count);
             Track = PourRayTrack.Build(Path, axis);
+            Terminal = def.IsTeleportation ? Track : PourRayTrack.Build(Path,axis,partial:true);
             Price = stock.BasePrice;
             used.TryGetValue(Id, out var previous);
             Limit = stock.Count + previous;
@@ -316,7 +317,7 @@ internal sealed partial class ReachabilitySearch
             }
             foreach (var second in _materials)
             {
-                if (!first.Track.Overlaps(second.Track, x, y, _joinMargin + .0001f)) continue;
+                if (!first.Track.Overlaps(_lane.Shared.Pool!=null ? second.Terminal : second.Track, x, y, _joinMargin + .0001f)) continue;
                 if (!CanAdd(after, second, prefix.Cost + first.Price) ||
                     !_order.TerminalMaterialsSatisfied(after.Add(second.Id))) continue;
                 if (Join(prefix, first, second, x, y)) return true;
@@ -327,7 +328,7 @@ internal sealed partial class ReachabilitySearch
 
     private bool Join(Prefix prefix, Material first, Material? second, float x, float y)
     {
-        var track = second?.Track ?? PourRayTrack.Zero;
+        var track = (_lane.Shared.Pool!=null ? second?.Terminal : second?.Track) ?? PourRayTrack.Zero;
         var trials = 0;
         bool Stop() { Check(); return trials >= 12; }
         bool Try(float a, float b)
@@ -336,13 +337,17 @@ internal sealed partial class ReachabilitySearch
             var g = first.Path.GrindAtArc(a);
             var h = second?.Path.GrindAtArc(b) ?? 0;
             var predicted = prefix.Position + first.Path.EndAtGrind(g);
-            if (second != null) predicted += second.Path.EndAtGrind(h);
+            var partial=second!=null && !second.Path.Definition.IsTeleportation &&
+                b<second.Path.Full.Length*second.Path.Definition.UngroundFraction-.001f;
+            if (second != null) predicted += partial ? second.Path.Full.AtDistance(b) : second.Path.EndAtGrind(h);
             if (RayGap(predicted) > _request.ContactRadius + .0001f) return false;
             if (_goal == 3 && _world.Tiers.RawPower(RayGap(predicted), 0) < .99998f &&
                 !_hasSwamp) return false;
             trials++; _stats.GeometryIntersections++;
             var end = Advance(prefix, first, g);
-            if (end != null && second != null) end = Advance(end, second, h);
+            if (end != null && second != null)
+                end=partial ? AdvanceTail(new Edge(end,second,1,predicted,null,b,0,true)) :
+                    Advance(end, second, h);
             return end != null && Finish(end.Steps, end.Position, end.Angle);
         }
         if (first.Track.Overlaps(track, x, y, .00001f))
