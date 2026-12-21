@@ -46,6 +46,8 @@ while (true)
         d?.GeometryDepth,d?.RefitTrials,d?.RefitWins,d?.DeferredEdges,d?.MemoryLimited,
         d?.ReverseWindows,d?.ReverseAttempts,d?.ReverseWins,d?.BridgeAttempts,d?.BridgeWins,d?.SlideAttempts,d?.SlideWins,d?.HullFamilies,d?.HullWins,d?.RotatedPairWins,
         d?.SweepPairs,d?.SweepWins,
+        d?.SingleReplays,d?.SingleNominal,d?.SingleFragile,
+        d?.ExchangeTrials,d?.ExchangeWins,
         d?.ChordMoves,d?.ChordFinishes,d?.OneGap,d?.PairGap,d?.FocusedLanes,d?.DiversifiedLanes,d?.PeakWorkers,
         cost=goals.Min(p=>p.MaterialCost?.Added), count=goals.Min(p=>(int?)p.IngredientCount) });
     if (!segmented || !budget.ShouldAdvance(now,result.Status,false,d?.DeferredEdges ?? 0)) break;

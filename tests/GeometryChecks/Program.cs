@@ -311,6 +311,31 @@ var east = Herb("east", 4, 0);
     Check(diagnostics.HullWins>0 && memory.GoalGold(3)==3 && RecipeReplay.Run(query,memory.At(3)!.Plan).Success,
         "support functions find a cheaper three-material family");
 }
+{
+    var r=Make(new[]{Herb("bargain",5,0),Herb("lift",0,3),Herb("costly",3,0)},new(3,3));
+    var pieces=new[]{
+        new RecipeStep("costly","",1,"",new(3,0),expectedRemainingPathLength:0),
+        new RecipeStep("lift","",1,"",new(3,3),expectedRemainingPathLength:0),
+        new RecipeStep("effect:Test","",0,"",new(3,3),RecipeAction.Collect)
+    };
+    var old=new RecipePlan(1,"Water/Test",pieces,"",materialCost:new MaterialCost(0,5));
+    var offers=new SharedParetoPool();
+    Check(offers.Publish(r,new SearchCandidate(old,new(3,3),0,1)),"paid approach before prefix exchange");
+    var bank=new ReachabilitySearch.Approaches(128);
+    var held=new IngredientUsage(new Dictionary<string,int>(),r.World.Ingredients.Select(m=>m.Id).ToArray());
+    var input=new ReachabilitySearch.Inputs { Pool=offers, Samples=bank,
+        Materials=r.World.Ingredients.Select((m,i)=>new ReachabilitySearch.Material(m,r.Snapshot.Inventory[i],held,
+            new(.70710678f,.70710678f))).ToArray() };
+    bank.Record(new ReachabilitySearch.Prefix(new(5,0),new[]{input.Materials[0].Step(1)},held.Add("bargain"),1,1,0,1));
+    var diagnostics=new SearchDiagnostics();
+    ReachabilitySearch.RefitPool(r,new SearchOptions(2,maxIngredients:2),diagnostics,new OrderConstraints(null,false),
+        ()=>false,default,new ReachabilitySearch.Frontier(input,2,4));
+    Check(diagnostics.ExchangeWins==1 && offers.GoalGold(3)==3 && offers.At(2) is { } improved &&
+        improved.Plan.Steps[1].Action==RecipeAction.Pour && RecipeReplay.Run(r,improved.Plan).Success,
+        "exchange a cheaper approach on the radial extension of a different worker's stop");
+    Check(new ReachabilitySearch.Approaches(128).At(ReachabilitySearch.Approaches.Bin(5),0)==null,
+        "new search cannot read the prior request's approaches");
+}
 var up = Herb("up", 0, 4);
 var diagonal = Make(new[] { east, up }, new(2.31f, 2.79f));
 var hit = Probe(diagonal, 2);

@@ -283,6 +283,7 @@ internal sealed partial class ReachabilitySearch
                 wave.History.Enqueue(key);
             }
             wave.Seen[key] = spent;
+            if (node.Tail==null) _lane.Shared.Samples?.Record(node);
             stats.GeometryPrefixes++;
             wave.Expanded++;
             wave.BestDistance = Math.Min(wave.BestDistance, Guide(p));
@@ -300,6 +301,7 @@ internal sealed partial class ReachabilitySearch
                 {
                     if (lane % 3 != 2 && (node.Tail != null || RayGap(p)<5)) SweepFinish(node,v);
                     if ((_lane.Count==1 || lane%4==1 || lane%7==2) && node.Depth<cap &&
+                        (node.Depth<=3 || wave.Expanded%3==0) &&
                         Competitive(node.Depth+1,node.Cost+shortest))
                         SweepNext(node,v,shortlist);
                     foreach (var theta in BendAngles)

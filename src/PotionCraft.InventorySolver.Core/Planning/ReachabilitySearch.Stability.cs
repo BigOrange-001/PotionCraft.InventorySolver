@@ -70,7 +70,9 @@ internal sealed partial class ReachabilitySearch
             s.ExpectedPosition,s.Action,s.ExpectedAngle,Math.Max(0,s.TravelDistance+delta),s.StirToEnd,
             s.MinimumGrind,s.IsTeleportation,s.Amount,s.TargetHeat,s.ExpectedRemainingPathLength,s.GrindInterval,
             s.PositionTolerance,s.AdaptiveStir,s.QueueOnly);
-        if (swamp || steps.Any(Sensitive))
+        bool fragileHealth=request.World.Physics.UseTriggerUpdates &&
+            !request.World.Physics.InstantRegeneration && plan.MinimumHealth<.20f;
+        if (swamp || fragileHealth || steps.Any(Sensitive))
         {
             var altered = steps.ToArray();
             bool Test(int fps, PulseTiming timing, int seed, BrewingSimulator? probe=null)
@@ -82,7 +84,8 @@ internal sealed partial class ReachabilitySearch
                         (1 + .16f * MathF.Sin(step*3.31f+frame*1.61f+seed)) / fps);
                 if (!Safe(result)) return false;
                 if (probe==null || plan.PredictedTier!=3) return true;
-                return request.World.Tiers.RawPower(result.Position.DistanceTo(request.Target.Position)+.002f,
+                var allowance=swamp && steps.Count>12 ? .006f : .002f;
+                return request.World.Tiers.RawPower(result.Position.DistanceTo(request.Target.Position)+allowance,
                     TierRules.DeltaAngle(result.Angle,request.Target.Rotation))>=1;
             }
             var rand = new Random(152401);
@@ -90,7 +93,10 @@ internal sealed partial class ReachabilitySearch
             // Changing the input phase can move the exact point where a
             // swamp starts deleting path. Perturb it jointly with the grind
             // and travel controls. The audit uses a separate random stream.
-            for (int k=0; k<ordinary+(swamp ? 96 : 0); k++)
+            int frames=swamp ? 128 : fragileHealth ? 96 : 0;
+            if (frames!=0) simulator??=new BrewingSimulator(request.World.Map,request.World.Physics,
+                allowVortex:request.AllowVortex,useAtlas:false);
+            for (int k=0; k<ordinary+frames; k++)
             {
                 if (expired()) return false;
                 for (int i=0; i<steps.Count; ++i)

@@ -98,10 +98,13 @@ internal sealed partial class ReachabilitySearch
             0, "确认等级后拉风箱收集", stop, RecipeAction.Collect, turn?.ExpectedAngle ?? angle));
         var cost = _prices.Estimate(actions);
         if (cost.Added > _options.GoldLimit || !_order.Accepts(_request, actions, _goal)) return false;
-        if ((_lane.Work != null || _refitting) && _lane.Shared.Pool is { } pool && !WorthTrying(prefix.Count(s => s.Action == RecipeAction.Ingredient), cost.Added, pool))
+        var pieces=prefix.Count(s => s.Action == RecipeAction.Ingredient);
+        if ((_lane.Work != null || _refitting) && _lane.Shared.Pool is { } pool && !WorthTrying(pieces, cost.Added, pool))
             return false;
+        if (pieces==1) _stats.SingleReplays++;
         var result = Replay(actions);
         if (!result.Success || result.Tier != _goal) return false;
+        if (pieces==1) _stats.SingleNominal++;
         var plan = new RecipePlan(_request.Snapshot.Sequence, _request.Target.Id, _trace, PlanSummary.Consumption(_trace),
             _goal, result.MinimumHealth, saltGrains: _trace.Where(s => s.Action == RecipeAction.Salt).Sum(s => s.Amount),
             usesVortex: _trace.Any(s => s.Action is RecipeAction.Vortex or RecipeAction.VortexPulse or RecipeAction.VortexArc), goalTier: _goal,
@@ -113,6 +116,7 @@ internal sealed partial class ReachabilitySearch
         if (_lane.Shared.Pool != null && _goal == 3 && !ToleratesDrift(_request, plan, _expired, _sim, Check))
         {
             _stats.RejectedIntervals++;
+            if (pieces==1) _stats.SingleFragile++;
             // A plan at the exact grade boundary can often be rescued by
             // turning a few grains further, without redoing the entire path.
             // A large in-path turn can nominally meet the grade with no

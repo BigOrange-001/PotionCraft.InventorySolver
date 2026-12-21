@@ -34,6 +34,7 @@ internal sealed partial class ReachabilitySearch
     internal sealed class Inputs
     {
         internal SharedParetoPool? Pool;
+        internal Approaches? Samples;
         internal Material[]? Materials;
         internal readonly object FieldGate = new();
         internal ObstaclePotential? Field;
@@ -222,6 +223,8 @@ internal sealed partial class ReachabilitySearch
                 inputs.Materials = materials.OrderBy(m => m.Price).ThenBy(m => m.Id, StringComparer.Ordinal).ToArray();
             }
             _materials = inputs.Materials;
+            if (_lane.Count>1 && _options.MemoryMiB>=128 && _options.BudgetSeconds>=1)
+                inputs.Samples??=new Approaches(_options.MemoryMiB);
         }
         _openings = _lane.Count == 1 ? _materials :
             _materials.Where((_, i) => i % _lane.Count == _lane.Index).ToArray();

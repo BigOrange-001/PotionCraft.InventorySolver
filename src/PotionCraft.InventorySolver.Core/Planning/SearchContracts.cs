@@ -185,6 +185,11 @@ public sealed class SearchDiagnostics
     public int DiversifiedLanes { get; internal set; }
     public int ChordMoves { get; internal set; }
     public int ChordFinishes { get; internal set; }
+    public int SingleReplays { get; internal set; }
+    public int SingleNominal { get; internal set; }
+    public int SingleFragile { get; internal set; }
+    public int ExchangeTrials { get; internal set; }
+    public int ExchangeWins { get; internal set; }
     public float? OneGap { get; internal set; }
     public float? PairGap { get; internal set; }
     internal void AccumulateGeometry(SearchDiagnostics other)
@@ -211,6 +216,11 @@ public sealed class SearchDiagnostics
         if (other.RestartedAt>0) FocusedLanes++;
         ChordMoves += other.ChordMoves;
         ChordFinishes += other.ChordFinishes;
+        SingleReplays += other.SingleReplays;
+        SingleNominal += other.SingleNominal;
+        SingleFragile += other.SingleFragile;
+        ExchangeTrials += other.ExchangeTrials;
+        ExchangeWins += other.ExchangeWins;
         if (other.OneGap is { } one) OneGap=Math.Min(OneGap ?? float.MaxValue,one);
         if (other.PairGap is { } two) PairGap=Math.Min(PairGap ?? float.MaxValue,two);
         GeometrySolved |= other.GeometrySolved;
