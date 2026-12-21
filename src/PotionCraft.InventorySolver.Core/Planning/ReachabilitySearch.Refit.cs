@@ -60,6 +60,8 @@ internal sealed partial class ReachabilitySearch
         try
         {
             if (lane.Index%2==0 && !expired()) pass.Exchange();
+            if (lane.Index%3==2 && !expired() && request.AllowVortex)
+                pass.LinkSpirals(token);
             if ((lane.Index%4==0 || lane.Count==1) && !expired()) pass.CombineSupports(token);
             if ((lane.Index%4==0 || lane.Index%6==1) && !expired()) pass.Shortcut();
             if ((lane.Index%3==1 || lane.Count==1) && !expired()) pass.Splice();

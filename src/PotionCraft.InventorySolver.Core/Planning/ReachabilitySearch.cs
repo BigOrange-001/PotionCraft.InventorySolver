@@ -60,6 +60,7 @@ internal sealed partial class ReachabilitySearch
         internal int Depth, Single, Pair;
         internal bool PortalsChecked, ControlsChecked, PairsRotated;
         internal int Steering, GuidedSteering, Round, SteeringPass, Combinations;
+        internal int OpeningPass;
         internal Frontier(Inputs shared, int index, int count)
         { Shared = shared; Index = index; Count = count; }
     }
@@ -236,7 +237,18 @@ internal sealed partial class ReachabilitySearch
             _field=inputs.Field;
             var prefix=Focus();
             _lane.Spare=false;
-            if (prefix==null) return;
+            if (prefix==null)
+            {
+                if (_options.BudgetSeconds<1 || !_options.Checkpoint || inputs.Pool==null) return;
+                int pass=++_lane.OpeningPass;
+                if (_request.AllowRotationSalts && !_order.ForbidsSalts && _lane.Index%3==0 &&
+                    _target.DistanceTo(root.Position)>9 && double.IsPositiveInfinity(inputs.Pool.GoalGold(_goal,1)))
+                    SearchChords(root,retry:++_lane.SteeringPass);
+                if (inputs.Pool.GoalGold(_goal,1)<=_materials[0].Price+.00001) return;
+                _lane.Work=new Wave { Variant=pass+8 };
+                SearchWave(root);
+                return;
+            }
             _stats.RestartedAt=prefix.Depth;
             _lane.Work=new Wave();
             SearchWave(prefix);

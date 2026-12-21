@@ -188,6 +188,8 @@ public sealed class SearchDiagnostics
     public int SingleReplays { get; internal set; }
     public int SingleNominal { get; internal set; }
     public int SingleFragile { get; internal set; }
+    public int LinkPairs { get; internal set; }
+    public int LinkFinishes { get; internal set; }
     public int ExchangeTrials { get; internal set; }
     public int ExchangeWins { get; internal set; }
     public float? OneGap { get; internal set; }
@@ -219,6 +221,8 @@ public sealed class SearchDiagnostics
         SingleReplays += other.SingleReplays;
         SingleNominal += other.SingleNominal;
         SingleFragile += other.SingleFragile;
+        LinkPairs+=other.LinkPairs;
+        LinkFinishes+=other.LinkFinishes;
         ExchangeTrials += other.ExchangeTrials;
         ExchangeWins += other.ExchangeWins;
         if (other.OneGap is { } one) OneGap=Math.Min(OneGap ?? float.MaxValue,one);

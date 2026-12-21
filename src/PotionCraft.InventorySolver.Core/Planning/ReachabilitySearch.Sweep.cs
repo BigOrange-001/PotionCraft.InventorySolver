@@ -89,16 +89,16 @@ internal sealed partial class ReachabilitySearch
     // For a pending path D cut at c, the free endpoint after heating is
     // spiral(theta)+D(s)-D(c). Clip each pair of segments against the
     // target ray. Only the measured pivot is used for the final intersection.
-    private void SweepFinish(Prefix node, VortexDefinition vortex)
+    private bool SweepFinish(Prefix node, VortexDefinition vortex)
     {
         var pool=_lane.Shared.Pool!;
-        if (!WorthTrying(node.Depth,node.Cost,pool) || !_order.TerminalMaterialsSatisfied(node.Used)) return;
+        if (!WorthTrying(node.Depth,node.Cost,pool) || !_order.TerminalMaterialsSatisfied(node.Used)) return false;
         var tail=node.Tail;
         var path=tail?.Oriented;
         var cursor=tail?.Cursor ?? 0;
         var center=vortex.EntryCenter;
         var radius=node.Position.DistanceTo(center);
-        if (RayGap(center)>radius+(path?.Length-cursor ?? 0)+.05f || radius<.2f) return;
+        if (RayGap(center)>radius+(path?.Length-cursor ?? 0)+.05f || radius<.2f) return false;
         var baseShift=path?.AtDistance(cursor) ?? default;
         var prior=node.Position;
         var tick=.19f;
@@ -131,14 +131,15 @@ internal sealed partial class ReachabilitySearch
                     var pivot=Bend(new Edge(node,null,0,predicted,vortex,0,travel,false),vortex);
                     if (pivot!=null)
                     {
-                        if (Finish(pivot.Steps,pivot.Position,pivot.Angle)) { Publish(); return; }
-                        if (tail!=null && CloseTail(pivot,tail)) return;
+                        if (Finish(pivot.Steps,pivot.Position,pivot.Angle)) { Publish(); return true; }
+                        if (tail!=null && CloseTail(pivot,tail)) return true;
                     }
-                    if (++trials>=3) return;
+                    if (++trials>=3) return false;
                     break;
                 }
             }
             prior=next;
         }
+        return false;
     }
 }

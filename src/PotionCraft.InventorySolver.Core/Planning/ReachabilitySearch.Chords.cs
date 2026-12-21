@@ -108,7 +108,7 @@ internal sealed partial class ReachabilitySearch
             var usage=root.Used;
             foreach (var part in chain) usage=usage.Add(part.Id);
             var search = new Joint(root.Position,0,0,root.Health,cost,Append(root.Steps,opening));
-            bool heal=vitality!=null && (retrySingle || index%3!=1);
+            bool heal=vitality!=null && (retrySingle ? (retry+_lane.Index/6)%2==1 : index%3!=1);
             bool guided = heal || pair || replacing && index%2==0 || index%4==0;
             var weight = guided ? .00015f : (index % 3) switch { 0 => .002f, 1 => .015f, _ => .045f };
             var factor = retry>0 ? .03f+retry%4*.075f : guided ? .115f : index % 4 == 1 ? .64f : index % 4 == 2 ? .86f : .28f;

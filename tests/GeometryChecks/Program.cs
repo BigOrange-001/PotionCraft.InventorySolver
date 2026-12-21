@@ -337,6 +337,31 @@ var east = Herb("east", 4, 0);
         "new search cannot read the prior request's approaches");
 }
 var up = Herb("up", 0, 4);
+{
+    var a=new VortexDefinition("in",new(.53f,0),new(.53f,0),.48f,new(6,0),
+        new Polyline(new Point2[]{default,new(5.47f,0)}));
+    var b=new VortexDefinition("rim",new(8,-1.4f),new(8,-1.4f),1.8f,new(4,-10),
+        new Polyline(new Point2[]{default,new(-4,-8.6f)}));
+    var r=Make(new[]{Herb("short",8,0),Herb("costly",12,-1.25f)},new(12,-1.25f),portals:new[]{a,b});
+    var pieces=new[]{
+        new RecipeStep("costly","",1,"",r.Target.Position,expectedRemainingPathLength:0),
+        new RecipeStep("effect:Test","",0,"",r.Target.Position,RecipeAction.Collect)
+    };
+    var old=new RecipePlan(1,"Water/Test",pieces,"",materialCost:new MaterialCost(0,2));
+    var offers=new SharedParetoPool();
+    Check(offers.Publish(r,new SearchCandidate(old,r.Target.Position,0,1)),"long material for linked spirals");
+    var held=new IngredientUsage(new Dictionary<string,int>(),r.World.Ingredients.Select(m=>m.Id).ToArray());
+    var input=new ReachabilitySearch.Inputs { Pool=offers,
+        Materials=r.World.Ingredients.Select((m,i)=>new ReachabilitySearch.Material(m,r.Snapshot.Inventory[i],held,
+            r.Target.Position/r.Target.Position.Length)).ToArray() };
+    var diagnostics=new SearchDiagnostics();
+    ReachabilitySearch.RefitPool(r,new SearchOptions(5,maxIngredients:3),diagnostics,new OrderConstraints(null,false),
+        ()=>false,default,new ReachabilitySearch.Frontier(input,2,4));
+    Check(diagnostics.LinkFinishes>0 && offers.GoalGold(3)==1 && offers.At(1) is { } reduced &&
+        reduced.Plan.Steps.Any(s=>s.Action==RecipeAction.Vortex) &&
+        reduced.Plan.Steps.Any(s=>s.Action==RecipeAction.VortexArc) && RecipeReplay.Run(r,reduced.Plan).Success,
+        "one ingredient pays for a flight, a second spiral and the terminal crossing");
+}
 var diagonal = Make(new[] { east, up }, new(2.31f, 2.79f));
 var hit = Probe(diagonal, 2);
 Check(hit != null && hit.Plan.IngredientCount == 2 && hit.Plan.Steps.Any(s=>s.Action==RecipeAction.Pour),
