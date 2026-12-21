@@ -39,7 +39,7 @@ internal sealed partial class ReachabilitySearch
         }
         if (!_sim.InitialPositionAllowed(end)) return null;
         return new Prefix(end, Append(parent.Steps, m.Step(grind)), parent.Used.Add(m.Id),
-            parent.Cost + m.Price, health, angle);
+            parent.Cost + m.Price, health, angle, parent.Depth + 1);
     }
 
     private Prefix? ThroughPortal(Prefix parent, VortexDefinition vortex)
@@ -51,6 +51,6 @@ internal sealed partial class ReachabilitySearch
         var travel = _sim.SimulateVortex(vortex, parent.Position, parent.Angle, parent.Health, step.TargetHeat, out _);
         if (!travel.Success) return null;
         return new Prefix(vortex.ExitCenter, Append(parent.Steps, step), parent.Used,
-            parent.Cost, travel.Health, parent.Angle);
+            parent.Cost, travel.Health, parent.Angle, parent.Depth);
     }
 }

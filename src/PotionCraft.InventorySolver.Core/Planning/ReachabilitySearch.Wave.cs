@@ -1,0 +1,226 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using PotionCraftInventorySolver.Core.Model;
+using PotionCraftInventorySolver.Core.Simulation;
+
+namespace PotionCraftInventorySolver.Core.Planning;
+
+internal sealed partial class ReachabilitySearch
+{
+    // Deferred edges have no authority to claim a location. Only a physical
+    // traversal can close a cell. Other approaches to a failed corner stay open.
+    internal readonly struct Edge
+    {
+        internal readonly Prefix Source;
+        internal readonly Material? Ingredient;
+        internal readonly Point2 End;
+        internal readonly float Grind;
+        internal readonly VortexDefinition? Portal;
+        internal Edge(Prefix source, Material? ingredient, float grind, Point2 end, VortexDefinition? portal)
+        { Source = source; Ingredient = ingredient; Grind = grind; End = end; Portal = portal; }
+    }
+
+    internal sealed class Wave
+    {
+        internal readonly MinPriorityQueue<Edge> Open = new();
+        internal readonly Dictionary<(int,int,int,int),float> Seen = new();
+        internal bool Started, Trimmed;
+        internal float BestDistance = float.PositiveInfinity;
+        internal int Expanded;
+    }
+
+    private bool WorthTrying(int depth, double cost, SharedParetoPool pool)
+    {
+        // Pareto dominance needs BOTH no more ingredients and no higher cost.
+        return cost <= _options.GoldLimit && cost + 1e-6 < pool.GoalGold(_goal, depth);
+    }
+
+    internal static bool ToleratesDrift(SearchRequest request, RecipePlan plan, Func<bool> expired,
+        BrewingSimulator? simulator = null, Action? checkpoint = null)
+    {
+        var steps = plan.Steps;
+        var g = new float[steps.Count];
+        for (var trial = 0; trial < 6; trial++)
+        {
+            for (var i = 0; i < steps.Count; i++)
+            {
+                int mask = trial < 2 ? 0 : trial < 4 ? i : i >> 1;
+                g[i] = Math.Clamp(steps[i].GrindFraction + (((mask ^ trial) & 1) == 0 ? .0001f : -.0001f), 0, 1);
+            }
+            if (expired()) return false;
+            var result = RecipeReplay.Run(request, plan, g, simulator:simulator, checkpoint:checkpoint);
+            if (!result.Success || result.Tier != plan.PredictedTier) return false;
+        }
+        return true;
+    }
+
+    private Prefix? Pull(Prefix parent, Point2 end)
+    {
+        var distance = parent.Position.DistanceTo(end);
+        if (distance < .0001f) return null;
+        var result = _sim.Pour(parent.Position, end, _world.BasePosition, parent.Angle,
+            _world.BaseAngle, _world.PourDegreesPerUnit, parent.Health, out var angle);
+        if (!result.Success) return null;
+        var step = new RecipeStep("base:" + _request.Snapshot.BaseId, "倒基底", 0, "倒到标记处停手",
+            end, RecipeAction.Pour, angle, distance);
+        return new Prefix(end, Append(parent.Steps, step), parent.Used, parent.Cost, result.Health, angle, parent.Depth);
+    }
+
+    private void Publish()
+    {
+        if (_hit == null) return;
+        _lane.Shared.Pool!.Publish(_request, _hit);
+        _stats.GeometrySolved = true;
+        _hit = null;
+    }
+
+    private void SearchWave(Prefix root)
+    {
+        var wave = _lane.Work ??= new Wave();
+        var pool = _lane.Shared.Pool!;
+        var cap = Math.Min(_options.MaxIngredients, SharedParetoPool.MaxCount);
+        var lane = _lane.Index;
+        var costLane = lane % 3 != 0;
+        var priceWeight = (lane % 5) switch { 0 => .4f, 1 => .2f, 2 => .62f, 3 => .12f, _ => .33f };
+        var scale = (lane % 4) switch { 0 => 2f, 1 => 3.5f, 2 => 5f, _ => 1.4f };
+        var share = _options.MemoryMiB * 1048576L / _lane.Count / (_options.EnableHybridAStar ? 2 : 1);
+        var capacity = (int)Math.Max(128, share / 320);
+        var shortest = (float)_materials.Min(m => m.Price);
+        var maxReach = _materials.Max(m => m.Path.Full.Length);
+        var mapOrigin = _world.BasePosition;
+        var axis = _axis;
+        var stats = _stats;
+        stats.CheckpointStates = wave.Open.Count;
+        float Spent(double price, int depth) => costLane ? (float)price * priceWeight + depth * .12f :
+            depth * (lane % 2 == 0 ? 2.6f : 4.2f) + (float)price * .001f;
+        float Guide(Point2 end)
+        {
+            var gap = RayGap(end);
+            var d = _field?.DistanceAt(end) ?? gap;
+            if (float.IsInfinity(d)) return gap + 100;
+            if (lane % 6 == 0) return gap * .96f + Math.Min(5, d) * .04f;
+            return d + gap * (lane % 3 == 2 ? .08f : .006f);
+        }
+        (int,int,int,int) Cell(Point2 point, float health, IngredientUsage used)
+        {
+            int family = _order.MaxIngredientTypes.HasValue ? used.Count : 0;
+            return ((int)MathF.Floor(point.X * scale), (int)MathF.Floor(point.Y * scale),
+                (int)(health * 3), family);
+        }
+        void Offer(Prefix node, Material? m, float grind, Point2 end, VortexDefinition? portal = null)
+        {
+            var depth = node.Depth + (m == null ? 0 : 1);
+            var paid = node.Cost + (m?.Price ?? 0);
+            if (!WorthTrying(depth, paid, pool)) return;
+            var spent = Spent(paid, depth);
+            if (!_hasSwamp && wave.Seen.TryGetValue(Cell(end, 1, node.Used), out var old) && old <= spent) return;
+            var score = spent + Guide(end);
+            if (_request.AllowVortex && portal == null && _sim.TouchingVortex(end, node.Angle, -.008f) is { } v)
+                score = Math.Min(score, spent + Guide(v.ExitCenter) + .12f);
+            if (wave.Open.Count >= capacity)
+            {
+                stats.MemoryLimited = true;
+                if (wave.Trimmed || !wave.Open.TryPeek(out _,out var best) || score > best + 1.5f) return;
+                float Rank(Edge e) => Spent(e.Source.Cost + (e.Ingredient?.Price ?? 0),
+                    e.Source.Depth + (e.Ingredient == null ? 0 : 1)) + Guide(e.End);
+                wave.Open.Rebuild(Rank, e => Rank(e) < best + 4);
+                wave.Trimmed = wave.Open.Count >= capacity * .9;
+                if (wave.Open.Count >= capacity) return;
+            }
+            wave.Open.Push(new Edge(node, m, grind, end, portal), score, paid);
+        }
+        void Expand(Prefix node)
+        {
+            var p = node.Position;
+            var spent = Spent(node.Cost, node.Depth);
+            var key = Cell(p, node.Health, node.Used);
+            if (wave.Seen.TryGetValue(key, out var prior) && prior <= spent + .0001f) return;
+            wave.Seen[key] = spent;
+            stats.GeometryPrefixes++;
+            wave.Expanded++;
+            wave.BestDistance = Math.Min(wave.BestDistance, Guide(p));
+            stats.GeometryDepth = Math.Max(stats.GeometryDepth, node.Depth);
+            if (node.Depth > 0 && _order.TerminalMaterialsSatisfied(node.Used) && Finish(node.Steps, p, node.Angle))
+                Publish();
+            if (_request.AllowVortex && _sim.TouchingVortex(p, node.Angle, -.008f) is { } v)
+                Offer(node, null, 0, v.ExitCenter, v);
+            if (node.Depth >= cap || !WorthTrying(node.Depth + 1, node.Cost + shortest, pool)) return;
+            var aim = _field?.TurningWaypoint(p, 3.5f + lane % 4) ?? _target;
+            var radial = mapOrigin - p;
+            var length = radial.Length;
+            var direction = radial / Math.Max(length, .00001f);
+            var canPull = length > .1f && node.Steps[^1].Action != RecipeAction.Pour;
+            if (canPull)
+            {
+                // A radial segment may project onto a corner or cross a portal, even
+                // when neither endpoint of the original ingredient lies in it.
+                void Water(float d)
+                {
+                    if (d > .05f && d < length) Offer(node, null, 0, p + direction * d);
+                }
+                Water(Point2.Dot(aim - p, direction));
+                Water(.33f + .15f * (lane % 4)); Water(1.17f); Water(2.3f); Water(4.2f);
+                if (_request.AllowVortex)
+                    foreach (var portal in _world.Map.Vortexes)
+                    {
+                        var delta = portal.EntryCenter - p;
+                        if (Math.Abs(Point2.Cross(delta, direction)) < portal.ColliderRadius + _world.Physics.Radius)
+                            Water(Point2.Dot(delta, direction));
+                    }
+            }
+            var deltaTarget = _target - p;
+            var x = Point2.Dot(axis, deltaTarget);
+            var y = Point2.Cross(axis, deltaTarget);
+            var near = RayGap(p) <= maxReach + .1f;
+            foreach (var m in node.Depth == 0 ? _openings : _materials)
+            {
+                Check();
+                if (!CanAdd(node.Used, m, node.Cost) || !WorthTrying(node.Depth+1, node.Cost + m.Price, pool)) continue;
+                if (near && node.Depth > 0 && m.Track.Overlaps(PourRayTrack.Zero,x,y,_joinMargin) &&
+                    _order.TerminalMaterialsSatisfied(node.Used.Add(m.Id)) && Join(node,m,null,x,y)) Publish();
+                if (node.Depth > 0 && (near || _request.AllowVortex && node.Depth < 3) &&
+                    (node.Depth < 2 || lane % 2 == 0) && _order.TerminalMaterialsSatisfied(node.Used.Add(m.Id)) &&
+                    ControlFinish(node, m, node.Depth == 1 && lane % 3 == 1)) Publish();
+                foreach (var template in m.Path.Templates)
+                    Offer(node, m, template.Grind, p + template.Path.End);
+                var g = Project(m.Path, aim - p);
+                if (g > .001f && g < .999f) Offer(node, m, g, p + m.Path.EndAtGrind(g));
+                if (_request.AllowVortex)
+                {
+                    var bounds = m.Path.Full.Bounds.Translate(p);
+                    foreach (var portal in _world.Map.Vortexes)
+                    {
+                        if (!bounds.Overlaps(portal.ColliderBounds.Expand(_world.Physics.Radius))) continue;
+                        g = Project(m.Path, portal.EntryCenter - p);
+                        if (g > .001f && g < .999f) Offer(node, m, g, p + m.Path.EndAtGrind(g));
+                    }
+                }
+            }
+        }
+
+        if (!wave.Started)
+        {
+            Expand(root);
+            wave.Started = true;
+        }
+        while (wave.Open.TryPeek(out var edge, out _))
+        {
+            Check();
+            if (wave.Open.Count < capacity * .6) wave.Trimmed = false;
+            stats.FrontierBytes = Math.Max(stats.FrontierBytes, wave.Open.Count * 200L + wave.Seen.Count * 96L);
+            var src = edge.Source;
+            var depth = src.Depth + (edge.Ingredient == null ? 0 : 1);
+            var paid = src.Cost + (edge.Ingredient?.Price ?? 0);
+            if (WorthTrying(depth, paid, pool) &&
+                (_hasSwamp || !wave.Seen.TryGetValue(Cell(edge.End,1,src.Used), out var old) || old > Spent(paid,depth)))
+            {
+                var child = edge.Ingredient != null ? Advance(src, edge.Ingredient, edge.Grind) :
+                    edge.Portal != null ? ThroughPortal(src, edge.Portal) : Pull(src, edge.End);
+                wave.Open.TryPop(out _, out _);
+                if (child != null) Expand(child);
+            }
+            else wave.Open.TryPop(out _, out _);
+        }
+    }
+}

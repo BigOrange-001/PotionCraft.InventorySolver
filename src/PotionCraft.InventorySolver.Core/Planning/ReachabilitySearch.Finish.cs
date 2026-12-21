@@ -61,11 +61,16 @@ internal sealed partial class ReachabilitySearch
                 if (unit * degrees < 0) degrees += Math.Sign(unit) * 360;
                 var grains = Math.Min(item.Count, (int)Math.Round(degrees / unit));
                 if (grains <= 0 || !Fits(angle + grains * unit)) continue;
+                // Leave room for small grind and travel errors. At the exact
+                // threshold even the last float conversion can lose a grade.
+                bool Stable(float a) => Fits(a) &&
+                    _world.Tiers.RawPower(distance + .002f, TierRules.DeltaAngle(a, _request.Target.Rotation)) >= 1;
+                var room = Stable(angle + grains * unit);
                 var lo = 0;
                 while (grains > lo + 1)
                 {
                     var mid = (grains + lo) / 2;
-                    if (Fits(angle + mid * unit)) grains = mid; else lo = mid;
+                    if (room ? Stable(angle + mid * unit) : Fits(angle + mid * unit)) grains = mid; else lo = mid;
                 }
                 if (grains * item.BasePrice >= bestCost) continue;
                 bestCost = grains * item.BasePrice;
@@ -84,18 +89,23 @@ internal sealed partial class ReachabilitySearch
             0, "确认等级后拉风箱收集", stop, RecipeAction.Collect, turn?.ExpectedAngle ?? angle));
         var cost = _prices.Estimate(actions);
         if (cost.Added > _options.GoldLimit || !_order.Accepts(_request, actions, _goal)) return false;
+        if (_lane.Work != null && _lane.Shared.Pool is { } pool && !WorthTrying(prefix.Count(s => s.Action == RecipeAction.Ingredient), cost.Added, pool))
+            return false;
         var result = Replay(actions);
         if (!result.Success || result.Tier != _goal) return false;
         var plan = new RecipePlan(_request.Snapshot.Sequence, _request.Target.Id, _trace, PlanSummary.Consumption(_trace),
-            _goal, result.MinimumHealth, saltGrains: turn?.Amount ?? 0,
-            usesVortex: _trace.Any(s => s.Action == RecipeAction.Vortex), goalTier: _goal,
+            _goal, result.MinimumHealth, saltGrains: _trace.Where(s => s.Action == RecipeAction.Salt).Sum(s => s.Amount),
+            usesVortex: _trace.Any(s => s.Action is RecipeAction.Vortex or RecipeAction.VortexPulse), goalTier: _goal,
             mandatoryTier: _order.MandatoryTier, materialCost: cost,
             optimization: _order.PrefersCount ? OptimizationMode.CountFirst : _request.Optimization);
         var power = _world.Tiers.RawPower(result.Position.DistanceTo(_target),
             TierRules.DeltaAngle(result.Angle, _request.Target.Rotation));
         var candidate = new SearchCandidate(plan, result.Position, result.Angle, power);
+        if (_lane.Shared.Pool != null && _goal == 3 && !ToleratesDrift(_request, plan, _expired, _sim, Check))
+        { _stats.RejectedIntervals++; return false; }
         // Preserve an exact, replayed answer even if the robustness pass hits the deadline.
         _hit = GrindRobustness.Exact(candidate, _request);
+        if (_lane.Work != null) return true;
         var profiles = _materials.ToDictionary(m => m.Id, m => m.Path, StringComparer.Ordinal);
         try
         {

@@ -47,7 +47,7 @@ public sealed class CooperativeSearchEngine
         var cpu = options.EnableHybridAStar ? Math.Max(1, options.Workers / 2) : options.Workers;
         var groups = options.EnableReachability && request.PendingSegments.Count == 0
             ? Math.Max(1, Math.Min(Math.Min(cpu, kinds), options.MemoryMiB / 8)) : 0;
-        var inputs = new ReachabilitySearch.Inputs();
+        var inputs = new ReachabilitySearch.Inputs { Pool = _pool };
         _geometry = Enumerable.Range(0, groups).Select(i => new ReachabilitySearch.Frontier(inputs, i, groups)).ToArray();
         var extra = Math.Min(Math.Max(0, options.Workers - 4), Math.Min(kinds * 3, options.MemoryMiB / 24));
         _engines = options.EnableHybridAStar
@@ -101,16 +101,18 @@ public sealed class CooperativeSearchEngine
                 () => clock.Elapsed.TotalSeconds >= lookupBudget, cancellation)
                 .Where(c => (c.Plan.MaterialCost?.Added ?? double.PositiveInfinity) <= options.GoldLimit).ToArray();
         }
-        var groups = continuing && !double.IsPositiveInfinity(_pool.GoalGold(goal, options.MaxIngredients))
-            ? 0 : _geometry.Length;
+        var haveGoal = continuing && !double.IsPositiveInfinity(_pool.GoalGold(goal, options.MaxIngredients));
+        var groups = haveGoal && !_geometry.Any(g => g.Work != null) ? 0 : _geometry.Length;
         var geometricStats = Enumerable.Range(0, groups).Select(_ => new SearchDiagnostics()).ToArray();
         var hits = new SearchCandidate?[groups];
-        var deadline = options.BudgetSeconds - Math.Min(.06, options.BudgetSeconds * .05);
+        var deadline = options.BudgetSeconds - Math.Min(.16, options.BudgetSeconds * .055);
+        var polishDeadline = options.BudgetSeconds - Math.Min(.06, options.BudgetSeconds * .025);
         // With one worker reserve a slice for the explicitly requested second algorithm.
         var geometryDeadline = options.EnableHybridAStar && options.Workers == 1
             ? (clock.Elapsed.TotalSeconds + deadline) * .5 : deadline;
         void ProbeGeometry(int group)
         {
+            if (haveGoal && _geometry[group].Work == null) return;
             var start = clock.Elapsed.TotalSeconds;
             bool ProbeExpired()
             {
@@ -234,10 +236,11 @@ public sealed class CooperativeSearchEngine
         }
         for(var k=0;k<=SharedParetoPool.MaxCount;k++){var c=_pool.At(k);if(c!=null&&!_routeCandidates.Contains(c))candidates.Add(GrindRobustness.Exact(Rebind(c,request),request));}
         candidates.Sort(CandidateVerification.Compare);
-        if(!improve&&candidates.Count>0&&clock.Elapsed.TotalSeconds<options.BudgetSeconds)
+        if(!improve&&candidates.Count>0&&clock.Elapsed.TotalSeconds<polishDeadline)
         {
-            var polished=PlanShrinkPass.Optimize(request,candidates[0],()=>clock.Elapsed.TotalSeconds>=options.BudgetSeconds);
-            if(polished!=null){candidates.Add(polished);candidates.Sort(CandidateVerification.Compare);}
+            var polished=PlanShrinkPass.Optimize(request,candidates[0],()=>clock.Elapsed.TotalSeconds>=polishDeadline);
+            if (polished != null && (goal != 3 || ReachabilitySearch.ToleratesDrift(request, polished.Plan, () => clock.Elapsed.TotalSeconds >= polishDeadline)))
+            { candidates.Add(polished); candidates.Sort(CandidateVerification.Compare); }
         }
         candidates.RemoveAll(c => !constraints.Accepts(request, c.Plan.Steps, c.Plan.PredictedTier));
         var success=candidates.Count>0&&candidates[0].Plan.MeetsOrder&&candidates[0].Plan.PredictedTier==goal;

@@ -22,6 +22,8 @@ internal sealed partial class ReachabilitySearch
     private readonly Func<bool> _expired;
     private readonly Point2 _axis, _target;
     private readonly int _goal, _width;
+    private readonly bool _hasSwamp;
+    private readonly float _joinMargin;
     private readonly Frontier _lane;
     private Material[] _materials = Array.Empty<Material>(), _openings = Array.Empty<Material>();
     private readonly List<RecipeStep> _trace = new();
@@ -31,6 +33,7 @@ internal sealed partial class ReachabilitySearch
 
     internal sealed class Inputs
     {
+        internal SharedParetoPool? Pool;
         internal Material[]? Materials;
         internal readonly object FieldGate = new();
         internal ObstaclePotential? Field;
@@ -40,9 +43,10 @@ internal sealed partial class ReachabilitySearch
     {
         internal readonly Inputs Shared;
         internal readonly int Index, Count;
+        internal Wave? Work;
         internal List<Prefix>? Nodes;
         internal int Depth, Single, Pair;
-        internal bool PortalsChecked;
+        internal bool PortalsChecked, ControlsChecked;
         internal Frontier(Inputs shared, int index, int count)
         { Shared = shared; Index = index; Count = count; }
     }
@@ -73,9 +77,10 @@ internal sealed partial class ReachabilitySearch
         public readonly RecipeStep[] Steps;
         public readonly IngredientUsage Used;
         public readonly double Cost;
+        public readonly int Depth;
         public readonly float Health, Angle;
-        public Prefix(Point2 position, RecipeStep[] steps, IngredientUsage used, double cost, float health, float angle)
-        { Position = position; Steps = steps; Used = used; Cost = cost; Health = health; Angle = angle; }
+        public Prefix(Point2 position, RecipeStep[] steps, IngredientUsage used, double cost, float health, float angle, int depth = 0)
+        { Depth = depth; Position = position; Steps = steps; Used = used; Cost = cost; Health = health; Angle = angle; }
     }
 
     private ReachabilitySearch(SearchRequest request, SearchOptions options, SearchDiagnostics stats, int goal,
@@ -89,6 +94,23 @@ internal sealed partial class ReachabilitySearch
         _axis = vector / vector.Length;
         _sim = new BrewingSimulator(_world.Map, _world.Physics, cancellation, request.AllowVortex, useAtlas: false);
         _lane = lane;
+        _hasSwamp = _world.Map.Zones.Any(z => z.Kind == ZoneKind.Swamp);
+        _joinMargin = request.ContactRadius;
+        if (_goal == 3 && !_hasSwamp)
+        {
+            // Only the very small central disk qualifies for tier III. Bound the
+            // transverse displacement at the far end of a radial pull, not at its start.
+            var lo = 0f;
+            for (int k = 0; k < 16; k++)
+            {
+                var d = (lo + _joinMargin) * .5f;
+                if (_world.Tiers.RawPower(d, 0) >= 1) lo = d;
+                else _joinMargin = d;
+            }
+            var span = _world.Map.Bounds;
+            var diagonal = new Point2(span.MaxX - span.MinX, span.MaxY - span.MinY).Length;
+            _joinMargin = Math.Min(request.ContactRadius, _joinMargin * diagonal / vector.Length + .0001f);
+        }
         // Reserve space for both the current and next layers plus ranked moves.
         var share = Math.Max(1, options.MemoryMiB / (options.EnableHybridAStar ? 2 : 1) / lane.Count);
         var requested = Math.Clamp(options.BeamWidth, 8, 192);
@@ -121,7 +143,7 @@ internal sealed partial class ReachabilitySearch
             lane ?? new Frontier(new Inputs(), 0, 1));
         try { probe.Run(request.Snapshot.Brew!); }
         catch (EndOfProbe) { stats.GeometryTimedOut = true; }
-        stats.GeometrySolved = probe._hit != null;
+        stats.GeometrySolved |= probe._hit != null;
         return probe._hit;
     }
 
@@ -161,6 +183,22 @@ internal sealed partial class ReachabilitySearch
         _openings = _lane.Count == 1 ? _materials :
             _materials.Where((_, i) => i % _lane.Count == _lane.Index).ToArray();
         if (_openings.Length == 0) return;
+        if (_lane.Work != null)
+        {
+            _field = inputs.Field;
+            SearchWave(root);
+            return;
+        }
+        if (inputs.Pool != null && _goal == 3 && !_lane.ControlsChecked)
+        {
+            foreach (var m in _openings)
+            {
+                Check();
+                if (!CanAdd(root.Used, m, root.Cost) || !_order.TerminalMaterialsSatisfied(root.Used.Add(m.Id))) continue;
+                if (ControlFinish(root, m, true)) Publish();
+            }
+            _lane.ControlsChecked = true;
+        }
         // A lane checking a one- or two-material finish need not wait for
         // another lane to finish building the obstacle field.
         if (_lane.Depth > 0) { lock (inputs.FieldGate) _field = inputs.Field; }
@@ -192,6 +230,11 @@ internal sealed partial class ReachabilitySearch
                     Check();
                     if (inputs.Field == null) { PrepareField(brew); inputs.Field = _field; }
                     else _field = inputs.Field;
+                }
+                if (inputs.Pool != null && _goal == 3 && (_lane.Count == 1 || _lane.Index % 6 != 5))
+                {
+                    SearchWave(root);
+                    return;
                 }
             }
             var next = Grow(frontier, depth);
@@ -242,7 +285,7 @@ internal sealed partial class ReachabilitySearch
             }
             foreach (var second in _materials)
             {
-                if (!first.Track.Overlaps(second.Track, x, y, _request.ContactRadius + .0001f)) continue;
+                if (!first.Track.Overlaps(second.Track, x, y, _joinMargin + .0001f)) continue;
                 if (!CanAdd(after, second, prefix.Cost + first.Price) ||
                     !_order.TerminalMaterialsSatisfied(after.Add(second.Id))) continue;
                 if (Join(prefix, first, second, x, y)) return true;
@@ -264,6 +307,8 @@ internal sealed partial class ReachabilitySearch
             var predicted = prefix.Position + first.Path.EndAtGrind(g);
             if (second != null) predicted += second.Path.EndAtGrind(h);
             if (RayGap(predicted) > _request.ContactRadius + .0001f) return false;
+            if (_goal == 3 && _world.Tiers.RawPower(RayGap(predicted), 0) < .99998f &&
+                !_hasSwamp) return false;
             trials++; _stats.GeometryIntersections++;
             var end = Advance(prefix, first, g);
             if (end != null && second != null) end = Advance(end, second, h);
@@ -273,7 +318,7 @@ internal sealed partial class ReachabilitySearch
             first.Track.Visit(track, x, y, 0, Try, Stop);
         // A contact can be valid off-centre too. Always replay to check actual grade.
         if (_hit == null && trials == 0)
-            first.Track.Visit(track, x, y, _request.ContactRadius, Try, Stop);
+            first.Track.Visit(track, x, y, _joinMargin, Try, Stop);
         return _hit != null;
     }
 
