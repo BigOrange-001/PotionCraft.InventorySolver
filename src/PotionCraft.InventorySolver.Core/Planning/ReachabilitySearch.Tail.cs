@@ -89,6 +89,29 @@ internal sealed partial class ReachabilitySearch
         return new Prefix(node.Position,steps,node.Used,node.Cost,node.Health,node.Angle,node.Depth);
     }
 
+    // Below the minimum grind, shortening alone cannot free the next
+    // ingredient. In the optional extended inventory, pay to remove the
+    // entire remaining ordinary hint. Never erase a crystal or a queue.
+    internal static Prefix? EraseTail(Prefix node,AuxiliarySaltSettings extra,InventoryEntry salt)
+    {
+        var tail=node.Tail;
+        if (tail==null || salt.Id!=extra.VoidId) return null;
+        var m=tail.Material;
+        if (m.Path.Definition.IsTeleportation) return null;
+        var first=node.Steps[tail.Start];
+        if (first.Action!=RecipeAction.Ingredient || first.IngredientId!=m.Id || first.QueueOnly ||
+            first.StirToEnd || m.Path.Definition.Caches.Count!=0 && m.Path.HasCacheDifference) return null;
+        var gap=m.Path.AtGrind(0).Length-tail.Cursor;
+        if (gap<.006f) return null;
+        int n=(int)MathF.Ceiling((gap+.005f)/extra.Erasure);
+        if (n<1 || n>salt.Count) return null;
+        var steps=Append(node.Steps,new RecipeStep(salt.Id,salt.Name,0,"擦除剩余路径",node.Position,
+            RecipeAction.Salt,node.Angle,amount:n));
+        steps[tail.Start]=new RecipeStep(m.Id,m.Path.Definition.Name,0,first.Instruction,first.ExpectedPosition,
+            expectedAngle:first.ExpectedAngle,travelDistance:first.TravelDistance,stirToEnd:false);
+        return new Prefix(node.Position,steps,node.Used,node.Cost+n*salt.BasePrice,node.Health,node.Angle,node.Depth);
+    }
+
     private bool CloseTail(Prefix node, Remainder tail)
     {
         var m=tail.Material;

@@ -18,7 +18,7 @@ def main():
     parser.add_argument("output", type=Path)
     parser.add_argument("--seconds", type=float, default=5)
     parser.add_argument("--tier", type=int, default=3, choices=(1, 2, 3))
-    parser.add_argument("--stock", default="full", choices=("full", "early", "start", "organic", "nosalt"))
+    parser.add_argument("--stock", default="full", choices=("full", "early", "start", "organic", "nosalt", "extended"))
     parser.add_argument("--mode", default="CostFirst", choices=("CostFirst", "CountFirst"))
     parser.add_argument("--workers", type=int, default=20)
     parser.add_argument("--memory", type=int, default=4096)

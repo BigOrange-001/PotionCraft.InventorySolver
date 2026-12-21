@@ -83,6 +83,8 @@ internal sealed partial class ReachabilitySearch
     {
         var wave = _lane.Work ??= new Wave();
         var pool = _lane.Shared.Pool!;
+        var extra=_order.ForbidsSalts ? null : _world.ExtraSalts;
+        var eraser=extra==null ? null : _request.Snapshot.Inventory.FirstOrDefault(i=>i.Id==extra.VoidId && i.Count>0);
         var cap = Math.Min(_options.MaxIngredients, SharedParetoPool.MaxCount);
         var lane = _lane.Index;
         var costLane = lane % 3 != 0;
@@ -354,6 +356,9 @@ internal sealed partial class ReachabilitySearch
                 if (chained && node.Depth<cap && Competitive(node.Depth+1,node.Cost+shortest) &&
                     !wave.Seen.ContainsKey(Cell(p,node.Health,node.Used,angle:node.Angle)) &&
                     SettleTail(node) is { } settled) Expand(settled);
+                if (extra!=null && eraser!=null && node.Depth<cap &&
+                    EraseTail(node,extra,eraser) is { } erased && Competitive(node.Depth+1,erased.Cost+shortest))
+                    Expand(erased);
                 return;
             }
             if (node.Depth >= cap || !Competitive(node.Depth+1,node.Cost+shortest)) return;
@@ -420,6 +425,17 @@ internal sealed partial class ReachabilitySearch
                 }
                 foreach (var template in m.Path.Templates)
                     Offer(node, m, template.Grind, p + template.Path.End);
+                if (eraser!=null && !m.Path.Definition.IsTeleportation && lane%3==1)
+                {
+                    var path=m.Path.Full;
+                    var limit=path.Length*m.Path.Definition.UngroundFraction;
+                    foreach (var k in m.WaterCuts)
+                    {
+                        var arc=path.ArcAt(k);
+                        if (arc>=limit-.006f) break;
+                        if (arc>.05f) Offer(node,m,1,p+path.Points[k],cut:arc,keep:true);
+                    }
+                }
                 var g = Project(m.Path, aim - p);
                 if (g > .001f && g < .999f) Offer(node, m, g, p + m.Path.EndAtGrind(g));
                 if (_request.AllowVortex)

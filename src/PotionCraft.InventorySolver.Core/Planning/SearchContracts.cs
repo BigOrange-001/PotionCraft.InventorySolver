@@ -14,6 +14,27 @@ public sealed class PathSamplingCache
     public Polyline Path { get; }
 }
 
+// Explicit opt-in. A rotation-only snapshot cannot silently grant access
+// to healing or path deletion. The native coefficients are asset data.
+public sealed class AuxiliarySaltSettings
+{
+    public readonly string LifeId,VoidId;
+    public readonly float Healing,Erasure;
+    public AuxiliarySaltSettings(string lifeId,float healing,string voidId,float erasure)
+    {
+        if (string.IsNullOrEmpty(lifeId) || string.IsNullOrEmpty(voidId) || lifeId==voidId ||
+            !float.IsFinite(healing) || !float.IsFinite(erasure) || healing<=0 || erasure<=0)
+            throw new ArgumentException("Missing auxiliary salt parameters");
+        LifeId=lifeId; VoidId=voidId; Healing=healing; Erasure=erasure;
+    }
+    public float Refill(float health,int grains)
+    {
+        if (health<=0) return 0;
+        for (int i=0;i<grains && health<1;i++) health+=Healing;
+        return Math.Min(1,health);
+    }
+}
+
 public sealed class RotationSaltSettings
 {
     public static readonly RotationSaltSettings None = new RotationSaltSettings("", "", 0, "", "", 0);
@@ -64,7 +85,10 @@ public sealed class WorldSnapshot
 {
     public WorldSnapshot(MapGeometry map, PhysicsSettings physics, TierRules tiers, IEnumerable<IngredientDefinition> ingredients,
         Point2 basePosition, float baseAngle, float pourDegreesPerUnit, RotationSaltSettings? salts = null)
-    { Map = map; Physics = physics; Tiers = tiers; Ingredients = Frozen.Copy(ingredients); BasePosition = basePosition;
+        :this(map,physics,tiers,ingredients,basePosition,baseAngle,pourDegreesPerUnit,salts,null) {}
+    public WorldSnapshot(MapGeometry map, PhysicsSettings physics, TierRules tiers, IEnumerable<IngredientDefinition> ingredients,
+        Point2 basePosition, float baseAngle, float pourDegreesPerUnit, RotationSaltSettings? salts,AuxiliarySaltSettings? extra)
+    { ExtraSalts=extra; Map = map; Physics = physics; Tiers = tiers; Ingredients = Frozen.Copy(ingredients); BasePosition = basePosition;
         BaseAngle = baseAngle; PourDegreesPerUnit = pourDegreesPerUnit; Salts = salts ?? RotationSaltSettings.None; }
     public MapGeometry Map { get; }
     public SpatialHash SpatialIndex=>Map.SpatialIndex;
@@ -77,6 +101,7 @@ public sealed class WorldSnapshot
     public float BaseAngle { get; }
     public float PourDegreesPerUnit { get; }
     public RotationSaltSettings Salts { get; }
+    public AuxiliarySaltSettings? ExtraSalts { get; }
 }
 
 public sealed class SearchRequest
@@ -188,6 +213,10 @@ public sealed class SearchDiagnostics
     public int SingleReplays { get; internal set; }
     public int SingleNominal { get; internal set; }
     public int SingleFragile { get; internal set; }
+    public int SingleMotion { get; internal set; }
+    public int SingleHealth { get; internal set; }
+    public int SingleDistance { get; internal set; }
+    public int SingleAngle { get; internal set; }
     public int LinkPairs { get; internal set; }
     public int LinkFinishes { get; internal set; }
     public int LocalTrials { get; internal set; }
@@ -229,6 +258,10 @@ public sealed class SearchDiagnostics
         SingleReplays += other.SingleReplays;
         SingleNominal += other.SingleNominal;
         SingleFragile += other.SingleFragile;
+        SingleMotion+=other.SingleMotion;
+        SingleHealth+=other.SingleHealth;
+        SingleDistance+=other.SingleDistance;
+        SingleAngle+=other.SingleAngle;
         LinkPairs+=other.LinkPairs;
         LinkFinishes+=other.LinkFinishes;
         LocalTrials+=other.LocalTrials;

@@ -24,6 +24,15 @@ dotnet build tests/RouteAudit -c Release -o "$lab/check"
 - 搅拌用 30、60、90、120、144、165 帧和三种起始相位复核。分别模拟多次物理更新后统一结算伤害，以及每帧输入一次、物理更新逐次消耗搅拌量。后者包含骨墙和沼泽边缘限速。另做随机相位与研磨、距离、加热的联合扰动。
 - 通过表示这些模拟样本全部成功，实机输入、帧序和碰撞仍需在游戏中验证。预算内没有解不能证明无解。
 
+## 扩展盐实验
+
+单独提取生命盐和虚无盐的价格及每粒效果。只在隔离程序启用，游戏快照默认不提供这两种动作。生命盐可在长路径途中恢复生命值。虚无盐仅测试完整擦除一段普通余路，不处理晶体或部分擦除。贤者之盐不参与移动。原有 `full` 组继续只用日盐、月盐，`score.py` 不接收扩展组，避免混算。
+
+```powershell
+& $py tests/ColdSearch/extract_aux.py $game "$lab/maps" "$lab/auxiliary"
+& $py tests/ColdSearch/run.py "$lab/worker" "$lab/auxiliary" "$lab/extended" --seconds 30 --stock extended --segmented --only Wine/Luck Water/Necromancy
+```
+
 ## 搜完再对照
 
 另一个程序可按同一规则复核新旧版本，重算价格。下例每条增加到 256 组联合扰动。它不调用搜索。直接对原始输出运行 `score.py` 也可以。

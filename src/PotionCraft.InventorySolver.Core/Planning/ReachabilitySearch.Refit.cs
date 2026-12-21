@@ -359,6 +359,16 @@ internal sealed partial class ReachabilitySearch
                         }
                         break;
                     case RecipeAction.Salt:
+                        if (_world.ExtraSalts is { } extra)
+                        {
+                            if (a.IngredientId==extra.LifeId) break;
+                            if (a.IngredientId==extra.VoidId)
+                            {
+                                if (pending==null || cursor+a.Amount*extra.Erasure<limit-.00001f) return false;
+                                pending=null; combined=null;
+                                break;
+                            }
+                        }
                         var turn=a.Amount*(a.IngredientId==_world.Salts.SunId?_world.Salts.SunDeltaDegrees:_world.Salts.MoonDeltaDegrees);
                         angle+=turn; spin+=turn;
                         break;

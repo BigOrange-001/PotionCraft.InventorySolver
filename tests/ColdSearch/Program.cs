@@ -47,6 +47,7 @@ while (true)
         d?.ReverseWindows,d?.ReverseAttempts,d?.ReverseWins,d?.BridgeAttempts,d?.BridgeWins,d?.SlideAttempts,d?.SlideWins,d?.HullFamilies,d?.HullWins,d?.RotatedPairWins,
         d?.SweepPairs,d?.SweepWins,
         d?.SingleReplays,d?.SingleNominal,d?.SingleFragile,
+        d?.SingleMotion,d?.SingleHealth,d?.SingleDistance,d?.SingleAngle,
         d?.ExchangeTrials,d?.ExchangeWins,d?.LinkPairs,d?.LinkFinishes,
         d?.LocalTrials,d?.LocalFinishes,
         d?.DetourTrials,d?.DetourWins,

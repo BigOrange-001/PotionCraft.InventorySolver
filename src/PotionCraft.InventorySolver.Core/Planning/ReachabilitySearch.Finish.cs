@@ -37,7 +37,8 @@ internal sealed partial class ReachabilitySearch
         return false;
     }
 
-    private bool TryStop(RecipeStep[] prefix, Point2 from, float angle, Point2 stop, int retry=0)
+    private bool TryStop(RecipeStep[] prefix, Point2 from, float angle, Point2 stop, int retry=0,
+        RecipeStep? previousDose=null,float observedDistance=0)
     {
         Check();
         var initial=angle;
@@ -78,7 +79,8 @@ internal sealed partial class ReachabilitySearch
                 if (retry==2) margin=Math.Max(margin+.004f,Math.Min(.047f,.002f+prefix.Length*.00085f));
                 if (retry==2 && _hasSwamp) margin=Math.Max(margin,.019f);
                 bool Stable(float a) => Fits(a) &&
-                    _world.Tiers.RawPower(distance + margin, TierRules.DeltaAngle(a, _request.Target.Rotation)) >= 1;
+                    _world.Tiers.RawPower(Math.Max(observedDistance,distance + margin),
+                        TierRules.DeltaAngle(a, _request.Target.Rotation)) >= 1;
                 var room = Stable(angle + grains * unit);
                 var lo = 0;
                 while (grains > lo + 1)
@@ -92,6 +94,8 @@ internal sealed partial class ReachabilitySearch
                     RecipeAction.Salt, angle + grains * unit, amount: grains);
             }
             if (turn == null) return false;
+            if (turn.Amount==previousDose?.Amount && turn.IngredientId==previousDose.IngredientId)
+                return retry<2 && TryStop(prefix,from,initial,stop,retry+1,previousDose,observedDistance);
         }
 
         var actions = new List<RecipeStep>(prefix);
@@ -118,7 +122,27 @@ internal sealed partial class ReachabilitySearch
         var power = _world.Tiers.RawPower(result.Position.DistanceTo(_target),
             TierRules.DeltaAngle(result.Angle, _request.Target.Rotation));
         var candidate = new SearchCandidate(plan, result.Position, result.Angle, power);
-        if (_lane.Shared.Pool != null && _goal == 3 && !ToleratesDrift(_request, plan, _expired, _sim, Check))
+        var adjust=true;
+        float required=observedDistance;
+        void Reject(RecipeReplayResult failure)
+        {
+            var physics=_world.Physics;
+            bool hp=failure.MinimumHealth<=physics.ColdStirArc*Math.Abs(physics.Strong);
+            var error=failure.Position.DistanceTo(_target);
+            bool grade=!hp && failure.Failure=="Collect";
+            if (pieces==1)
+            {
+                if (hp) _stats.SingleHealth++;
+                else if (!grade) _stats.SingleMotion++;
+                else if (_world.Tiers.RawPower(error,0)<1) _stats.SingleDistance++;
+                else _stats.SingleAngle++;
+            }
+            // At zero collider offset, adding salt at the final stationary
+            // stop cannot undo an earlier death, lost portal or missed ray.
+            if (physics.Offset.Length<1e-6f && (!grade || _world.Tiers.RawPower(error,0)<1)) adjust=false;
+            if (grade) required=Math.Max(required,error+.0005f);
+        }
+        if (_lane.Shared.Pool != null && _goal == 3 && !ToleratesDrift(_request, plan, _expired, _sim, Check,Reject))
         {
             _stats.RejectedIntervals++;
             if (pieces==1) _stats.SingleFragile++;
@@ -126,9 +150,9 @@ internal sealed partial class ReachabilitySearch
             // turning a few grains further, without redoing the entire path.
             // A large in-path turn can nominally meet the grade with no
             // terminal salt. Give it the same recovery opportunity.
-            return retry<2 && !_expired() &&
+            return adjust && retry<2 && !_expired() &&
                 (turn!=null || Math.Abs(TierRules.DeltaAngle(angle,_request.Target.Rotation))>.2f) &&
-                TryStop(prefix,from,initial,stop,retry+1);
+                TryStop(prefix,from,initial,stop,retry+1,turn,required);
         }
         // Preserve an exact, replayed answer even if the robustness pass hits the deadline.
         _hit = GrindRobustness.Exact(candidate, _request);

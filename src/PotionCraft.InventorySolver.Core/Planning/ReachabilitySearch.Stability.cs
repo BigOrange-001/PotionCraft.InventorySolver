@@ -10,14 +10,23 @@ internal sealed partial class ReachabilitySearch
     // A finite stress screen, independent of the interval certificate. Use
     // fixed-distance pours even when replay could automatically re-aim one.
     internal static bool ToleratesDrift(SearchRequest request, RecipePlan plan, Func<bool> expired,
-        BrewingSimulator? simulator = null, Action? checkpoint = null)
+        BrewingSimulator? simulator = null, Action? checkpoint = null,
+        Action<RecipeReplayResult>? rejected = null)
     {
         // Reserve one native cold movement tick against contact-order drift.
         // This is a candidate filter; an in-progress brew is never stopped here.
         var reserve = request.World.Physics.ColdStirArc * Math.Abs(request.World.Physics.Strong);
-        if (plan.MinimumHealth <= reserve) return false;
-        bool Safe(RecipeReplayResult result) => result.Success && result.Tier == plan.PredictedTier &&
-            result.MinimumHealth > reserve;
+        if (plan.MinimumHealth <= reserve)
+        {
+            rejected?.Invoke(new RecipeReplayResult(false,default,0,plan.MinimumHealth,0,"Reserve"));
+            return false;
+        }
+        bool Safe(RecipeReplayResult result)
+        {
+            if (result.Success && result.Tier==plan.PredictedTier && result.MinimumHealth>reserve) return true;
+            rejected?.Invoke(result);
+            return false;
+        }
         var steps = plan.Steps;
         bool swamp=false;
         if (request.World.Physics.UseTriggerUpdates && request.World.Physics.FixedDeltaTime>0 &&
@@ -85,8 +94,10 @@ internal sealed partial class ReachabilitySearch
                 if (!Safe(result)) return false;
                 if (probe==null || plan.PredictedTier!=3) return true;
                 var allowance=swamp && steps.Count>12 ? .006f : .002f;
-                return request.World.Tiers.RawPower(result.Position.DistanceTo(request.Target.Position)+allowance,
-                    TierRules.DeltaAngle(result.Angle,request.Target.Rotation))>=1;
+                if (request.World.Tiers.RawPower(result.Position.DistanceTo(request.Target.Position)+allowance,
+                    TierRules.DeltaAngle(result.Angle,request.Target.Rotation))>=1) return true;
+                rejected?.Invoke(new RecipeReplayResult(false,result.Position,result.Angle,result.MinimumHealth,0,"Collect"));
+                return false;
             }
             var rand = new Random(152401);
             int ordinary=bends || plan.SaltGrains>0 ? 32 : 8;

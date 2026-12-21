@@ -187,6 +187,7 @@ internal sealed partial class ReachabilitySearch
             steps[^2].Action!=RecipeAction.Salt || steps[^3].Action!=RecipeAction.Ingredient ||
             !steps[^3].QueueOnly || steps[^3].IsTeleportation) return 0;
         var salt=steps[^2];
+        if (salt.IngredientId!=_world.Salts.SunId && salt.IngredientId!=_world.Salts.MoonId) return 0;
         return salt.Amount*(salt.IngredientId==_world.Salts.SunId ?
             _world.Salts.SunDeltaDegrees : _world.Salts.MoonDeltaDegrees);
     }

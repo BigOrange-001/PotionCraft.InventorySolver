@@ -158,10 +158,30 @@ public static class RecipeReplay
             else if (s.Action == RecipeAction.Salt)
             {
                 var salts = request.World.Salts;
-                if (!request.AllowRotationSalts || constraints.ForbidsSalts || s.Amount <= 0 ||
-                    s.IngredientId != salts.SunId && s.IngredientId != salts.MoonId ||
+                if (constraints.ForbidsSalts || s.Amount <= 0 ||
                     !stock.TryGetValue(s.IngredientId, out var count) || count < s.Amount) return Fail();
                 stock[s.IngredientId] = count - s.Amount;
+                var extra=request.World.ExtraSalts;
+                if (extra!=null && s.IngredientId==extra.LifeId)
+                {
+                    health=extra.Refill(health,s.Amount);
+                    Record();
+                    nominalPosition=s.ExpectedPosition ?? position;
+                    continue;
+                }
+                if (extra!=null && s.IngredientId==extra.VoidId)
+                {
+                    // The experiment only erases the entire final ordinary
+                    // hint. Keep crystal and partial-erasure semantics separate.
+                    if (pending.Count!=1 || pending[0].IsTeleportation ||
+                        s.Amount*extra.Erasure<pending[0].Path.Length-.00001f) return Fail("Void remainder");
+                    pending.Clear();
+                    Record();
+                    nominalPosition=s.ExpectedPosition ?? position;
+                    continue;
+                }
+                if (!request.AllowRotationSalts || s.IngredientId!=salts.SunId && s.IngredientId!=salts.MoonId)
+                    return Fail();
                 var delta = s.Amount * (s.IngredientId == request.World.Salts.SunId ? request.World.Salts.SunDeltaDegrees : request.World.Salts.MoonDeltaDegrees);
                 var moved = simulator.RotateInPlace(position, angle, delta, health);
                 if (!moved.Success) return Fail(moved.Reason); health = moved.Health; minimum = Math.Min(minimum, moved.Minimum); angle += delta;

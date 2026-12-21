@@ -78,16 +78,21 @@ static IngredientDefinition Herb(string id, float x, float y, float min = .1f, b
 static SearchRequest Make(IngredientDefinition[] items, Point2 goal, int stock = 1, ZoneShape[]? walls = null,
     RequirementSnapshot[]? rules = null, int tier = 3, float rotation = 0, int salt = 0, bool allowSalt = true,
     Point2 start = default, Point2 origin = default, bool pending = false, VortexDefinition[]? portals = null,
-    bool allowVortex = true, PhysicsSettings? settings=null)
+    bool allowVortex = true, PhysicsSettings? settings=null, AuxiliarySaltSettings? extra=null)
 {
     var target = new EffectTarget("Water/Test", "Test", "Test", goal, rotation, EffectDiscovery.Known);
     var distance = new CurveModel(new[] { new CurveKey(0, .7f), new CurveKey(.015f, .7f), new CurveKey(.4f, 0) });
     var angle = new CurveModel(new[] { new CurveKey(0, .3f), new CurveKey(.25f, .3f), new CurveKey(5, 0) });
     var map = new MapGeometry(3, new Bounds2(-60, -60, 60, 60), walls ?? Array.Empty<ZoneShape>(), vortexes: portals);
     var world = new WorldSnapshot(map, settings ?? new PhysicsSettings(.04f, default), new TierRules(distance, angle, .62f),
-        items, origin, 0, 5, new RotationSaltSettings("Sun", "Sun", -1, "Moon", "Moon", 1));
+        items, origin, 0, 5, new RotationSaltSettings("Sun", "Sun", -1, "Moon", "Moon", 1),extra);
     var inventory = items.Select((m, n) => new InventoryEntry(m.Id, m.Name, "Herb", stock, true, n + 1, priceKnown:true)).ToList();
     if (salt > 0) inventory.Add(new InventoryEntry("Moon", "Moon", "Salt", salt, false, .1, priceKnown:true));
+    if (extra!=null)
+    {
+        inventory.Add(new InventoryEntry(extra.LifeId,extra.LifeId,"Salt",100,false,1,priceKnown:true));
+        inventory.Add(new InventoryEntry(extra.VoidId,extra.VoidId,"Salt",151,false,.05,priceKnown:true));
+    }
     var order = rules == null ? null : new CustomerOrder("q", new[] { "Test" }, rules);
     var brew = new BrewSnapshot(start, 0, 1, 0, 0, "", 0, "", 0, Array.Empty<InventoryEntry>(), Array.Empty<string>(),
         new BrewMotion(pending ? .2f : 0));
@@ -97,6 +102,46 @@ static SearchRequest Make(IngredientDefinition[] items, Point2 goal, int stock =
         allowSalt, allowVortex && portals != null, maxTargetTier: tier);
 }
 
+{
+    var extra=new AuxiliarySaltSettings("Life",.004f,"Void",.01f);
+    var start=Herb("east",5,0,.5f);
+    var goal=new Point2(1,3);
+    var r=Make(new[]{start,Herb("north",0,3)},goal,extra:extra);
+    var held=new IngredientUsage(new Dictionary<string,int>(),new[]{"east","north"});
+    var m=new ReachabilitySearch.Material(start,r.Snapshot.Inventory[0],held,new(1,0));
+    var a=new ReachabilitySearch.Prefix(new(1,0),new[]{
+        new RecipeStep("east","",1,"",new(1,0),travelDistance:1,stirToEnd:false)},held.Add("east"),1,1,0,1,new(m,0,1));
+    var shorter=ReachabilitySearch.EraseTail(a,extra,r.Snapshot.Inventory.Single(i=>i.Id=="Void"))!;
+    var steps=shorter.Steps.Concat(new[]{new RecipeStep("north","",1,"",goal),
+        new RecipeStep("effect:Test","",0,"",goal,RecipeAction.Collect)}).ToArray();
+    var price=new MaterialCostLedger(r.Snapshot).Estimate(steps);
+    var plan=new RecipePlan(1,"Water/Test",steps,"",materialCost:price);
+    Check(steps[0].GrindFraction==0 && steps[1].Amount==151 && Math.Abs(price.Added-10.55)<.00001 &&
+        RecipeReplay.Run(r,plan).Success,"clear an ordinary unground remainder with separately priced void salt");
+    foreach (int n in new[]{149,152})
+    {
+        steps[1]=new RecipeStep("Void","",0,"",new(1,0),RecipeAction.Salt,amount:n);
+        Check(!RecipeReplay.Run(r,new RecipePlan(1,"Water/Test",steps,"")).Success,
+            "cannot erase too little or exceed void stock");
+    }
+    var hot=Make(new[]{Herb("walk",3.2f,0)},new(3.2f,0),extra:extra,walls:new[]{
+        ZoneShape.Box(ZoneKind.Strong,new(1.6f,0),new(1,0),new(0,1),new(4,1))});
+    RecipePlan Dose(int n) => new(1,"Water/Test",new[]{
+        new RecipeStep("walk","",1,"",new(1.6f,0),travelDistance:1.6f,stirToEnd:false),
+        new RecipeStep("Life","",0,"",new(1.6f,0),RecipeAction.Salt,amount:n),
+        new RecipeStep("walk","",0,"",new(3.2f,0),RecipeAction.Stir),
+        new RecipeStep("effect:Test","",0,"",new(3.2f,0),RecipeAction.Collect)},"");
+    var ok=RecipeReplay.Run(hot,Dose(100));
+    Check(ok.Success && ok.Angle==0 && ok.MinimumHealth>.1f && !RecipeReplay.Run(hot,Dose(10)).Success &&
+        !RecipeReplay.Run(hot,Dose(101)).Success && extra.Refill(0,100)==0 && extra.Refill(.95f,100)==1,
+        "life salt recharges health without rotating, exceeding stock or reviving");
+    RecipeReplayResult? problem=null;
+    Check(!ReachabilitySearch.ToleratesDrift(hot,Dose(10),()=>false,rejected:x=>problem=x) &&
+        problem is { Success:false } && problem.Value.Failure!="Collect",
+        "unsurvivable movement is not attributed to the terminal angle");
+    var original=Make(new[]{Herb("walk",3.2f,0)},new(3.2f,0));
+    Check(!RecipeReplay.Run(original,Dose(100)).Success,"rotation-only requests reject life salt");
+}
 {
     var q=Make(new[]{Herb("r",7,0)},new(7,0),walls:new[]{
         ZoneShape.Box(ZoneKind.Weak,default,new(1,0),new(0,1),new(40,40)),

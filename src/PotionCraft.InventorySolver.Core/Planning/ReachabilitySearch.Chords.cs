@@ -40,6 +40,8 @@ internal sealed partial class ReachabilitySearch
     {
         if (_field == null || !_request.AllowRotationSalts || _order.ForbidsSalts || _options.MaxIngredients < 1) return;
         var salts = _world.Salts;
+        var extra=_world.ExtraSalts;
+        var life=extra==null ? null : _request.Snapshot.Inventory.FirstOrDefault(i=>i.Id==extra.LifeId && i.Count>0);
         var sun = _request.Snapshot.Inventory.FirstOrDefault(i => i.Id == salts.SunId && i.Count > 0);
         var moon = _request.Snapshot.Inventory.FirstOrDefault(i => i.Id == salts.MoonId && i.Count > 0);
         if (sun == null && moon == null) return;
@@ -250,7 +252,34 @@ internal sealed partial class ReachabilitySearch
                 var angle = root.Angle+s.Spin;
                 var turn = _sim.RotateInPlace(from.P,root.Angle+from.Spin,s.Spin-from.Spin,from.Health);
                 if (!turn.Success) continue;
-                var moved = RecipeReplay.Stir(_world.Physics,_routing,from.P,new Polyline(segment),angle,turn.Health,Check);
+                var contour=new Polyline(segment);
+                var moved = RecipeReplay.Stir(_world.Physics,_routing,from.P,contour,angle,turn.Health,Check);
+                RecipeStep? recovery=null;
+                double total=s.Cost;
+                if (life!=null && extra!=null && turn.Health<.99f &&
+                    (!moved.Success || moved.Minimum<.045f))
+                {
+                    var full=RecipeReplay.Stir(_world.Physics,_routing,from.P,contour,angle,1,Check);
+                    if (full.Success && full.Minimum>.015f)
+                    {
+                        var target=Math.Min(1,1-full.Minimum+.065f);
+                        int grains=(int)MathF.Ceiling((target-turn.Health)/extra.Healing);
+                        var bill=total+grains*life.BasePrice;
+                        if (grains>0 && grains<=life.Count && WorthTrying(count,bill,pool))
+                        {
+                            var hp=extra.Refill(turn.Health,grains);
+                            var trial=RecipeReplay.Stir(_world.Physics,_routing,from.P,contour,angle,hp,Check);
+                            if (trial.Success && (!moved.Success || trial.Minimum>moved.Minimum))
+                            {
+                                moved=trial;
+                                recovery=new RecipeStep(life.Id,life.Name,0,"加入生命盐",from.P,RecipeAction.Salt,
+                                    angle,amount:grains);
+                                total=bill;
+                                spent=Spent(s.Arc,total);
+                            }
+                        }
+                    }
+                }
                 if (!moved.Success || !_sim.InitialPositionAllowed(moved.EndPosition)) continue;
                 var pos = moved.EndPosition;
                 var key = Cell(pos,s.Arc,moved.Health);
@@ -264,9 +293,10 @@ internal sealed partial class ReachabilitySearch
                 var current=chain[item].Path.Definition;
                 var stir = new RecipeStep(current.Id,current.Name,0,"搅至转折点",pos,RecipeAction.Stir,angle,
                     s.Arc-from.Cursor,stirToEnd:false);
-                var steps = s.Grains == 0 ? Append(from.Steps,stir) :
-                    Append(from.Steps,new RecipeStep(s.Salt!.Id,s.Salt.Name,0,"旋转剩余路径",from.P,
-                        RecipeAction.Salt,angle,amount:s.Grains),stir);
+                var dose=s.Grains==0 ? null : new RecipeStep(s.Salt!.Id,s.Salt.Name,0,"旋转剩余路径",
+                    from.P,RecipeAction.Salt,angle,amount:s.Grains);
+                var steps=dose==null ? (recovery==null ? Append(from.Steps,stir) : Append(from.Steps,recovery,stir))
+                    : recovery==null ? Append(from.Steps,dose,stir) : Append(from.Steps,dose,recovery,stir);
                 _stats.ChordMoves++;
                 var gap=RayGap(pos);
                 if (!replacing && count==1) _stats.OneGap=Math.Min(_stats.OneGap ?? float.MaxValue,gap);
@@ -279,7 +309,7 @@ internal sealed partial class ReachabilitySearch
                 if (visited.Count > capacity/2) break;
                 if (strokeCost.Count > capacity*3) strokeCost.Clear();
                 if (pos.DistanceTo(_target) > .01f)
-                    Expand(new Joint(pos,s.Arc,s.Spin,moved.Health,s.Cost,steps));
+                    Expand(new Joint(pos,s.Arc,s.Spin,moved.Health,total,steps));
             }
 
             (int,int,int,int) Cell(Point2 p, float arc, float health) =>
