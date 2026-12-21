@@ -425,11 +425,12 @@ internal sealed partial class InventoryPanel : IDisposable
         var calculating = _solverStatus == SolverStatus.Calculating;
         var active = _progress.ActiveIndex;
         var ready = _snapshot.IsReady && BeamSearch.IsSupportedBase(_snapshot.BaseId) && SelectedTarget != null;
-        var actions = new SolverActionState(ready, calculating, _autoBrewing, _plan != null, active >= 0, HasCheckedSteps);
+        var actions = new SolverActionState(ready, calculating, _autoBrewing, _plan != null, active >= 0, HasCheckedSteps,
+            _verifiedPreview);
         _actions.Render(actions);
         _bookmarkExecute.gameObject.SetActive(actions.CanExecute && !_autoBrewing);
         _bookmarkLabel.text = _bookmarkExecute.gameObject.activeSelf ? "展开" : calculating ? "搜索中 · 展开" : "炼药求解器";
-        _activeLabel.text = calculating ? "正在搜索" : _plan == null ? "" : active < 0 ? "已完成" :
+        _activeLabel.text = calculating && !_verifiedPreview ? "正在搜索" : _plan == null ? "" : active < 0 ? "已完成" :
             $"第 {active + 1} / {_plan.Steps.Count} 步\n{_plan.Steps[active].Name}";
         _timeProgress.parent.gameObject.SetActive(calculating);
         _timeSlider.SetEnabled(!calculating); _memorySlider.SetEnabled(!calculating); _segmented.interactable = !calculating;
@@ -862,8 +863,10 @@ internal sealed partial class InventoryPanel : IDisposable
         _plan = null; HideAlternatives(); _automatic.Clear(); _progress.Reset(0); RenderSteps(); SyncWaypoints();
     }
 
-    public void SetSolverStatus(SolverStatus status, string detail, string techDetail = "")
+    private bool _verifiedPreview;
+    public void SetSolverStatus(SolverStatus status, string detail, string techDetail = "", bool verifiedPreview = false)
     {
+        _verifiedPreview = verifiedPreview;
         if (status != _solverStatus)
         {
             var content = (RectTransform)_statusLabel.transform.parent;

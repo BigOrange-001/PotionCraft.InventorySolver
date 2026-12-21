@@ -26,10 +26,11 @@ public sealed class PanelModeState
 // Availability follows the verified plan and progress, never the panel size.
 public readonly struct SolverActionState
 {
-    public SolverActionState(bool ready, bool searching, bool running, bool hasPlan, bool hasNextStep, bool checkedSteps)
+    public SolverActionState(bool ready, bool searching, bool running, bool hasPlan, bool hasNextStep, bool checkedSteps,
+        bool verifiedPreview = false)
     {
         CanSolve = !running && (ready || searching);
-        CanExecute = running || (ready && !searching && hasPlan && hasNextStep && !checkedSteps);
+        CanExecute = running || (ready && (!searching || verifiedPreview) && hasPlan && hasNextStep && !checkedSteps);
         SolveTitle = searching ? "取消求解" : hasPlan ? "重新求解" : "一键求解";
         ExecuteTitle = running ? "停止 F10" : checkedSteps && hasNextStep ? "请先重算" : "自动执行";
     }

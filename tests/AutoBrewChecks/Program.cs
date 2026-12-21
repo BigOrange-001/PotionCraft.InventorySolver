@@ -181,6 +181,10 @@ var commands = new SolverActionState(true, false, false, false, false, false);
 Check(commands.CanSolve && !commands.CanExecute && commands.SolveTitle == "一键求解", "solve before a plan");
 commands = new SolverActionState(true, true, false, true, true, false);
 Check(commands.CanSolve && !commands.CanExecute && commands.SolveTitle == "取消求解", "cancel instead of executing during search");
+Check(new SolverActionState(true, true, false, true, true, false, verifiedPreview: true).CanExecute,
+    "verified first solution can be locked during improvement");
+Check(!new SolverActionState(true, true, false, true, true, true, verifiedPreview: true).CanExecute,
+    "no automatic takeover of already started preview");
 commands = new SolverActionState(true, false, false, true, true, false);
 var modes = new PanelModeState(PanelMode.Full);
 modes.Show(PanelMode.Compact);

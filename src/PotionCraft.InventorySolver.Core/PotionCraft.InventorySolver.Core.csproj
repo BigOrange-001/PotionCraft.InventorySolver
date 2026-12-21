@@ -4,4 +4,7 @@
     <RootNamespace>PotionCraftInventorySolver.Core</RootNamespace>
     <Description>Game-independent snapshots and presentation contracts for Inventory Solver.</Description>
   </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="GeometryChecks" />
+  </ItemGroup>
 </Project>

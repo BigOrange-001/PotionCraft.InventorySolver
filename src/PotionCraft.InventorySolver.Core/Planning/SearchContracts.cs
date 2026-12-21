@@ -118,7 +118,8 @@ public sealed class SearchOptions
     public SearchOptions(double budgetSeconds = 2, int beamWidth = 64, int maxIngredients = 15, bool enableEnhancedActions = true,
         SearchLane lane = SearchLane.General, SharedParetoPool? sharedPool = null, OneStepCapture? capture = null,
         RouteSearchGuidance? guidance = null, string? ingredientFamily = null, double goldLimit = double.PositiveInfinity,
-        int memoryMiB = SearchBudget.DefaultMemoryMiB, bool checkpoint = false)
+        int memoryMiB = SearchBudget.DefaultMemoryMiB, bool checkpoint = false, bool enableReachability = true,
+        int workers = 0)
     {
         if (double.IsNaN(goldLimit) || goldLimit < 0) throw new ArgumentOutOfRangeException(nameof(goldLimit));
         BudgetSeconds = budgetSeconds; BeamWidth = beamWidth; MaxIngredients = maxIngredients; EnableEnhancedActions = enableEnhancedActions;
@@ -126,6 +127,8 @@ public sealed class SearchOptions
         GoldLimit = goldLimit;
         MemoryMiB = Math.Clamp(memoryMiB, 1, 4096);
         Checkpoint = checkpoint;
+        EnableReachability = enableReachability;
+        Workers = CooperativeSearchEngine.ResolveWorkers(workers);
     }
     public RouteSearchGuidance? Guidance { get; }
     public string? IngredientFamily { get; }
@@ -135,6 +138,10 @@ public sealed class SearchOptions
     public SharedParetoPool? SharedPool { get; }
     public int MemoryMiB { get; }
     public bool Checkpoint { get; }
+    public bool EnableReachability { get; }
+    public int Workers { get; }
+    internal int OpeningIndex { get; set; }
+    internal int OpeningGroups { get; set; } = 1;
     public double BudgetSeconds { get; }
     public int BeamWidth { get; }
     public int MaxIngredients { get; }
@@ -146,6 +153,15 @@ public sealed class SearchOptions
 
 public sealed class SearchDiagnostics
 {
+    public int GeometryDepth { get; internal set; }
+    public int GeometryIntersections { get; internal set; }
+    public int GeometryReplays { get; internal set; }
+    public double GeometryMilliseconds { get; internal set; }
+    public bool GeometrySolved { get; internal set; }
+    public bool GeometryTimedOut { get; internal set; }
+    public int WorkerBudget { get; internal set; }
+    public int SearchLanes { get; internal set; }
+    public int PeakWorkers { get; internal set; }
     public long FrontierBytes { get; internal set; }
     public bool MemoryLimited { get; internal set; }
     public int CheckpointStates { get; internal set; }
@@ -165,6 +181,7 @@ public sealed class SearchDiagnostics
     public long VortexPathQueries { get; internal set; }
     public long VortexPrefixCandidates { get; internal set; }
     public long VortexSimulations { get; internal set; }
+    public long VortexPruned { get; internal set; }
     public long VortexCacheHits { get; internal set; }
     public long ExpandedNodes { get; internal set; }
     public long GeneratedNodes { get; internal set; }

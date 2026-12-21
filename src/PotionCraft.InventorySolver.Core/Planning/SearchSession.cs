@@ -23,6 +23,7 @@ public sealed class SearchSession : IDisposable
     private BonusAwareSearch? _engine;
     private SearchRequest? _retained;
     private bool _queuedContinue;
+    private CompletedSearch? _preview;
     private long _deadlineTicks;
     public void SetDeadline(double remainingSeconds) =>
         _deadlineTicks = System.Diagnostics.Stopwatch.GetTimestamp() +
@@ -34,6 +35,15 @@ public sealed class SearchSession : IDisposable
     public bool IsRunning => _task != null || _queued != null;
     public SearchRequest? ActiveRequest => _queued ?? (_workerVersion == _revision.Current ? _running : null);
     public SearchRequest? RetainedRequest => _retained;
+
+    // Only immutable data crosses the worker boundary. Polling and all native
+    // verification remain on the owning thread.
+    public CompletedSearch? PollFirst()
+    {
+        var first = Interlocked.Exchange(ref _preview, null);
+        return _task != null && _workerVersion == _revision.Current &&
+            _cancellation?.IsCancellationRequested == false ? first : null;
+    }
 
     public bool TryContinue(SearchRequest request, SearchOptions options)
     {
@@ -82,6 +92,15 @@ public sealed class SearchSession : IDisposable
             else _cancellation.CancelAfter(TimeSpan.FromSeconds(ticks / (double)System.Diagnostics.Stopwatch.Frequency));
         }
         var cancellation = _cancellation.Token; _workerVersion = expected;
+        _preview = null;
+        engine.FirstSolution = (validation, candidate) =>
+        {
+            if (cancellation.IsCancellationRequested || expected != _revision.Current) return;
+            var status = PlanSummary.Status(candidate.Plan);
+            var result = new SearchOutcome(status, PlanSummary.Describe(candidate.Plan),
+                new[] { candidate }, 0, candidate.Plan.IngredientCount, 0, validationRequest: validation);
+            Interlocked.Exchange(ref _preview, new CompletedSearch(request, result));
+        };
         _task = Task.Run(() => new CompletedSearch(request, continuing ? engine.Continue(options, cancellation, _revision, expected) :
             engine.Search(request, options, cancellation, _revision, expected)), cancellation);
     }

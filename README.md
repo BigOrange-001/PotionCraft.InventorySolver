@@ -6,6 +6,7 @@
 
 - 选择药效或采用顾客订单。支持水、油、酒和多效配方。
 - 比较路线的用料、成本和步骤，支持晶体传送。
+- 单药效求解会同时尝试几何求交和常规寻路。首个方案通过游戏复核后就能执行，也可以继续等更省的方案。
 - 拖动滑条设置求解时间和搜索状态的估算内存预算。单次最多 5 分钟，分段搜索共用这段时间。
 
 ## 安装和使用
@@ -18,6 +19,8 @@
 
 自动议价和本地诊断日志默认开启，可在 `BepInEx/config/dev.potioncraft.inventorysolver.cfg` 关闭 `AutoHaggle` 和 `LogSnapshots`。
 
+同一文件的 `[Search]` 下，`Workers = 0` 自动使用约 80% 的逻辑处理器。正数指定并行上限，最多 32。游戏掉帧时可以调低。
+
 ## 从源码构建
 
 安装 .NET 9 SDK。将 `Local.props.example` 复制为 `Local.props`，填入游戏和 BepInEx 路径。
@@ -25,6 +28,7 @@
 ```powershell
 dotnet build src/PotionCraft.InventorySolver/PotionCraft.InventorySolver.csproj -c Release -p:DeployToGame=false
 dotnet run --project tests/AutoBrewChecks -c Release
+dotnet run --project tests/GeometryChecks -c Release
 ```
 
 ## 原作与许可
