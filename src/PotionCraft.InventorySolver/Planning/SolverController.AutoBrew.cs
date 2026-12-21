@@ -35,7 +35,8 @@ internal sealed partial class SolverController
                 panel.HasCheckedSteps)
                 throw new InvalidOperationException("请从当前锅重新求解，再自动炼药");
 
-            var guard = new AutoBrewGuard(plan, request.Snapshot.Brew!, request.PendingSegments.Count(s => s.IsTeleportation));
+            var guard = new AutoBrewGuard(plan, request.Snapshot.Brew!, request.PendingSegments.Count(s => s.IsTeleportation),
+                isCompound: request.Compound != null);
             // Recheck immediately before each action. A click can precede the first
             // native input by several frames, and the HUD snapshot is throttled.
             void BeforeAction(int index)

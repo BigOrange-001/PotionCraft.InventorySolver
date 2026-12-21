@@ -69,10 +69,29 @@ Check(PlanExecutionGuard.IsConsistent(State(Pot(1), 2, 3), initial, plan, "WildG
 Check(!PlanExecutionGuard.IsConsistent(State(Pot(4,3,effects:new[] { "Healing" }),0,0), initial, plan,
     "WildGrowth",false,out _), "effect changed externally");
 var pair = new RecipePlan(1, "", new[] { Collect("Healing", 2), Collect("WildGrowth", 3) }, "");
-var two = new AutoBrewGuard(pair, Pot(), 0);
+var two = new AutoBrewGuard(pair, Pot(), 0, isCompound:true);
 two.Check(Pot(touching:"Healing", tier:2), 0, true);
 two.Check(Pot(touching:"WildGrowth", tier:3, effects:new[] { "Healing", "Healing" }), 1, true);
 Reject(() => two.Check(Pot(touching:"Healing", tier:3), 0, true), "higher tier than compound slot");
+
+// On resuming, the plan's predicted tier still refers to the completed primary.
+// The remaining secondary has its own tier even though there is only one Collect.
+var existing = new[] { "Healing", "Healing", "Healing" };
+var secondary = new RecipePlan(1, "Water/Healing", new[] { Collect("WildGrowth", 2) }, "", predictedTier:3);
+var beforeSecondary = Pot(touching:"WildGrowth", tier:2, effects:existing);
+var afterSecondary = Pot(effects:existing.Concat(new[] { "WildGrowth", "WildGrowth" }).ToArray());
+var remaining = new AutoBrewGuard(secondary, beforeSecondary, 0, isCompound:true);
+remaining.Check(beforeSecondary, 0, true);
+remaining.Check(afterSecondary, 1, false);
+Check(PlanExecutionGuard.IsConsistent(State(afterSecondary,0,0), State(beforeSecondary,0,0), secondary,
+    "Healing", false, out var finishedReason) && finishedReason.Length == 0, "resume Healing III + WildGrowth II");
+Reject(() => remaining.Check(Pot(touching:"WildGrowth",tier:3,effects:existing),0,true), "reject primary tier for secondary");
+Reject(() => remaining.Check(Pot(effects:existing.Append("WildGrowth").ToArray()),1,false), "missing secondary slot");
+var single = new RecipePlan(1, "Water/WildGrowth", new[] { Collect("WildGrowth") }, "", predictedTier:2);
+var singleGuard = new AutoBrewGuard(single, Pot(), 0);
+singleGuard.Check(Pot(touching:"WildGrowth",tier:2),0,true);
+Reject(() => singleGuard.Check(Pot(touching:"WildGrowth",tier:1),0,true), "single effect uses forecast over default amount");
+
 var resumed = new AutoBrewGuard(new RecipePlan(1, "", new[] { root, Collect("Healing") }, ""), Pot(1,1), 0);
 resumed.Check(Pot(1,2,"Healing",3), 1, true);
 Reject(() => resumed.Check(Pot(1,1), 1, false), "resume prefix reset");

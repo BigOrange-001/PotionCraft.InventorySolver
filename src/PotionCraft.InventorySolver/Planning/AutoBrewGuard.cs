@@ -13,14 +13,14 @@ internal sealed class AutoBrewGuard
 {
     private readonly RecipePlan _plan;
     private readonly BrewSnapshot _initial;
-    private readonly bool _multiple;
+    private readonly bool _isCompound;
     private readonly int[] _pendingCrystals;
 
-    internal AutoBrewGuard(RecipePlan plan, BrewSnapshot initial, int pendingCrystals)
+    internal AutoBrewGuard(RecipePlan plan, BrewSnapshot initial, int pendingCrystals, bool isCompound = false)
     {
         _plan = plan;
         _initial = initial;
-        _multiple = plan.Steps.Count(s => s.Action == RecipeAction.Collect) > 1;
+        _isCompound = isCompound;
         if (plan.Steps.Count == 0 || plan.Steps[plan.Steps.Count - 1].Action != RecipeAction.Collect)
             throw new InvalidOperationException("请选择包含收效步骤的完整路线");
         _pendingCrystals = new int[plan.Steps.Count + 1];
@@ -47,7 +47,9 @@ internal sealed class AutoBrewGuard
         }
     }
 
-    private int Tier(RecipeStep step) => _multiple ? step.Amount : _plan.PredictedTier;
+    // A resumed compound plan may contain only a secondary Collect. PredictedTier
+    // still belongs to the primary. Single-effect plans can leave Amount at 1.
+    private int Tier(RecipeStep step) => _isCompound ? step.Amount : _plan.PredictedTier;
 
     // Call only after PlanExecutionGuard has validated the order, effect sequence,
     // upper bounds on usage and stock for the rest of the plan.
