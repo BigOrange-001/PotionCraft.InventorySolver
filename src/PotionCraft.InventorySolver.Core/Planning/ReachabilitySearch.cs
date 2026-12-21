@@ -56,7 +56,7 @@ internal sealed partial class ReachabilitySearch
         internal List<Prefix>? Nodes;
         internal int Depth, Single, Pair;
         internal bool PortalsChecked, ControlsChecked, PairsRotated;
-        internal int Steering, GuidedSteering, Round, SteeringPass;
+        internal int Steering, GuidedSteering, Round, SteeringPass, Combinations;
         internal Frontier(Inputs shared, int index, int count)
         { Shared = shared; Index = index; Count = count; }
     }
@@ -65,6 +65,7 @@ internal sealed partial class ReachabilitySearch
     {
         public readonly IngredientPathProfile Path;
         public readonly PourRayTrack Track, Terminal;
+        internal readonly Lazy<Support> Envelope;
         public readonly int[] WaterCuts;
         public readonly double Price;
         public readonly int Limit;
@@ -72,6 +73,8 @@ internal sealed partial class ReachabilitySearch
         public Material(IngredientDefinition def, InventoryEntry stock, IngredientUsage used, Point2 axis)
         {
             Path = IngredientPathProfile.For(def, stock.Count);
+            Envelope=new Lazy<Support>(()=>new Support(Path.Full,axis,
+                def.UngroundFraction*Path.Full.Length,!def.IsTeleportation));
             Track = PourRayTrack.Build(Path, axis);
             Terminal = def.IsTeleportation ? Track : PourRayTrack.Build(Path,axis,partial:true);
             WaterCuts = WaterKnots(Path);

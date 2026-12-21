@@ -96,6 +96,16 @@ SearchCandidate? Probe(SearchRequest r, int max = 15, double gold = double.Posit
         var angle = (i%2==0 ? -1 : 1)*(3f+145f*bends.NextSingle());
         Point2 End(float s,float t) => path.AtDistance(s)+(path.AtDistance(t)-path.AtDistance(s)).Rotate(angle);
         var target = End(a,b);
+        var axis=new Point2(1,0).Rotate(angle);
+        var hull=new ReachabilitySearch.Support(path,axis,(a+b)*.5f,true);
+        for (int j=0;j<=ReachabilitySearch.Support.Last;j++)
+        {
+            var normal=ReachabilitySearch.Support.Normal(axis,j);
+            float projection=Point2.Dot(normal,path.AtDistance(a)+path.AtDistance(b));
+            Check(projection<=2*hull.Max[j]+hull.Extra[j]+.0001f &&
+                Math.Abs(Point2.Dot(normal,path.AtDistance(hull.Arc[j]))-hull.Max[j])<.0001f,
+                "support contains the sum of a fully paid path and one partial path");
+        }
         float keep=(i%13)/13f;
         Point2 AfterPour(float s,float t) => path.AtDistance(s)*keep+(path.AtDistance(t)-path.AtDistance(s)).Rotate(angle);
         var aimAfterPour=AfterPour(a,b);
@@ -206,11 +216,29 @@ for (var i = 0; i < 512; i++)
 
 var east = Herb("east", 4, 0);
 {
-    var far=Make(new[]{Herb("tiny",1,0)},new(26,0),stock:26);
+    var far=Make(new[]{Herb("tiny",1,0)},new(36,0),stock:36);
     var opt=new SearchBudget(2).Options(0,0);
     var plan=Probe(far,opt.MaxIngredients);
-    Check(plan?.Plan.IngredientCount==26 && new SharedParetoPool().Publish(far,plan),
-        "limited inventory may need more than 24 paid ingredients");
+    Check(plan?.Plan.IngredientCount==36 && new SharedParetoPool().Publish(far,plan),
+        "limited inventory may need more than 31 of the same ingredient");
+    var counts=new IngredientUsage(new Dictionary<string,int>{{"a",2}},new[]{"a"});
+    for (int j=0;j<64;j++) counts=counts.Add("a");
+    Check(counts["a"]==66,"overflow count includes ingredients already in the pot");
+}
+{
+    var query=Make(new[]{Herb("short",3,0),Herb("wrong",0,-2),Herb("back",-2,0),
+        Herb("expensive",9,0)},new(7.5f,0),stock:3);
+    var expensive=Probe(query,1)!;
+    var memory=new SharedParetoPool();
+    Check(memory.Publish(query,expensive),"verified high-cost seed in support unit test");
+    var used=new IngredientUsage(new Dictionary<string,int>(),query.World.Ingredients.Select(m=>m.Id).ToArray());
+    var inputs=new ReachabilitySearch.Inputs { Pool=memory,Materials=query.World.Ingredients.Select((m,i)=>
+        new ReachabilitySearch.Material(m,query.Snapshot.Inventory[i],used,new(1,0))).ToArray() };
+    var diagnostics=new SearchDiagnostics();
+    ReachabilitySearch.RefitPool(query,new SearchOptions(2,maxIngredients:4),diagnostics,
+        new OrderConstraints(null,false),()=>false,default,new ReachabilitySearch.Frontier(inputs,0,1));
+    Check(diagnostics.HullWins>0 && memory.GoalGold(3)==3 && RecipeReplay.Run(query,memory.At(3)!.Plan).Success,
+        "support functions find a cheaper three-material family");
 }
 var up = Herb("up", 0, 4);
 var diagonal = Make(new[] { east, up }, new(2.31f, 2.79f));
