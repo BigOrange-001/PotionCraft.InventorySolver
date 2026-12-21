@@ -59,6 +59,7 @@ internal sealed partial class ReachabilitySearch
         };
         try
         {
+            if ((lane.Index%4==0 || lane.Index%6==1) && !expired()) pass.Shortcut();
             if ((lane.Index%3==1 || lane.Count==1) && !expired()) pass.Splice();
             if (lane.Index%3!=1 && request.AllowRotationSalts && !order.ForbidsSalts && !expired())
                 pass.Rewire(token);

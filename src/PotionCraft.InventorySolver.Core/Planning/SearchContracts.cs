@@ -167,6 +167,10 @@ public sealed class SearchDiagnostics
     public int DeferredEdges { get; internal set; }
     public int RefitTrials { get; internal set; }
     public int RefitWins { get; internal set; }
+    public int ReverseWindows { get; internal set; }
+    public int ReverseAttempts { get; internal set; }
+    public int ReverseWins { get; internal set; }
+    public int RotatedPairWins { get; internal set; }
     public int RestartedAt { get; internal set; }
     public int FocusedLanes { get; internal set; }
     public int ChordMoves { get; internal set; }
@@ -181,6 +185,10 @@ public sealed class SearchDiagnostics
         GeometryReplays += other.GeometryReplays;
         RefitTrials += other.RefitTrials;
         RefitWins += other.RefitWins;
+        ReverseWindows+=other.ReverseWindows;
+        ReverseAttempts+=other.ReverseAttempts;
+        ReverseWins+=other.ReverseWins;
+        RotatedPairWins+=other.RotatedPairWins;
         if (other.RestartedAt>0) FocusedLanes++;
         ChordMoves += other.ChordMoves;
         ChordFinishes += other.ChordFinishes;

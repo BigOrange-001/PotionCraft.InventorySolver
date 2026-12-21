@@ -91,7 +91,9 @@ internal sealed partial class ReachabilitySearch
                         Pay(n-x);
                         Move(second,t,b,full);
                         if (!Finish(entries.ToArray(),p,angle)) return false;
-                        Publish();
+                        if (_hit!=null && _lane.Shared.Pool!.Publish(_request,_hit)) _stats.RotatedPairWins++;
+                        _hit=null;
+                        _stats.GeometrySolved=true;
                         done=true;
                         return true;
                     });

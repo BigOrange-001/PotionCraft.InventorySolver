@@ -21,6 +21,7 @@ dotnet build tests/RouteAudit -c Release -o "$lab/check"
 - `full` 提供原版 58 种材料、日盐和月盐，每种 10 万份。
 - `early` 和 `start` 分别用 15 种和 4 种开局库存，不给盐。数量见 `WorldData.cs`。
 - 每条路线从头模拟。单味研磨扰动为一个浮点间隔及 ±0.00001。联合研磨扰动为 ±0.0001，动作距离为 ±0.0005。变帧率和冷却顺序也参与漩涡测试。额外保留一个冷锅移动刻的强伤害余量。回放不自动校正最后一次加水。
+- 搅拌用 30、60、90、120、144、165 帧和三种起始相位复核。分别模拟多次物理更新后统一结算伤害，以及每帧输入一次、物理更新逐次消耗搅拌量。后者包含沼泽边缘限速。另做随机相位与研磨、距离、加热的联合扰动。
 - 通过表示这些模拟样本全部成功，实机输入、帧序和碰撞仍需在游戏中验证。预算内没有解不能证明无解。
 
 ## 搜完再对照
@@ -30,6 +31,7 @@ dotnet build tests/RouteAudit -c Release -o "$lab/check"
 ```powershell
 dotnet "$lab/check/RouteAudit.dll" "$lab/maps" "$lab/full" "$lab/audited" 256
 & $py tests/ColdSearch/score.py "$lab/audited" "$lab/maps" "$lab/dump.csv"
+& $py tests/ColdSearch/scarcity.py "$lab/limited.md" "$lab/early" "$lab/start"
 ```
 
 将 [The Alchemist's Tome 的 Recipe Dump](https://docs.google.com/spreadsheets/d/1NnccFzDo-gujhCQ3KH7p7-2bpqcTf7hiwmb-QsPuhYI/edit#gid=595197043) 导出为 `dump.csv`。仅计同基底、同药效、同等级、价格能核对且盐种受支持的记录。参考表不传给求解器。输出保留表格摘要、行号、缺项和过滤原因。

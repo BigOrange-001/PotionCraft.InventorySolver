@@ -83,6 +83,7 @@ internal static class Stress
         }
 
         // Independent random stream and timings, no lane can read the test outcomes.
+        var timingRandom=new Random(809311);
         for (int j = 0; j < samples; ++j)
         {
             foreach (var i in active) grinds[i] = Math.Clamp(steps[i].GrindFraction +
@@ -92,6 +93,9 @@ internal static class Stress
             var hz = new[]{30,60,144,240}[j%4];
             Check("combined",mixed,hz,j%8 < 4 ? PulseTiming.AfterCooling : PulseTiming.WithCooling,
                 (_,_) => (.86f + .28f*random.NextSingle()) / hz);
+            var hz2=new[]{30,60,90,120,144,165}[j%6];
+            Check("combinedSpoon",mixed,hz2,j%12<6 ? PulseTiming.AfterCooling : PulseTiming.WithCooling,
+                (_,_) => (.86f+.28f*timingRandom.NextSingle())/hz2,simulator.WithSpoonFrames(hz2,timingRandom.NextSingle()));
         }
         return new {
             cost = plan.MaterialCost?.Added, count = plan.IngredientCount, salt = plan.SaltGrains,

@@ -109,6 +109,21 @@ SearchCandidate? Probe(SearchRequest r, int max = 15, double gold = double.Posit
         "one material may turn halfway and stop with a non-empty tail");
 }
 
+// The entrance may be between vertices, disconnected or reduced to a
+// single admissible point when a herb cannot be partially ground.
+{
+    var contour=new Polyline(new Point2[]{new(-3,0),new(3,0),new(-3,0)});
+    var hits=new List<float>();
+    bool Record(float t) { hits.Add(t); return false; }
+    ReachabilitySearch.InsideDisk(contour,default,1,0,12,Record);
+    Check(hits.Contains(3) && hits.Contains(9) && hits.All(t=>contour.AtDistance(t).Length<=1.0001f),
+        "reverse disk join retains disconnected entry windows");
+    hits.Clear();
+    ReachabilitySearch.InsideDisk(contour,default,1,9,9,Record);
+    Check(hits.SequenceEqual(new[]{9f}),"reverse join with fixed grind");
+    Check(!ReachabilitySearch.InsideDisk(contour,new(0,2),1,0,12,_=>true),"reject unreachable disk");
+}
+
 // Independent and common rotations. Test the exact two-variable intersection
 // on arbitrary axes, including a fully constrained first grind.
 {
@@ -196,6 +211,20 @@ var portal = new VortexDefinition("one", new(2.27f,0), new(2.27f,0), .25f, new(1
     new Polyline(new Point2[] { default, new(8.73f,0) }));
 Check(Probe(Make(new[]{east}, new(10,0), portals:new[]{portal}), 1)?.Plan.UsesVortex == true,
     "one-ingredient portal exit and pour");
+{
+    var gates=new[]{
+        new VortexDefinition("first",new(.8f,0),new(.8f,0),.21f,new(9,5),
+            new Polyline(new Point2[]{default,new(8.2f,5)})),
+        new VortexDefinition("last",new(10.2f,5),new(10.2f,5),.21f,new(20,10),
+            new Polyline(new Point2[]{default,new(9.8f,5)}))
+    };
+    var chain=Make(new[]{Herb("line",6,0)},new(22,10),portals:gates);
+    var answer=new CooperativeSearchEngine().Search(chain,new SearchOptions(1,maxIngredients:1,workers:1,
+        enableReachability:true,enableHybridAStar:false));
+    Check(answer.Candidates.Any(c=>c.Plan.IngredientCount==1 &&
+        c.Plan.Steps.Count(s=>s.Action==RecipeAction.Vortex)==2 && RecipeReplay.Run(chain,c.Plan).Success),
+        "one paid stroke traverses two portals and stops mid-suffix");
+}
 {
     var splitWall=new MapGeometry(3,new Bounds2(-10,-10,10,10),new[]{
         ZoneShape.Box(ZoneKind.Strong,new(.8f,0),new(1,0),new(0,1),new(.8f,.5f)),
