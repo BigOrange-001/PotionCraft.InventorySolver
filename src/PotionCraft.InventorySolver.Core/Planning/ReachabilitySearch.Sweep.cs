@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using PotionCraftInventorySolver.Core.Simulation;
 using PotionCraftInventorySolver.Core.Model;
 
@@ -6,6 +7,85 @@ namespace PotionCraftInventorySolver.Core.Planning;
 
 internal sealed partial class ReachabilitySearch
 {
+    // Treat the end of heating as a whole track, including the translation
+    // of any unspent stir after heating. Search the parallelograms swept
+    // by this track and the next contour without queuing angular samples.
+    private void SweepNext(Prefix node,VortexDefinition v,Material[] choices)
+    {
+        var radius=node.Position.DistanceTo(v.EntryCenter);
+        if (radius<.23f || _world.Physics.Vortex.SpiralThetaPower!=1) return;
+        var tail=node.Tail;
+        var rest=tail?.Oriented;
+        var origin=v.EntryCenter;
+        var pending=rest==null ? default : rest.End-rest.AtDistance(tail!.Cursor);
+        var residual=rest==null ? 0 : rest.Length-tail!.Cursor;
+        if (rest!=null && residual<.02f) return;
+        var delta=_target-origin-pending;
+        var x=Point2.Dot(_axis,delta);
+        var y=Point2.Cross(_axis,delta);
+        var pool=_lane.Shared.Pool!;
+        var depth=node.Depth+1;
+        PourRayTrack? sweep=null;
+        var calls=0;
+        foreach (var m in choices)
+        {
+            if (!WorthTrying(depth,node.Cost+m.Price,pool) || calls>=10) break;
+            if (!m.Terminal.Overlaps(PourRayTrack.Zero,x,y,radius+.01f) ||
+                !CanAdd(node.Used,m,node.Cost) || !_order.TerminalMaterialsSatisfied(node.Used.Add(m.Id))) continue;
+            Check();
+            if (sweep==null)
+            {
+                var chain=new List<PourRayTrack.Vertex>(65) { new(node.Position-origin,_axis,0) };
+                for (int k=1;k<=64;k++)
+                {
+                    if (!PredictArc(node.Position,v,k*.1f,out var end,out var travel)) break;
+                    chain.Add(new PourRayTrack.Vertex(end-origin,_axis,travel));
+                }
+                if (chain.Count<2) return;
+                sweep=PourRayTrack.FromArc(chain);
+            }
+            if (!sweep.Overlaps(m.Terminal,x,y,.0001f)) continue;
+            int tried=0;
+            float previous=-1;
+            bool Stop() { Check(); return calls>=10 || tried>=3; }
+            bool Hit(float distance,float arc)
+            {
+                if (arc<.01f || distance<.035f || Math.Abs(distance-previous)<.095f) return false;
+                previous=distance;
+                tried++; calls++;
+                _stats.SweepPairs++;
+                var after=Bend(new Edge(node,null,0,default,v,0,distance,false),v);
+                if (after==null) return false;
+                if (rest!=null)
+                    after=AdvanceTail(new Edge(after,null,0,default,null,rest.Length,0,false));
+                if (after==null) return false;
+                var aim=_target-after.Position;
+                var a=Point2.Dot(_axis,aim);
+                var b=Point2.Cross(_axis,aim);
+                bool Attempt(float cursor)
+                {
+                    if (cursor<.01f) return false;
+                    var partial=!m.Path.Definition.IsTeleportation && cursor<m.Path.Full.Length-.005f;
+                    var finish=partial ? AdvanceTail(new Edge(after,m,1,default,null,cursor,0,true))
+                        : Advance(after,m,m.Path.GrindAtArc(cursor));
+                    return finish!=null && Finish(finish.Steps,finish.Position,finish.Angle);
+                }
+                // The real cooling integrator can miss the ideal spiral by
+                // millimetres. Re-intersect after the measured exit.
+                if (!Attempt(arc))
+                {
+                    int attempts=0;
+                    m.Terminal.Visit(PourRayTrack.Zero,a,b,0,(s,_)=>Attempt(s),()=>++attempts>64);
+                    if (_hit==null) return false;
+                }
+                Publish();
+                _stats.SweepWins++;
+                return true;
+            }
+            sweep.Visit(m.Terminal,x,y,0,Hit,Stop);
+        }
+    }
+
     // For a pending path D cut at c, the free endpoint after heating is
     // spiral(theta)+D(s)-D(c). Clip each pair of segments against the
     // target ray. Only the measured pivot is used for the final intersection.

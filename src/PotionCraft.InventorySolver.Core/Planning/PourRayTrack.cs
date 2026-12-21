@@ -34,6 +34,9 @@ internal sealed class PourRayTrack
     // A point track lets one-material closures use the same solver.
     public static readonly PourRayTrack Zero = new(new[] { default(Vertex) }, 0, 0);
 
+    internal static PourRayTrack FromArc(IReadOnlyList<Vertex> vertices) =>
+        new(vertices,0,vertices.Count-1);
+
     private PourRayTrack(IReadOnlyList<Vertex> points, int first, int last)
     {
         _a = points[first]; _b = points[last];

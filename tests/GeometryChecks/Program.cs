@@ -389,6 +389,17 @@ Check(Probe(Make(new[]{east}, new(10,0), portals:new[]{portal}), 1)?.Plan.UsesVo
     Check(via?.Plan.Steps.Count(s=>s.Action==RecipeAction.VortexArc)>=2 &&
         via.Plan.Steps.Count(s=>s.Action==RecipeAction.Pour)>=2 && via.Plan.IngredientCount==1,
         "alternate heating and radial pulls around a blocked rim for one ingredient");
+    var free=new VortexDefinition("free",new(6,0),new(6,0),1.9f,new(1,-10),
+        new Polyline(new Point2[]{default,new(-5,-10)}));
+    var curve=Make(new[]{Herb("up",0,4)},new(7.32f,4.25f),start:new(6,1.7f),portals:new[]{free});
+    var memory=new SharedParetoPool();
+    var diagnostics=new SearchDiagnostics();
+    var timer=Stopwatch.StartNew();
+    ReachabilitySearch.Find(curve,new SearchOptions(1,maxIngredients:3),diagnostics,3,new OrderConstraints(null,false),
+        ()=>timer.Elapsed.TotalSeconds>1 || memory.At(1)!=null,default,
+        new ReachabilitySearch.Frontier(new ReachabilitySearch.Inputs{Pool=memory},0,1));
+    Check(diagnostics.SweepWins>0 && memory.At(1) is { } bent && bent.Plan.Steps[0].Action==RecipeAction.VortexArc &&
+        RecipeReplay.Run(curve,bent.Plan).Success,"solve a free spiral stop and next paid contour jointly");
 }
 {
     var gates=new[]{
@@ -606,6 +617,28 @@ using (var session = new SearchSession())
         "immutable first result delivered once");
     session.Cancel();
     Check(session.PollFirst()==null, "cancel discards pending answer");
+}
+{
+    var herb=Herb("eastward",8,0,.5f);
+    var r=Make(new[]{herb,Herb("northward",0,4)},new(4,4));
+    var held=new IngredientUsage(new Dictionary<string,int>(),new[]{herb.Id,"northward"});
+    var m=new ReachabilitySearch.Material(herb,r.Snapshot.Inventory[0],held,new Point2(1,0));
+    var trace=new[]{
+        new RecipeStep(herb.Id,"",1,"",new(2,0),travelDistance:2,stirToEnd:false),
+        new RecipeStep("base:Water","",0,"",new(1,0),RecipeAction.Pour,travelDistance:1),
+        new RecipeStep(herb.Id,"",0,"",new(5,0),RecipeAction.Stir,travelDistance:4,stirToEnd:false),
+        new RecipeStep("base:Water","",0,"",new(4,0),RecipeAction.Pour,travelDistance:1)
+    };
+    ReachabilitySearch.Prefix At(float s) => new(new(4,0),trace,held.Add(herb.Id),1,1,0,1,new(m,0,s));
+    var rest=ReachabilitySearch.SettleTail(At(6));
+    Check(rest!=null && rest.Tail==null && rest.Steps[0].GrindFraction==.5f &&
+        !rest.Steps[0].StirToEnd && rest.Steps[2].StirToEnd && trace[0].GrindFraction==1 && !trace[2].StirToEnd,
+        "change an earlier grind across pours without altering the uncut branch");
+    Check(ReachabilitySearch.SettleTail(At(3.99f))==null,"never discard a mandatory unground suffix");
+    var plan=new RecipePlan(1,"Water/Test",rest!.Steps.Concat(new[]{
+        new RecipeStep("northward","",1,"",new(4,4)),new RecipeStep("Test","",0,"",new(4,4),RecipeAction.Collect)
+    }),"");
+    Check(RecipeReplay.Run(r,plan).Success,"next ingredient starts with the earlier stroke exhausted");
 }
 var firstCount = new RecipePlan(1, "Water/Test", new[] { new RecipeStep("a","",1,"",default(Point2)) },
     "", materialCost:new MaterialCost(0,8), optimization:OptimizationMode.CountFirst);

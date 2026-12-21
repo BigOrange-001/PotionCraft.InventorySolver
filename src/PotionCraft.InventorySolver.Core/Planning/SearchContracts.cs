@@ -177,6 +177,8 @@ public sealed class SearchDiagnostics
     public int SlideWins { get; internal set; }
     public int HullFamilies { get; internal set; }
     public int HullWins { get; internal set; }
+    public int SweepPairs { get; internal set; }
+    public int SweepWins { get; internal set; }
     public int RotatedPairWins { get; internal set; }
     public int RestartedAt { get; internal set; }
     public int FocusedLanes { get; internal set; }
@@ -203,6 +205,8 @@ public sealed class SearchDiagnostics
         SlideWins+=other.SlideWins;
         HullFamilies+=other.HullFamilies;
         HullWins+=other.HullWins;
+        SweepPairs+=other.SweepPairs;
+        SweepWins+=other.SweepWins;
         RotatedPairWins+=other.RotatedPairWins;
         if (other.RestartedAt>0) FocusedLanes++;
         ChordMoves += other.ChordMoves;

@@ -189,7 +189,7 @@ internal sealed partial class ReachabilitySearch
             if (lane == 0) return gap * .96f + Math.Min(5, d) * .04f;
             return d + gap * (lane % 3 == 2 ? .08f : .006f);
         }
-        (int,int,int,int) Cell(Point2 point, float health, IngredientUsage used, Remainder? tail = null, float angle = 0)
+        (int,int,int,int) Cell(Point2 point, float health, IngredientUsage used, Remainder? tail = null, float angle = 0, float carry = 0)
         {
             int family = signatures ? StringComparer.Ordinal.GetHashCode(_order.StateSignature(used)) : 0;
             foreach (var scarceItem in scarce)
@@ -198,6 +198,7 @@ internal sealed partial class ReachabilitySearch
                 family=unchecked(family*31+taken);
             }
             if (turns!=null) family=HashCode.Combine(family,(int)Math.Round(TierRules.DeltaAngle(angle,_request.Target.Rotation)/7));
+            if (carry!=0) family=HashCode.Combine(family,(int)Math.Round(carry/5));
             if (tail != null) family ^= HashCode.Combine(tail.Material.Id,(int)(tail.Cursor*1.8f),(int)Math.Round(tail.Rotation/4));
             return ((int)MathF.Floor(point.X * scale+offsetX), (int)MathF.Floor(point.Y * scale+offsetY),
                 (int)(health * 3), family);
@@ -214,7 +215,8 @@ internal sealed partial class ReachabilitySearch
             }
             if (!Competitive(depth,paid)) return;
             var spent = Spent(paid, depth) + (turns?.Due(angle) ?? 0)*rotationWeight;
-            if (!keep && node.Tail == null && !signatures && !_hasSwamp && wave.Seen.TryGetValue(Cell(end, 1, node.Used,angle:angle), out var old) && old <= spent) return;
+            var queued=carry!=0 ? carry : spin.Degrees;
+            if (!keep && node.Tail == null && !signatures && !_hasSwamp && wave.Seen.TryGetValue(Cell(end, 1, node.Used,angle:angle,carry:queued), out var old) && old <= spent) return;
             var score = spent + Guide(end) + (sweep > 0 ? .04f + sweep * .012f : 0);
             if ((keep || node.Tail != null && cut <= 0) && (m ?? node.Tail?.Material) is { } pending)
             {
@@ -257,7 +259,8 @@ internal sealed partial class ReachabilitySearch
         {
             var p = node.Position;
             var spent = Spent(node.Cost, node.Depth) + (turns?.Due(node.Angle) ?? 0)*rotationWeight;
-            var key = Cell(p, node.Health, node.Used, node.Tail,node.Angle);
+            var carry=turns!=null ? QueuedHeading(node) : 0;
+            var key = Cell(p, node.Health, node.Used, node.Tail,node.Angle,carry);
             if (wave.Seen.TryGetValue(key, out var prior) && prior <= spent + .0001f) return;
             if (!wave.Seen.ContainsKey(key))
             {
@@ -287,6 +290,9 @@ internal sealed partial class ReachabilitySearch
                 if (arcs && (node.Steps.Length == 0 || node.Steps[^1].Action != RecipeAction.VortexArc))
                 {
                     if (lane % 3 != 2 && (node.Tail != null || RayGap(p)<5)) SweepFinish(node,v);
+                    if ((_lane.Count==1 || lane%4==1 || lane%7==2) && node.Depth<cap &&
+                        Competitive(node.Depth+1,node.Cost+shortest))
+                        SweepNext(node,v,shortlist);
                     foreach (var theta in BendAngles)
                         if (PredictArc(p, v, theta, out var end, out var travel))
                             Offer(node,null,0,end,v,0,travel);
@@ -333,12 +339,14 @@ internal sealed partial class ReachabilitySearch
                     (node.Steps[^1].Action==RecipeAction.Vortex || wave.Expanded%7==0))
                     Bridge(node,reverse,shortlist);
                 ContinueTail(node, node.Tail, aim, (cursor,end,keep) => Offer(node,null,0,end,cut:cursor,keep:keep));
+                if (chained && node.Depth<cap && Competitive(node.Depth+1,node.Cost+shortest) &&
+                    !wave.Seen.ContainsKey(Cell(p,node.Health,node.Used,angle:node.Angle)) &&
+                    SettleTail(node) is { } settled) Expand(settled);
                 return;
             }
             if (node.Depth >= cap || !Competitive(node.Depth+1,node.Cost+shortest)) return;
             if (reverse!=null && node.Depth+2<=cap &&
                 (node.Depth<=1 || wave.Expanded%3==0)) Bridge(node,reverse,shortlist);
-            var carry=turns!=null ? QueuedHeading(node) : 0;
             var deltaTarget = _target - p;
             var x = Point2.Dot(axis, deltaTarget);
             var y = Point2.Cross(axis, deltaTarget);

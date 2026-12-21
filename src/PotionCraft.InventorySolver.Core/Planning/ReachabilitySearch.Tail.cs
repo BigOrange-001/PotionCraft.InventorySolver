@@ -55,6 +55,40 @@ internal sealed partial class ReachabilitySearch
             edge.KeepTail ? new Remainder(m,index,cut,tail?.Rotation ?? 0) : null);
     }
 
+    // A different grind at the original throw can make the most recent
+    // partial stir run exactly to the end. A later vortex or pour has no
+    // dependency on the absent suffix. Keep the uncut branch as well.
+    internal static Prefix? SettleTail(Prefix node)
+    {
+        var tail=node.Tail;
+        if (tail==null) return null;
+        var m=tail.Material;
+        var profile=m.Path;
+        if (tail.Cursor<profile.Full.Length*profile.Definition.UngroundFraction ||
+            tail.Cursor>profile.Full.Length || profile.Definition.IsTeleportation ||
+            profile.HasCacheDifference && profile.Definition.Caches.Count!=0) return null;
+        var original=node.Steps;
+        int first=tail.Start, last=original.Length-1;
+        while (last>first && original[last].Action is RecipeAction.Vortex or RecipeAction.VortexArc or RecipeAction.Pour)
+            --last;
+        if (original[first].Action!=RecipeAction.Ingredient || original[first].IngredientId!=m.Id ||
+            original[first].QueueOnly || original[last].StirToEnd ||
+            last>first && original[last].Action!=RecipeAction.Stir) return null;
+        var grind=profile.GrindAtArc(tail.Cursor);
+        if (Math.Abs(profile.AtGrind(grind).Length-tail.Cursor)>.0001f) return null;
+        var steps=(RecipeStep[])original.Clone();
+        var put=steps[first];
+        steps[first]=new RecipeStep(m.Id,put.Name,grind,first==last?"冷锅搅到底":put.Instruction,
+            put.ExpectedPosition,expectedAngle:put.ExpectedAngle,travelDistance:put.TravelDistance,stirToEnd:first==last);
+        if (last>first)
+        {
+            var stir=steps[last];
+            steps[last]=new RecipeStep(m.Id,stir.Name,0,"搅完剩余路径",stir.ExpectedPosition,
+                RecipeAction.Stir,stir.ExpectedAngle,stir.TravelDistance,stirToEnd:true);
+        }
+        return new Prefix(node.Position,steps,node.Used,node.Cost,node.Health,node.Angle,node.Depth);
+    }
+
     private bool CloseTail(Prefix node, Remainder tail)
     {
         var m=tail.Material;
