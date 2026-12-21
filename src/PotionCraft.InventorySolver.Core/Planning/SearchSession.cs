@@ -23,6 +23,7 @@ public sealed class SearchSession : IDisposable
     private BonusAwareSearch? _engine;
     private SearchRequest? _retained;
     private bool _queuedContinue;
+    private bool _engineUsesHybrid;
     private CompletedSearch? _preview;
     private long _deadlineTicks;
     public void SetDeadline(double remainingSeconds) =>
@@ -48,7 +49,8 @@ public sealed class SearchSession : IDisposable
     public bool TryContinue(SearchRequest request, SearchOptions options)
     {
         if (_disposed) throw new ObjectDisposedException(nameof(SearchSession));
-        if (IsRunning || _retained?.Revision != request.Revision || _engine?.RetainedRevision != request.Revision) return false;
+        if (IsRunning || _retained?.Revision != request.Revision || _engine?.RetainedRevision != request.Revision ||
+            _engineUsesHybrid != options.EnableHybridAStar) return false;
         _queued = _retained; _options = options; _queuedContinue = true; StartQueued(); return true;
     }
 
@@ -83,7 +85,7 @@ public sealed class SearchSession : IDisposable
         if (_task != null || _queued == null || _disposed) return;
         var request = _queued; var options = _options!; var expected = _revision.Current;
         var continuing = _queuedContinue; var engine = continuing ? _engine! : new BonusAwareSearch(_routes);
-        _engine = engine; _queuedContinue = false;
+        _engine = engine; _engineUsesHybrid = options.EnableHybridAStar; _queuedContinue = false;
         _queued = null; _running = request; _cancellation = new CancellationTokenSource();
         if (_deadlineTicks > 0)
         {

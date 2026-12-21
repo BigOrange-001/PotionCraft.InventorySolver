@@ -109,7 +109,7 @@ Check(Probe(Make(new[] { east }, new(6,0), stock:2, rules:new[]{
 Check(Probe(Make(new[] { east,up }, new(3,3), rules:new[]{
     new RequirementSnapshot("QuestRequirementMaxIngredients","",true,true,"",1) }))==null, "kind cap");
 Check(Probe(diagonal, 1) == null && Probe(diagonal, gold:2.99) == null, "piece and gold caps");
-Check(Probe(Make(new[] { east },new(2,0), pending:true))==null, "pending queue delegated");
+Check(Probe(Make(new[] { east },new(2,0), pending:true))==null, "geometry rejects a pending queue");
 Check(Probe(Make(new[] { east },new(2,0),rotation:20,salt:20))?.Plan.SaltGrains == 20,"salt correction");
 Check(Probe(Make(new[] { east },new(2,0),rotation:20,salt:20,allowSalt:false))==null,"salt forbidden");
 Check(Probe(Make(new[] { east },new(2,0),tier:2))?.Plan.PredictedTier==2, "tier two");
@@ -133,15 +133,35 @@ Check(Probe(route)?.Plan.IngredientCount >= 8, "long route around a wall");
 var engine = new CooperativeSearchEngine();
 var outcome = engine.Search(diagonal, new SearchOptions(.6, maxIngredients:2, workers:2));
 Check(outcome.Diagnostics?.GeometrySolved==true && outcome.Candidates.Any(c=>RecipeReplay.Run(diagonal,c.Plan).Success),
-    "first solution enters optimizer");
+    "first geometric solution reaches the candidate list");
+Check(outcome.Diagnostics is { HybridLanes:0, GeneratedNodes:0, ImprovementProbes:0 } &&
+    outcome.Diagnostics.GeometryLanes == Math.Min(2,Environment.ProcessorCount), "default uses only disjoint opening groups");
+var around = new CooperativeSearchEngine().Search(detour,new SearchOptions(.45,maxIngredients:2,workers:4));
+Check(around.Candidates.Any(c=>c.Plan.Steps[0].IngredientId=="up" && RecipeReplay.Run(detour,c.Plan).Success),
+    "opening groups retain the only safe ordering");
+var longRoute = new CooperativeSearchEngine().Search(route, new SearchOptions(2, workers:4));
+Check(longRoute.Diagnostics is { HybridLanes:0, GeometryDepth: > 1 } &&
+    longRoute.Candidates.Any(c=>RecipeReplay.Run(route,c.Plan).Success), "long wall route without legacy lanes");
 var continuation = engine.Continue(new SearchOptions(.15,maxIngredients:3,workers:2,checkpoint:true));
 Check(continuation.Candidates.Any(c=>RecipeReplay.Run(diagonal,c.Plan).Success) &&
     continuation.Diagnostics!.GeometryReplays==0,"do not rerun a solved geometric search");
 var blocked = new CooperativeSearchEngine();
-blocked.Search(diagonal,new SearchOptions(.15,maxIngredients:1,workers:2));
+var missed = blocked.Search(diagonal,new SearchOptions(.15,maxIngredients:1,workers:2));
+Check(missed.Candidates.Count == 0 && missed.Diagnostics is { HybridLanes:0, GeneratedNodes:0 },
+    "no silent fallback when the cap is too low");
 var widened = blocked.Continue(new SearchOptions(.45,maxIngredients:2,workers:2,checkpoint:true));
 Check(widened.Diagnostics!.GeometrySolved && widened.Candidates.Any(c=>RecipeReplay.Run(diagonal,c.Plan).Success),
     "raise the ingredient cap and retry geometry on a continuation");
+Check(widened.Diagnostics is { CheckpointStates: > 0, HybridLanes: 0 }, "preserve only the geometric frontier");
+var side = new EffectTarget("Water/Side", "Side", "Side", new(3.75f, 2.79f), 0, EffectDiscovery.Known);
+var mixBase = Make(new[] { east,up }, diagonal.Target.Position, stock:4);
+var compound = new SearchRequest(mixBase.World,mixBase.Snapshot,diagonal.Target,.4f,Polyline.Empty,true,false,"mix",
+    compound:new CompoundSpec(new[]{ new EffectGoal(diagonal.Target,3,.4f), new EffectGoal(side,2,.4f) }));
+var multi = new BonusAwareSearch(null).Search(compound, new SearchOptions(.45,workers:2));
+Check(multi.Diagnostics is { GeometryLanes:1, HybridLanes:0, GeometryReplays: > 0 },
+    "compound planner uses geometric segments");
+Check(multi.Candidates.Any(c=>c.Plan.Steps.Count(s=>s.Action==RecipeAction.Collect)==2 &&
+    RecipeReplay.Run(compound,c.Plan).Success), "both effects replay in geometry-only mode");
 using (var session = new SearchSession())
 {
     session.Start(diagonal, new SearchOptions(.5, maxIngredients:2, workers:2));
@@ -158,17 +178,49 @@ var firstMoney = new RecipePlan(1, "Water/Test", new[] { new RecipeStep("b","",1
     new RecipeStep("c","",1,"",default(Point2)) }, "", materialCost:new MaterialCost(0,4), optimization:OptimizationMode.CountFirst);
 Check(PlanAlternative.Select(new[] { new SearchCandidate(firstMoney,default,0,1), new SearchCandidate(firstCount,default,0,1) })
     .First().Plan == firstCount, "respect count preference for execution");
-var fallback = new CooperativeSearchEngine().Search(Make(new[]{east},new(5,0), pending:true, stock:2),
-    new SearchOptions(.6, maxIngredients:2,workers:2));
-Check(fallback.Diagnostics?.GeometrySolved == false && fallback.Candidates.Any(c => c.Plan.PredictedTier == 3),
-    "hybrid lane handles existing queue");
+var queued = Make(new[]{east},new(5,0), pending:true, stock:2);
+var selector = new CooperativeSearchEngine();
+var noFallback = selector.Search(queued,new SearchOptions(.6,maxIngredients:2,workers:2));
+Check(noFallback.Status==SolverStatus.Unsupported && noFallback.Candidates.Count==0 &&
+    noFallback.Detail.Contains("Hybrid A*") && noFallback.Diagnostics is { SearchLanes:0, HybridLanes:0 },
+    "pending path prompts for permission instead of using the old solver");
+var legacy = new SearchOptions(.6, maxIngredients:2,workers:2,enableHybridAStar:true);
+var fallback = selector.Continue(legacy);
+Check(fallback.Diagnostics is { GeometrySolved:false, HybridLanes: > 0 } && fallback.Candidates.Any(c => c.Plan.PredictedTier == 3),
+    "opt-in hybrid handles existing queue");
+var disabled = selector.Continue(new SearchOptions(.6,maxIngredients:2,workers:2));
+Check(disabled.Candidates.Count==0 && disabled.Diagnostics!.HybridLanes==0, "switch off discards old results");
+var both = new CooperativeSearchEngine().Search(diagonal, legacy);
+Check(both.Diagnostics is { GeometrySolved:true, HybridLanes: > 0 } && both.Candidates.Count>0, "opt-in keeps geometry");
+using (var session = new SearchSession())
+{
+    session.Start(diagonal, new SearchOptions(.5, maxIngredients:2,workers:2));
+    Check(SpinWait.SpinUntil(()=>session.Poll()!=null,2000) && !session.TryContinue(diagonal,legacy),
+        "mode change cannot reuse the previous session");
+}
 using (var cancelled = new CancellationTokenSource())
 {
     cancelled.Cancel();
     try { new CooperativeSearchEngine().Search(route,cancellation:cancelled.Token); Check(false,"ignored cancellation"); }
     catch (OperationCanceledException) { passed++; }
 }
-Console.WriteLine($"PASS {passed} geometry and search checks.");
+var library = new RecipeRouteLibrary();
+Check(library.Remember(diagonal,hit), "seed a verified reusable route");
+var cached = new CooperativeSearchEngine(library).Search(diagonal,new SearchOptions(.5,workers:2));
+Check(cached.Diagnostics is { GeometrySolved:true, HybridLanes:0, ImprovementProbes:0 } &&
+    cached.Candidates.Any(c=>RecipeReplay.Run(diagonal,c.Plan).Success), "cache hit keeps geometry and avoids legacy optimizer");
+var checkpoint = new ReachabilitySearch.Frontier(new ReachabilitySearch.Inputs(),0,1);
+var interrupted = new SearchDiagnostics();
+var rules = new OrderConstraints(null,false);
+var interruptedHit = ReachabilitySearch.Find(route,new SearchOptions(),interrupted,3,rules,
+    ()=>interrupted.GeometryDepth >= 2,default,checkpoint);
+Check(interruptedHit==null && interrupted.GeometryTimedOut && checkpoint.Depth==2,
+    "cut a geometric search part way through a route");
+var resumedStats = new SearchDiagnostics();
+var resumedHit = ReachabilitySearch.Find(route,new SearchOptions(),resumedStats,3,rules,
+    ()=>false,default,checkpoint);
+Check(resumedStats.CheckpointStates>0 && resumedHit!=null && RecipeReplay.Run(route,resumedHit.Plan).Success,
+    "resume a timed-out search with a fresh deadline");
 
 if (args.Contains("--bench"))
 {
@@ -196,7 +248,7 @@ if (args.Contains("--vortex"))
         var first=double.PositiveInfinity;
         var clock=Stopwatch.StartNew();
         var solver = new CooperativeSearchEngine { FirstSolution=(_,_)=>first=clock.Elapsed.TotalMilliseconds };
-        var answer=solver.Search(map,new SearchOptions(.35,workers:4,enableReachability:geometry));
+        var answer=solver.Search(map,new SearchOptions(.35,workers:4,enableReachability:geometry,enableHybridAStar:!geometry));
         var best=answer.Candidates.FirstOrDefault(c=>c.Plan.PredictedTier==3 && RecipeReplay.Run(map,c.Plan).Success);
         var d=answer.Diagnostics!;
         if(run>0) samples.Add((on,geometry,first,answer.Seconds*1000,best?.Plan.IngredientCount ?? -1,d.VortexSimulations,d.VortexPruned,d.GeneratedNodes));
@@ -230,8 +282,16 @@ if (index >= 0)
         ZoneShape.Circle(ZoneKind.Excluded,new(13,-10),1.8f)});
     var sample = Probe(longTrip);
     Console.WriteLine($"Curves: {herbs.Length} herbs, geometry route={sample?.Plan.IngredientCount}, replay={sample!=null}");
+    var defaultResult = new CooperativeSearchEngine().Search(longTrip, new SearchBudget().Options(0,0));
+    Check(defaultResult.Diagnostics is { HybridLanes:0, GeometrySolved:true } &&
+        defaultResult.Candidates.Any(c=>RecipeReplay.Run(longTrip,c.Plan).Success), "default search on exported curves");
+    Console.WriteLine($"Default: pieces={defaultResult.Candidates[0].Plan.IngredientCount}, " +
+        $"geometry={defaultResult.Diagnostics!.GeometryLanes}, hybrid={defaultResult.Diagnostics.HybridLanes}, " +
+        $"first={defaultResult.Diagnostics.FirstGoalSeconds*1000:F2}ms, total={defaultResult.Seconds*1000:F2}ms");
     if (args.Contains("--bench")) Bench("curves",longTrip);
 }
+
+Console.WriteLine($"PASS {passed} geometry and search checks.");
 
 void Bench(string label, SearchRequest request)
 {
@@ -246,7 +306,7 @@ void Bench(string label, SearchRequest request)
         var clock=Stopwatch.StartNew();
         var first=double.PositiveInfinity;
         var solver = new CooperativeSearchEngine { FirstSolution = (_, _) => first=clock.Elapsed.TotalMilliseconds };
-        var result=solver.Search(request,new SearchOptions(.35, workers:workers,enableReachability:enabled));
+        var result=solver.Search(request,new SearchOptions(.35,workers:workers,enableReachability:enabled,enableHybridAStar:!enabled));
         var d=result.Diagnostics!;
         var valid=result.Candidates.FirstOrDefault(c=>c.Plan.PredictedTier==3 && RecipeReplay.Run(request,c.Plan).Success);
         Check(d.PeakWorkers <= workers && d.FrontierBytes <= 512L * 1048576,"CPU or memory budget");

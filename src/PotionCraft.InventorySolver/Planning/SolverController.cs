@@ -187,7 +187,8 @@ internal sealed partial class SolverController : IDisposable
             $"  ·  最多 {_budget.Seconds} 秒  ·  状态预算 {_budget.MemoryMiB} MiB");
         _log("Search started: target=" + target.Id + ", base=" + snapshot.BaseId + ", map=" + request!.World.Map.Version +
             ", budget=" + _budget.Seconds + "s, segmented=" + _budget.Segmented + ", memoryMiB=" + _budget.MemoryMiB + ", respectOrder=" + panel.RespectOrder +
-            ", salts=" + panel.AllowRotationSalts + ", vortex=" + panel.AllowVortex + ", maxTier=" + panel.MaxTargetTier);
+            ", salts=" + panel.AllowRotationSalts + ", vortex=" + panel.AllowVortex + ", maxTier=" + panel.MaxTargetTier +
+            ", hybrid=" + _budget.EnableHybridAStar);
     }
 
     private bool Matches(GameSnapshot snapshot, SearchRequest request)
@@ -260,7 +261,7 @@ internal sealed partial class SolverController : IDisposable
         {
             _checkpointNote = $"  ·  上段约 {statsNow.FrontierBytes / 1048576.0:F1} MiB" +
                 (statsNow.MemoryLimited ? "（已限流）" : "");
-            _log($"[Search] segment={_segment}, retainedEstimate={statsNow.FrontierBytes}, capped={statsNow.MemoryLimited}, resumedStates={statsNow.CheckpointStates}, workers={statsNow.PeakWorkers}/{statsNow.WorkerBudget}, lanes={statsNow.SearchLanes}");
+            _log($"[Search] segment={_segment}, retainedEstimate={statsNow.FrontierBytes}, capped={statsNow.MemoryLimited}, resumedStates={statsNow.CheckpointStates}, workers={statsNow.PeakWorkers}/{statsNow.WorkerBudget}, lanes={statsNow.SearchLanes}, geometry={statsNow.GeometryLanes}, hybrid={statsNow.HybridLanes}");
             if (completed.Request.AllowVortex)
                 _log($"[Vortex] full={statsNow.VortexSimulations}, cached={statsNow.VortexCacheHits}, pruned={statsNow.VortexPruned}");
             if (statsNow.GeometryMilliseconds > 0)
@@ -317,7 +318,9 @@ internal sealed partial class SolverController : IDisposable
                 var nextStep = _stalledSegments >= 3 ? "连续多段没有新进展，已暂停。" :
                     statsNow?.MemoryLimited == true ? "已达到状态预算，可增加内存或继续搜索。" :
                     "可点「继续」扩大搜索范围。";
-                if (!completed.Request.AllowVortex && completed.Request.World.Map.Vortexes.Count > 0)
+                if (!_budget.EnableHybridAStar)
+                    nextStep += "也可在设置勾选「同时启用原版 Hybrid A*」。";
+                else if (!completed.Request.AllowVortex && completed.Request.World.Map.Vortexes.Count > 0)
                     nextStep += "也可以勾选「允许利用漩涡」。";
                 message = $"已搜 {_segment} 段，耗时 {_elapsed.Elapsed.TotalSeconds:F1} 秒。{nextStep}";
             }
@@ -325,7 +328,7 @@ internal sealed partial class SolverController : IDisposable
                 (message == result.Detail ? "" : result.Detail) + _checkpointNote);
         }
         _log(string.Format(CultureInfo.InvariantCulture, "Search finished: {0}; {1:F3}s, segments={2}, layer={3}; {4}", result.Status, result.Seconds, result.Expanded, result.Depth, result.Detail));
-        if (result.Diagnostics is { } stats)
+        if (result.Diagnostics is { HybridLanes: > 0 } stats)
             _log(string.Format(CultureInfo.InvariantCulture,
                 "Hybrid A*: flow={0:F2}ms/{1}cells/{2}seeds, nodes={3}/{4}, deduplicated={5}, peakOpen={6}, templates={7}, polish={8}, weights={9}, firstCandidate={10:F4}s, firstGoal={11:F4}s, flowComplete={12}",
                 stats.PotentialMilliseconds, stats.PotentialCells, stats.PotentialSeeds, stats.ExpandedNodes, stats.GeneratedNodes,

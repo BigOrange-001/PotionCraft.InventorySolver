@@ -76,12 +76,7 @@ internal sealed partial class InventoryPanel
     public void SetSearchProgress(double fraction) =>
         _timeProgress.anchorMax = new Vector2(Mathf.Clamp01((float)fraction), 1);
 
-    private void ExecuteOrStop()
-    {
-        // A folded panel must show progress and the stop button before starting.
-        if (Mode == PanelMode.Bookmark && !_autoBrewing) SetMode(PanelMode.Compact);
-        AutoBrewRequested?.Invoke();
-    }
+    private void ExecuteOrStop() => AutoBrewRequested?.Invoke();
 
     private void SolveOrCancel()
     {

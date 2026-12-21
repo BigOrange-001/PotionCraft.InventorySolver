@@ -119,7 +119,7 @@ public sealed class SearchOptions
         SearchLane lane = SearchLane.General, SharedParetoPool? sharedPool = null, OneStepCapture? capture = null,
         RouteSearchGuidance? guidance = null, string? ingredientFamily = null, double goldLimit = double.PositiveInfinity,
         int memoryMiB = SearchBudget.DefaultMemoryMiB, bool checkpoint = false, bool enableReachability = true,
-        int workers = 0)
+        int workers = 0, bool enableHybridAStar = false)
     {
         if (double.IsNaN(goldLimit) || goldLimit < 0) throw new ArgumentOutOfRangeException(nameof(goldLimit));
         BudgetSeconds = budgetSeconds; BeamWidth = beamWidth; MaxIngredients = maxIngredients; EnableEnhancedActions = enableEnhancedActions;
@@ -128,6 +128,7 @@ public sealed class SearchOptions
         MemoryMiB = Math.Clamp(memoryMiB, 1, 4096);
         Checkpoint = checkpoint;
         EnableReachability = enableReachability;
+        EnableHybridAStar = enableHybridAStar;
         Workers = CooperativeSearchEngine.ResolveWorkers(workers);
     }
     public RouteSearchGuidance? Guidance { get; }
@@ -139,6 +140,7 @@ public sealed class SearchOptions
     public int MemoryMiB { get; }
     public bool Checkpoint { get; }
     public bool EnableReachability { get; }
+    public bool EnableHybridAStar { get; }
     public int Workers { get; }
     internal int OpeningIndex { get; set; }
     internal int OpeningGroups { get; set; } = 1;
@@ -153,12 +155,27 @@ public sealed class SearchOptions
 
 public sealed class SearchDiagnostics
 {
+    public int HybridLanes { get; internal set; }
+    public int GeometryLanes { get; internal set; }
+    public long GeometryPrefixes { get; internal set; }
     public int GeometryDepth { get; internal set; }
     public int GeometryIntersections { get; internal set; }
     public int GeometryReplays { get; internal set; }
     public double GeometryMilliseconds { get; internal set; }
     public bool GeometrySolved { get; internal set; }
     public bool GeometryTimedOut { get; internal set; }
+    internal void AccumulateGeometry(SearchDiagnostics other)
+    {
+        GeometryPrefixes += other.GeometryPrefixes;
+        GeometryDepth = Math.Max(GeometryDepth, other.GeometryDepth);
+        GeometryIntersections += other.GeometryIntersections;
+        GeometryReplays += other.GeometryReplays;
+        GeometrySolved |= other.GeometrySolved;
+        GeometryTimedOut |= other.GeometryTimedOut;
+        VortexSimulations += other.VortexSimulations;
+        RejectedIntervals += other.RejectedIntervals;
+        MemoryLimited |= other.MemoryLimited;
+    }
     public int WorkerBudget { get; internal set; }
     public int SearchLanes { get; internal set; }
     public int PeakWorkers { get; internal set; }

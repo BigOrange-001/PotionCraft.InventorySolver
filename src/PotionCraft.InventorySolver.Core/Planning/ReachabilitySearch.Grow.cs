@@ -58,7 +58,7 @@ internal sealed partial class ReachabilitySearch
             if (RayGap(vortex.ExitCenter) > _request.ContactRadius + _world.Physics.Offset.Length ||
                 !_sim.InitialPositionAllowed(vortex.ExitCenter)) continue;
             foreach (var prefix in frontier)
-            foreach (var m in _materials)
+            foreach (var m in prefix.Steps.Length == 0 ? _openings : _materials)
             {
                 Check();
                 var radius = _world.Physics.Radius + _world.Physics.Offset.Length;
@@ -87,7 +87,7 @@ internal sealed partial class ReachabilitySearch
             Check();
             local.Clear();
             var aim = _field?.TurningWaypoint(prefix.Position, 4) ?? _target;
-            foreach (var m in _materials)
+            foreach (var m in depth == 0 ? _openings : _materials)
             {
                 Check();
                 if (!CanAdd(prefix.Used, m, prefix.Cost)) continue;

@@ -31,11 +31,21 @@ public readonly struct SolverActionState
     {
         CanSolve = !running && (ready || searching);
         CanExecute = running || (ready && (!searching || verifiedPreview) && hasPlan && hasNextStep && !checkedSteps);
+        Running = running;
+        Searching = searching;
         SolveTitle = searching ? "取消求解" : hasPlan ? "重新求解" : "一键求解";
         ExecuteTitle = running ? "停止 F10" : checkedSteps && hasNextStep ? "请先重算" : "自动执行";
     }
     public bool CanSolve { get; }
     public bool CanExecute { get; }
+    private bool Running { get; }
+    private bool Searching { get; }
+    public string BookmarkTitle(int active, int total, string notice = "")
+    {
+        if (Running) return active >= 0 && active < total ? $"{active + 1}/{total}" : "执行中";
+        if (notice.Length > 0) return CanExecute ? notice : notice + " · 展开";
+        return CanExecute ? "展开" : Searching ? "搜索中 · 展开" : "炼药求解器";
+    }
     public string SolveTitle { get; }
     public string ExecuteTitle { get; }
 }

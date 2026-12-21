@@ -199,6 +199,24 @@ Check(!new SolverActionState(true, false, false, true, true, true).CanExecute, "
 Check(!new SolverActionState(true, false, false, true, false, true).CanExecute, "finished plan cannot be replayed");
 commands = new SolverActionState(false, false, true, true, true, true);
 Check(!commands.CanSolve && commands.CanExecute && commands.ExecuteTitle == "停止 F10", "stop remains available while executing");
+foreach (var view in new[] { PanelMode.Full, PanelMode.Compact })
+{
+    modes.Show(view);
+    modes.ToggleBookmark();
+    Check(modes.Mode == PanelMode.Bookmark && commands.CanExecute && commands.ExecuteTitle == "停止 F10" &&
+        commands.BookmarkTitle(1, 9) == "2/9", "fold with progress and a working stop action");
+    modes.ToggleBookmark();
+    Check(modes.Mode == view && commands.CanExecute && commands.BookmarkTitle(2, 9) == "3/9",
+        "unfold after automatic progress");
+}
+var finished = new SolverActionState(true, false, false, true, false, true);
+Check(!finished.CanExecute && finished.BookmarkTitle(-1, 9, "已收效") == "已收效 · 展开", "folded completion");
+var readyToBrew = new SolverActionState(true, false, false, true, true, false);
+Check(readyToBrew.CanExecute && readyToBrew.BookmarkTitle(0, 9) == "展开" &&
+    readyToBrew.ExecuteTitle == "自动执行", "start without opening the panel");
+Check(!new SearchBudget().Options(0, 0).EnableHybridAStar && !new SearchBudget().Options(1, 5).EnableHybridAStar,
+    "original search is off by default on every segment");
+Check(new SearchBudget(enableHybridAStar:true).Options(1, 5).EnableHybridAStar, "retain explicit opt-in across segments");
 var maximum = new SearchBudget(999, true, 9999);
 Check(maximum.Seconds == 300 && maximum.MemoryMiB == 4096, "five minute ceiling");
 var minimum = new SearchBudget(-1, false, 0);

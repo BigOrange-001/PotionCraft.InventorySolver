@@ -86,8 +86,7 @@ internal sealed partial class SolverController
             var panel = _panel;
             var request = _published;
             var plan = panel?.Plan;
-            if (panel == null || !panel.Expanded) throw new InvalidOperationException("面板已收起");
-            if (!panel.IsRenderingReady) throw new InvalidOperationException("面板渲染暂不可用");
+            if (panel == null || !panel.IsRenderingReady) throw new InvalidOperationException("面板渲染暂不可用");
             if (request == null || plan == null || _choice >= _choices.Count || plan != _choices[_choice].Plan)
                 throw new InvalidOperationException("当前路线已被替换");
             if (_map.World != request.World)
@@ -131,6 +130,6 @@ internal sealed partial class SolverController
         _brewGuard = null;
         _log($"[AutoBrew] completed={_brewIndex} success={success} elapsed={Time.unscaledTime - _brewStart:F2}s {reason}");
         _panel?.SetAutoBrewing(false);
-        _panel?.ShowNotice(success ? reason : $"停止 · {reason}");
+        _panel?.ShowNotice(success ? reason : $"停止 · {reason}", success ? "已收效" : "已停止");
     }
 }

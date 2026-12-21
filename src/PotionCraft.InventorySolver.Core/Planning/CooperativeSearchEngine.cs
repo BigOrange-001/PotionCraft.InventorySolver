@@ -7,7 +7,7 @@ using System.Threading.Tasks;
 
 namespace PotionCraftInventorySolver.Core.Planning;
 
-// Four general searches plus disjoint opening groups when CPU and memory allow.
+// Geometric opening groups share the worker budget with any opted-in legacy lanes.
 public sealed class CooperativeSearchEngine
 {
     private static readonly int HardwareLimit = Math.Clamp(Environment.ProcessorCount, 1, 32);
@@ -27,7 +27,8 @@ public sealed class CooperativeSearchEngine
     private SearchOutcome?[] _latest = Array.Empty<SearchOutcome?>();
     private SearchRequest?[] _laneRequests = Array.Empty<SearchRequest?>();
     private SharedParetoPool _pool=new SharedParetoPool();
-    private int _geometryCap;
+    private ReachabilitySearch.Frontier[] _geometry = Array.Empty<ReachabilitySearch.Frontier>();
+    private SearchOptions? _lastOptions;
     private SearchRequest? _request;private OneStepCapture? _capture;
     private readonly RecipeRouteLibrary? _routes;
     private IReadOnlyList<SearchCandidate> _routeCandidates = Array.Empty<SearchCandidate>();
@@ -38,19 +39,39 @@ public sealed class CooperativeSearchEngine
     public SearchOutcome Search(SearchRequest request,SearchOptions? options=null,CancellationToken cancellation=default,
         SearchRevision? revision=null,long expectedRevision=0)
     {
-        _request = CustomerBonuses.Apply(request); _capture = null; _geometryCap = 0;
+        _request = CustomerBonuses.Apply(request); _capture = null;
         _routeCandidates = Array.Empty<SearchCandidate>(); _pool = new SharedParetoPool();
         options ??= new SearchOptions();
+        _lastOptions = options;
         var kinds = request.Snapshot.Inventory.Count(i => i.IsIngredient && i.Count > 0);
+        var cpu = options.EnableHybridAStar ? Math.Max(1, options.Workers / 2) : options.Workers;
+        var groups = options.EnableReachability && request.PendingSegments.Count == 0
+            ? Math.Max(1, Math.Min(Math.Min(cpu, kinds), options.MemoryMiB / 8)) : 0;
+        var inputs = new ReachabilitySearch.Inputs();
+        _geometry = Enumerable.Range(0, groups).Select(i => new ReachabilitySearch.Frontier(inputs, i, groups)).ToArray();
         var extra = Math.Min(Math.Max(0, options.Workers - 4), Math.Min(kinds * 3, options.MemoryMiB / 24));
-        _engines = Enumerable.Range(0, 4 + extra).Select(_ => new HybridAStarSearch()).ToArray();
+        _engines = options.EnableHybridAStar
+            ? Enumerable.Range(0, 4 + extra).Select(_ => new HybridAStarSearch()).ToArray()
+            : Array.Empty<HybridAStarSearch>();
         _latest = new SearchOutcome?[_engines.Length];
         _laneRequests = new SearchRequest?[_engines.Length];
         return Run(options,false,cancellation,revision,expectedRevision);
     }
     public SearchOutcome Continue(SearchOptions? options=null,CancellationToken cancellation=default,
         SearchRevision? revision=null,long expectedRevision=0)
-    {if(_request==null)throw new InvalidOperationException("No retained cooperative search.");return Run(options??new SearchOptions(),true,cancellation,revision,expectedRevision);}
+    {
+        if (_request == null || _lastOptions == null) throw new InvalidOperationException("No retained cooperative search.");
+        var prior = _lastOptions;
+        options ??= prior;
+        // A frontier is only meaningful for the same algorithm and opening partition.
+        if (prior.EnableHybridAStar != options.EnableHybridAStar || prior.EnableReachability != options.EnableReachability ||
+            prior.Workers != options.Workers || prior.MemoryMiB != options.MemoryMiB ||
+            prior.IngredientFamily != options.IngredientFamily || prior.GoldLimit != options.GoldLimit ||
+            prior.MaxIngredients > options.MaxIngredients)
+            return Search(_request, options, cancellation, revision, expectedRevision);
+        _lastOptions = options;
+        return Run(options, true, cancellation, revision, expectedRevision);
+    }
     private SearchOutcome Run(SearchOptions options,bool continuing,CancellationToken cancellation,SearchRevision? revision,long expected)
     {
         var request=_request!;
@@ -60,6 +81,9 @@ public sealed class CooperativeSearchEngine
         var constraints = new OrderConstraints(request.Snapshot.Order, request.RespectOrder);
         var goal = TargetTierPolicy.GoalTier(constraints.RequiredTier, request.MaxTargetTier);
         var diagnostics = new SearchDiagnostics { WorkerBudget = options.Workers };
+        if (!options.EnableHybridAStar && ReachabilitySearch.Unavailable(request, constraints, goal) is { } reason)
+            return new SearchOutcome(SolverStatus.Unsupported, reason, Array.Empty<SearchCandidate>(), 0, 0,
+                clock.Elapsed.TotalSeconds, diagnostics);
         var reported = 0;
         _pool.OnPublish = candidate =>
         {
@@ -77,32 +101,29 @@ public sealed class CooperativeSearchEngine
                 () => clock.Elapsed.TotalSeconds >= lookupBudget, cancellation)
                 .Where(c => (c.Plan.MaterialCost?.Added ?? double.PositiveInfinity) <= options.GoldLimit).ToArray();
         }
-        var probe = options.MaxIngredients > _geometryCap && options.EnableReachability && options.BudgetSeconds >= .05 &&
-            double.IsPositiveInfinity(_pool.GoalGold(goal, options.MaxIngredients)) &&
-            !_routeCandidates.Any(c => c.Plan.MeetsOrder && c.Plan.PredictedTier == goal);
-        SearchCandidate? geometry = null;
-        void ProbeGeometry()
+        var groups = continuing && !double.IsPositiveInfinity(_pool.GoalGold(goal, options.MaxIngredients))
+            ? 0 : _geometry.Length;
+        var geometricStats = Enumerable.Range(0, groups).Select(_ => new SearchDiagnostics()).ToArray();
+        var hits = new SearchCandidate?[groups];
+        var deadline = options.BudgetSeconds - Math.Min(.06, options.BudgetSeconds * .05);
+        // With one worker reserve a slice for the explicitly requested second algorithm.
+        var geometryDeadline = options.EnableHybridAStar && options.Workers == 1
+            ? (clock.Elapsed.TotalSeconds + deadline) * .5 : deadline;
+        void ProbeGeometry(int group)
         {
-            _geometryCap = options.MaxIngredients;
             var start = clock.Elapsed.TotalSeconds;
-            var until = start + Math.Min(.6, (options.BudgetSeconds - start) * .25);
             bool ProbeExpired()
             {
                 cancellation.ThrowIfCancellationRequested();
                 revision?.Check(expected, cancellation);
-                return clock.Elapsed.TotalSeconds >= until;
+                return clock.Elapsed.TotalSeconds >= geometryDeadline;
             }
-            var hit = ReachabilitySearch.Find(request, options, diagnostics, goal, constraints, ProbeExpired, cancellation);
-            if (hit != null)
-            {
-                if (_pool.Publish(request, hit)) geometry = hit;
-                diagnostics.GeometrySolved = true;
-            }
-            diagnostics.GeometryMilliseconds = (clock.Elapsed.TotalSeconds - start) * 1000;
+            var stats = geometricStats[group];
+            var hit = ReachabilitySearch.Find(request, options, stats, goal, constraints, ProbeExpired, cancellation, _geometry[group]);
+            if (hit != null && _pool.Publish(request, hit)) hits[group] = hit;
+            stats.GeometryMilliseconds = (clock.Elapsed.TotalSeconds - start) * 1000;
         }
-        // Keep the verified lookup results even if every probe runs out of time.
-        // A shifted starting state needs the general engine, as does Continue.
-        var improve = !continuing && goal == 3 && RecipeRouteLibrary.IsFreshPot(request) &&
+        var improve = options.EnableHybridAStar && !continuing && goal == 3 && RecipeRouteLibrary.IsFreshPot(request) &&
             _routeCandidates.Any(c => c.Plan.MeetsOrder && c.Plan.PredictedTier == goal);
         var stopAt = Math.Min(options.BudgetSeconds, clock.Elapsed.TotalSeconds + 1.25);
         bool Expired()
@@ -111,7 +132,7 @@ public sealed class CooperativeSearchEngine
             revision?.Check(expected, cancellation);
             return clock.Elapsed.TotalSeconds >= stopAt;
         }
-        if (improve)
+        if (!continuing && _routeCandidates.Count > 0)
         {
             foreach (var route in _routeCandidates.OrderBy(c => c.Plan.MaterialCost?.Added))
             {
@@ -119,17 +140,18 @@ public sealed class CooperativeSearchEngine
                 if (route.Plan.PredictedTier == goal) _pool.Publish(request, route);
             }
         }
-        else if (clock.Elapsed.TotalSeconds < options.BudgetSeconds) _capture ??= options.Capture ?? new OneStepCapture(request);
+        if (options.EnableHybridAStar && !improve && clock.Elapsed.TotalSeconds < options.BudgetSeconds)
+            _capture ??= options.Capture ?? new OneStepCapture(request);
         var probes = new int[4];
         var lanes = improve ? 4 : _engines.Length;
-        diagnostics.SearchLanes = lanes;
+        diagnostics.GeometryLanes = groups;
+        diagnostics.HybridLanes = improve ? 0 : lanes;
+        diagnostics.SearchLanes = lanes + groups;
         var activeHere = 0; var peakHere = 0;
         var parallel = new ParallelOptions { MaxDegreeOfParallelism = options.Workers, CancellationToken = cancellation };
         try
         {
-            // Keep the ordinary economy search live while the geometric lane
-            // tries a different opening. Neither waits for the other's result.
-            Parallel.For(0, lanes + (probe ? 1 : 0), parallel, job =>
+            Parallel.For(0, lanes + groups, parallel, job =>
             {
                 Workers.Wait(cancellation);var active=Interlocked.Increment(ref _active);
                 int peak;while(active>(peak=Volatile.Read(ref _peak))&&Interlocked.CompareExchange(ref _peak,active,peak)!=peak){}
@@ -137,8 +159,8 @@ public sealed class CooperativeSearchEngine
                 while(busy>(peak=Volatile.Read(ref peakHere))&&Interlocked.CompareExchange(ref peakHere,busy,peak)!=peak){}
                 try
                 {
-                    if (probe && job == 0) { ProbeGeometry(); return; }
-                    var lane = probe ? job - 1 : job;
+                    if (job < groups) { ProbeGeometry(job); return; }
+                    var lane = job - groups;
                     if (improve)
                     {
                         if (Expired()) return;
@@ -147,7 +169,7 @@ public sealed class CooperativeSearchEngine
                         probes[lane] = optimizer.Probes;
                         return;
                     }
-                    var seconds=options.BudgetSeconds-clock.Elapsed.TotalSeconds-Math.Min(.06,options.BudgetSeconds*.05);
+                    var seconds=deadline-clock.Elapsed.TotalSeconds;
                     if(seconds<=0)return;
                     var kind=lane switch
                     {
@@ -160,7 +182,7 @@ public sealed class CooperativeSearchEngine
                     // configured frontier limit by the number of workers.
                     var divisor = lanes == 4 ? 4 : lane < 4 ? 8 : 2 * (lanes - 4);
                     var laneOptions=new SearchOptions(seconds,options.BeamWidth,cap,lane!=0 && lane<4,kind,_pool,_capture, options.Guidance, options.IngredientFamily, options.GoldLimit,
-                        Math.Max(1, options.MemoryMiB / divisor), options.Checkpoint);
+                        Math.Max(1, options.MemoryMiB / (groups > 0 ? 2 : 1) / divisor), options.Checkpoint, enableHybridAStar: true);
                     if (lane >= 4) { laneOptions.OpeningIndex = lane - 4; laneOptions.OpeningGroups = lanes - 4; }
                     _latest[lane]=continuing&&_engines[lane].RetainedRevision==r.Revision?
                         _engines[lane].Continue(laneOptions,cancellation,revision,expected):
@@ -174,12 +196,16 @@ public sealed class CooperativeSearchEngine
         diagnostics.PeakWorkers = peakHere;
         cancellation.ThrowIfCancellationRequested();
         revision?.Check(expected, cancellation);
-        var candidates=new List<SearchCandidate>(_routeCandidates);long expanded=0;var depth=0;
-        if (geometry != null)
+        foreach (var stats in geometricStats)
         {
-            _routeCandidates = _routeCandidates.Append(geometry).ToArray();
-            candidates.Add(geometry);
+            diagnostics.AccumulateGeometry(stats);
+            diagnostics.GeometryMilliseconds = Math.Max(diagnostics.GeometryMilliseconds, stats.GeometryMilliseconds);
+            diagnostics.FrontierBytes += stats.FrontierBytes;
+            diagnostics.CheckpointStates += stats.CheckpointStates;
         }
+        if (hits.Any(c => c != null)) _routeCandidates = _routeCandidates.Concat(hits.OfType<SearchCandidate>()).ToArray();
+        var candidates=new List<SearchCandidate>(_routeCandidates);
+        long expanded=diagnostics.GeometryPrefixes;var depth=diagnostics.GeometryDepth;
         diagnostics.ImprovementProbes = probes.Sum();
         for(var i=0;i<lanes;i++)
         {
@@ -218,7 +244,7 @@ public sealed class CooperativeSearchEngine
         var status=success?(goal==3?SolverStatus.Tier3PlanReady:SolverStatus.OrderPlanReady):
             candidates.Count>0?SolverStatus.BudgetExhaustedFallback:SolverStatus.BudgetExhausted;
         var detail=candidates.Count>0?PlanSummary.Describe(candidates[0].Plan):"本轮预算内尚未找到可执行方案，不能据此判定库存无解。";
-        if(_latest[0]!=null)
+        if(_latest.Length > 0 && _latest[0]!=null)
         {
             if(candidates.Count==0)
             {
