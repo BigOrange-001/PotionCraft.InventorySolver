@@ -31,6 +31,7 @@ dotnet build tests/RouteAudit -c Release -o "$lab/check"
 ```powershell
 dotnet "$lab/check/RouteAudit.dll" "$lab/maps" "$lab/full" "$lab/audited" 256
 & $py tests/ColdSearch/score.py "$lab/audited" "$lab/maps" "$lab/dump.csv"
+& $py tests/ColdSearch/report.py "$lab/audited" "$lab/report"
 & $py tests/ColdSearch/scarcity.py "$lab/limited.md" "$lab/early" "$lab/start"
 ```
 

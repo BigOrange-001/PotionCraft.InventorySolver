@@ -32,7 +32,7 @@ internal sealed partial class ReachabilitySearch
         return false;
     }
 
-    private bool TryStop(RecipeStep[] prefix, Point2 from, float angle, Point2 stop, bool retry=false)
+    private bool TryStop(RecipeStep[] prefix, Point2 from, float angle, Point2 stop, int retry=0)
     {
         Check();
         var initial=angle;
@@ -48,7 +48,7 @@ internal sealed partial class ReachabilitySearch
         }
 
         RecipeStep? turn = null;
-        if (!Fits(angle) || retry)
+        if (!Fits(angle) || retry>0)
         {
             if (_goal != 3 || !_request.AllowRotationSalts || _order.ForbidsSalts ||
                 _world.Tiers.RawPower(distance, 0) < 1) return false;
@@ -69,8 +69,9 @@ internal sealed partial class ReachabilitySearch
                 var margin = turnsInFlow > 0 ? Math.Min(.034f, .006f + turnsInFlow*.003f) :
                     turns > 1 ? Math.Min(.024f, .0035f + turns*.00105f) :
                     prefix.Length <= 5 ? .00072f : .002f;
-                if (retry) margin=Math.Max(margin+.003f,Math.Min(.047f,.002f+prefix.Length*.00085f));
-                if (retry && _hasSwamp) margin=Math.Max(margin,.019f);
+                if (retry==1) margin+=.0017f;
+                if (retry==2) margin=Math.Max(margin+.004f,Math.Min(.047f,.002f+prefix.Length*.00085f));
+                if (retry==2 && _hasSwamp) margin=Math.Max(margin,.019f);
                 bool Stable(float a) => Fits(a) &&
                     _world.Tiers.RawPower(distance + margin, TierRules.DeltaAngle(a, _request.Target.Rotation)) >= 1;
                 var room = Stable(angle + grains * unit);
@@ -116,9 +117,9 @@ internal sealed partial class ReachabilitySearch
             // turning a few grains further, without redoing the entire path.
             // A large in-path turn can nominally meet the grade with no
             // terminal salt. Give it the same recovery opportunity.
-            return !retry && !_expired() &&
-                (turn!=null || _hasSwamp && Math.Abs(TierRules.DeltaAngle(angle,_request.Target.Rotation))>.2f) &&
-                TryStop(prefix,from,initial,stop,true);
+            return retry<2 && !_expired() &&
+                (turn!=null || Math.Abs(TierRules.DeltaAngle(angle,_request.Target.Rotation))>.2f) &&
+                TryStop(prefix,from,initial,stop,retry+1);
         }
         // Preserve an exact, replayed answer even if the robustness pass hits the deadline.
         _hit = GrindRobustness.Exact(candidate, _request);

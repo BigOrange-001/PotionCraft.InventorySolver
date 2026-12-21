@@ -51,7 +51,7 @@ internal sealed partial class ReachabilitySearch
         internal float Due(float angle) =>
             Math.Max(0,Math.Abs(TierRules.DeltaAngle(angle,_goal))-_slack)*_unit;
 
-        internal void Suggest(Prefix node,Material m,Point2 aim,bool tight,Action<float,Point2,Turn> offer)
+        internal void Suggest(Prefix node,Material m,Point2 aim,bool tight,Action<float,Point2,Turn> offer,bool freeHeading=false)
         {
             var current=node.Angle;
             var obligation=Due(current);
@@ -63,8 +63,8 @@ internal sealed partial class ReachabilitySearch
             foreach (var (salt,step) in _stock)
             {
                 var target=TierRules.DeltaAngle(current,_goal);
-                if (Math.Abs(target)<3 && tight) continue;
-                if (step*target<0 && Math.Abs(target)<161 && tight) continue;
+                if (!freeHeading && Math.Abs(target)<3 && tight) continue;
+                if (!freeHeading && step*target<0 && Math.Abs(target)<161 && tight) continue;
                 int prior=0;
                 void Try(float grind,Point2 vector,float angle)
                 {
@@ -73,7 +73,7 @@ internal sealed partial class ReachabilitySearch
                     if (grains<=0 || Math.Abs(grains-prior)<2) return;
                     var rotation=grains*step;
                     var excess=grains*salt.BasePrice+Due(current+rotation)-obligation;
-                    if (excess>(tight ? .6 : 6.1) && Math.Abs(angle-target)>.0001f) return;
+                    if (!freeHeading && excess>(tight ? .6 : 6.1) && Math.Abs(angle-target)>.0001f) return;
                     prior=grains;
                     offer(grind,node.Position+vector.Rotate(rotation),new Turn(salt,grains,rotation));
                 }
@@ -85,7 +85,7 @@ internal sealed partial class ReachabilitySearch
                     var v=path.Points[i];
                     if (v.Length<1.3f) continue;
                     var angle=TierRules.DeltaAngle(0,(heading-MathF.Atan2(v.Y,v.X))*(180f/MathF.PI));
-                    if (Math.Abs(target)>5 && step*target>=0 && angle*target>0)
+                    if (!freeHeading && Math.Abs(target)>5 && step*target>=0 && angle*target>0)
                         angle=Math.Sign(angle)*Math.Min(Math.Abs(angle),Math.Abs(target));
                     Try(m.Path.GrindAtArc(path.ArcAt(i)),v,angle);
                 }
@@ -94,6 +94,45 @@ internal sealed partial class ReachabilitySearch
                 if (Math.Abs(target)>_slack)
                     Try(1,path.End,target-Math.Sign(target)*Math.Max(0,_slack-.2f));
             }
+        }
+    }
+
+    // Rotate the paid stroke until the point at the desired radius meets
+    // the target. Quantise only the salt, then project onto that segment.
+    private void AimStroke(Prefix node,Material m,Point2 delta)
+    {
+        if (delta.Length<.05f) return;
+        var curve=m.Path.Full;
+        var t=CircleCrossing(curve,0,default,delta.Length);
+        if (!(t>.01f) || t>curve.Length) return;
+        var v=curve.AtDistance(t);
+        var phi=MathF.Atan2(Point2.Cross(v,delta),Point2.Dot(v,delta))*180f/MathF.PI;
+        var teleport=m.Path.Definition.IsTeleportation;
+        if (teleport && t<curve.Length*m.Path.Definition.UngroundFraction) return;
+        var salts=_world.Salts;
+        foreach (var stock in _request.Snapshot.Inventory)
+        {
+            var unit=stock.Id==salts.SunId ? salts.SunDeltaDegrees :
+                stock.Id==salts.MoonId ? salts.MoonDeltaDegrees : 0;
+            if (unit*phi<=0) continue;
+            int grains=(int)Math.Round(phi/unit);
+            if (grains<=0 || grains>stock.Count ||
+                !WorthTrying(node.Depth+1,node.Cost+m.Price+grains*stock.BasePrice,_lane.Shared.Pool!)) continue;
+            var angle=node.Angle+unit*grains;
+            var diff=delta.Rotate(-unit*grains)-v;
+            var tangent=curve.AtDistance(Math.Min(t+.008f,curve.Length))-curve.AtDistance(t-.008f);
+            var stop=Math.Clamp(t+Point2.Dot(tangent,diff)/Math.Max(tangent.Length,1e-6f),.01f,curve.Length);
+            var end=node.Position+curve.AtDistance(stop).Rotate(unit*grains);
+            if (RayGap(end)>.056f) continue;
+            var name=m.Path.Definition.Name;
+            var full=teleport || stop>curve.Length-.005f;
+            var steps=Append(node.Steps,
+                new RecipeStep(m.Id,name,full ? m.Path.GrindAtArc(stop) : 1,"投料后先不搅拌",node.Position,
+                    expectedAngle:node.Angle,isTeleportation:teleport,queueOnly:true),
+                new RecipeStep(stock.Id,stock.Name,0,"旋转剩余路径",node.Position,RecipeAction.Salt,angle,amount:grains),
+                new RecipeStep(m.Id,name,0,teleport ? "等待传送完成" : "搅至目标",end,
+                    teleport ? RecipeAction.Teleport : RecipeAction.Stir,angle,stop,full,isTeleportation:teleport));
+            if (Finish(steps,end,angle)) Publish();
         }
     }
 

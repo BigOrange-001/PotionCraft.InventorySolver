@@ -117,7 +117,9 @@ internal sealed partial class ReachabilitySearch
                         {
                             visited[key]=score;
                             if (Finish(exit.Steps,exit.Position,exit.Angle)) Publish();
-                            Expand(new Joint(exit.Position,from.Cursor,from.Spin,exit.Health,exit.Cost,exit.Steps),false);
+                            var change=TierRules.DeltaAngle(parent.Angle,exit.Angle);
+                            if (_request.RotatePathOnPour || Math.Abs(change)<.00001f)
+                                Expand(new Joint(exit.Position,from.Cursor,from.Spin+change,exit.Health,exit.Cost,exit.Steps),false);
                         }
                     }
                 }

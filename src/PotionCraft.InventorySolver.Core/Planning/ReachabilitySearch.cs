@@ -242,7 +242,12 @@ internal sealed partial class ReachabilitySearch
             {
                 Check();
                 if (!CanAdd(root.Used, m, root.Cost) || !_order.TerminalMaterialsSatisfied(root.Used.Add(m.Id))) continue;
-                if (ControlFinish(root, m, true)) Publish();
+                if (ControlFinish(root, m, true))
+                {
+                    Publish();
+                    if (Math.Abs(TierRules.DeltaAngle(root.Angle,_request.Target.Rotation))>.1f &&
+                        !m.Path.Definition.IsTeleportation && DrawToGoal(root,m)) Publish();
+                }
                 TurnInPlace(root, m, true);
                 if (_request.AllowVortex && _options.BudgetSeconds>=.5)
                     ReversePortals(root,m,Math.Min(.15,.06*_options.BudgetSeconds/_openings.Length));
@@ -385,6 +390,28 @@ internal sealed partial class ReachabilitySearch
             }
         }
         return false;
+    }
+
+    private void PairFinish(Prefix node,Material[] choices,float x,float y,float minPrice)
+    {
+        var pool=_lane.Shared.Pool!;
+        var depth=node.Depth+2;
+        var bill=node.Cost;
+        // A small positive tolerance protects the float conversion of minPrice.
+        foreach (var first in choices)
+        {
+            if (!WorthTrying(depth,bill+first.Price+minPrice-.0001,pool)) break;
+            if (!CanAdd(node.Used,first,bill)) continue;
+            var after=node.Used.Add(first.Id);
+            foreach (var second in choices)
+            {
+                if (!WorthTrying(depth,bill+first.Price+second.Price,pool)) break;
+                if (!first.Track.Overlaps(second.Terminal,x,y,.0001f) ||
+                    !CanAdd(after,second,bill+first.Price) ||
+                    !_order.TerminalMaterialsSatisfied(after.Add(second.Id))) continue;
+                if (Join(node,first,second,x,y)) Publish();
+            }
+        }
     }
 
     private bool Join(Prefix prefix, Material first, Material? second, float x, float y)

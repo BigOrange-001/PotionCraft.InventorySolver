@@ -86,9 +86,14 @@ internal sealed partial class ReachabilitySearch
         var controls = _request.AllowVortex && _world.Map.Vortexes.Count > 0 &&
             Math.Abs(TierRules.DeltaAngle(root.Angle,_world.BaseAngle)) < .00001f &&
             (_lane.Count == 1 || lane % 5 != 3);
+        // A count worker may buy an arbitrary heading, even for upright
+        // targets. A second worker still explores the unrotated contours.
+        var steerCount=!costLane && (lane%6==3 || _lane.Count==1);
+        var rotationWeight=costLane ? priceWeight : .001f;
         TurnChoices? turns=null;
-        if ((_lane.Count==1 || costLane && lane%5!=0) && _request.AllowRotationSalts && !_order.ForbidsSalts &&
-            Math.Abs(TierRules.DeltaAngle(root.Angle,_request.Target.Rotation))>3)
+        if (_request.AllowRotationSalts && !_order.ForbidsSalts &&
+            (steerCount || costLane && lane%5!=0 &&
+            Math.Abs(TierRules.DeltaAngle(root.Angle,_request.Target.Rotation))>3))
         {
             var choices=new TurnChoices(_request);
             if (choices.Available) turns=choices;
@@ -159,7 +164,7 @@ internal sealed partial class ReachabilitySearch
                     _world.BaseAngle,_world.PourDegreesPerUnit);
             }
             if (!Competitive(depth,paid)) return;
-            var spent = Spent(paid, depth) + (turns?.Due(angle) ?? 0)*priceWeight;
+            var spent = Spent(paid, depth) + (turns?.Due(angle) ?? 0)*rotationWeight;
             if (!keep && node.Tail == null && !signatures && !_hasSwamp && wave.Seen.TryGetValue(Cell(end, 1, node.Used,angle:angle), out var old) && old <= spent) return;
             var score = spent + Guide(end) + (sweep > 0 ? .04f + sweep * .012f : 0);
             if ((keep || node.Tail != null && cut <= 0) && (m ?? node.Tail?.Material) is { } pending)
@@ -202,7 +207,7 @@ internal sealed partial class ReachabilitySearch
         void Expand(Prefix node)
         {
             var p = node.Position;
-            var spent = Spent(node.Cost, node.Depth) + (turns?.Due(node.Angle) ?? 0)*priceWeight;
+            var spent = Spent(node.Cost, node.Depth) + (turns?.Due(node.Angle) ?? 0)*rotationWeight;
             var key = Cell(p, node.Health, node.Used, node.Tail,node.Angle);
             if (wave.Seen.TryGetValue(key, out var prior) && prior <= spent + .0001f) return;
             if (!wave.Seen.ContainsKey(key))
@@ -285,6 +290,12 @@ internal sealed partial class ReachabilitySearch
             // they did not own the corresponding initial pair-intersection job.
             var sharedStart = frugal || turns!=null || _lane.Count > 2 && _materials.Length >= 8 &&
                 (lane%5==0 || (_target-root.Position).Length<24 && lane%3!=0);
+            // The final two trajectories give continuous freedom even after
+            // a long prefix. Do this before merging their intermediate cells.
+            if (near && node.Depth>0 && node.Depth+2<=cap &&
+                (_lane.Count==1 || lane%6==1 || lane%7==2 && wave.Expanded%4==0) &&
+                Competitive(node.Depth+2,node.Cost+2*shortest))
+                PairFinish(node,shortlist,x,y,shortest);
             foreach (var m in node.Depth == 0 && !sharedStart ? _openings : shortlist)
             {
                 Check();
@@ -310,10 +321,12 @@ internal sealed partial class ReachabilitySearch
                     if (near && _order.TerminalMaterialsSatisfied(node.Used.Add(m.Id)) &&
                         WorthTrying(node.Depth+1,node.Cost+m.Price,pool)) CloseQueue(node,m,carry);
                 }
-                if (turns!=null && (node.Depth==0 || m.Price<shortest*3.4 || m.Path.Definition.IsTeleportation))
+                if (turns!=null && (steerCount || node.Depth==0 || m.Price<shortest*3.4 || m.Path.Definition.IsTeleportation))
                 {
                     var heading=lane%2==1 ? aim : _target;
-                    turns.Suggest(node,m,heading,lane%4!=2,(grind,stop,spin)=>Offer(node,m,grind,stop,spin:spin));
+                    turns.Suggest(node,m,heading,lane%4!=2,(grind,stop,spin)=>Offer(node,m,grind,stop,spin:spin),steerCount);
+                    if (steerCount && near && node.Depth>0 && deltaTarget.Length<=m.Path.Full.Length &&
+                        _order.TerminalMaterialsSatisfied(node.Used.Add(m.Id))) AimStroke(node,m,deltaTarget);
                 }
                 if ((_lane.Count==1 || lane%4==1 || lane%7==0) &&
                     (node.Depth<2 || m.Price<shortest*2.4 && lane%4==1) && node.Angle==_world.BaseAngle)
@@ -336,6 +349,18 @@ internal sealed partial class ReachabilitySearch
                             var path = m.Path.Full;
                             var margin = portal.ColliderRadius + _world.Physics.Radius - .025f;
                             var next = .03f;
+                            if (chained && (lane%2==1 || _lane.Count==1))
+                            {
+                                // Enter just inside the first/last contact, even
+                                // if an entire crossing lies between two samples.
+                                var center=portal.ColliderCenter-p-_world.Physics.Offset.Rotate(node.Angle);
+                                InsideDisk(path,center,margin,.012f,path.Length-.015f,cut =>
+                                {
+                                    Offer(node,m,1,portal.ExitCenter,portal,cut,keep:true);
+                                    if (arcs) Offer(node,m,1,p+path.AtDistance(cut),cut:cut,keep:true);
+                                    return false;
+                                });
+                            }
                             for (int i=1; i<path.Points.Count-1; i++)
                             {
                                 var cut = path.ArcAt(i);

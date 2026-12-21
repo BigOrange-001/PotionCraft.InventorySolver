@@ -124,9 +124,14 @@ internal sealed partial class ReachabilitySearch
         }
         var intervals=full ? 12 : 4;
         var stops=full ? 5 : 1;
-        for (int n=high;n<=limit; n+=Math.Max(1,(limit-high)/2))
+        // .003 is a useful starting allowance, not a lower bound. An
+        // interior stop can be insensitive to grind, and its two steering
+        // errors can be nearly orthogonal. Screen smaller turns by replay.
+        var startCount=full ? Math.Max(2,high-2) : high;
+        for (int n=startCount;n<=limit; n+=n<high+1 ? 1 : Math.Max(1,(limit-high)/2))
         {
             if (!WorthTrying(node.Depth+1,price+n*salt.BasePrice,pool)) break;
+            if (_world.Tiers.RawPower(.0005f,error-n*unit)<1) continue;
             for (int part=1;part<intervals;part++)
             {
                 var paid=(int)Math.Round((double)n*part/intervals);
@@ -148,7 +153,7 @@ internal sealed partial class ReachabilitySearch
                         if (++trials>3) return true;
                         var pivot=anchor+(path.AtDistance(s)-start).Rotate(first);
                         var end=pivot+(path.AtDistance(t)-path.AtDistance(s)).Rotate(final-node.Angle);
-                        var finish=t>=path.Length-.004f;
+                        var finish=t>=path.Length-.0001f;
                         var steps=Append(node.Steps,
                             new RecipeStep(m.Id,m.Path.Definition.Name,1,r==0 ? "投料后先不搅拌" : "搅至第一处转折",anchor,
                                 expectedAngle:node.Angle,travelDistance:r,stirToEnd:false,queueOnly:r==0),

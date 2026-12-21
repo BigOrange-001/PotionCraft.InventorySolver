@@ -221,6 +221,11 @@ var bundled=new CooperativeSearchEngine().Search(bundle,new SearchOptions(1,maxI
 Check(bundled.Candidates.Any(c=>c.Plan.IngredientCount==3 && c.Plan.SaltGrains==90 &&
     c.Plan.Steps.Take(3).All(s=>s.QueueOnly) && c.Plan.Steps[3].Action==RecipeAction.Salt &&
     RecipeReplay.Run(bundle,c.Plan).Success),"one purchase of rotation steers three queued ingredients");
+var upright=Make(new[]{Herb("rail",3,0)},new(0,8.3f),3,salt:360);
+var restored=new CooperativeSearchEngine().Search(upright,new SearchOptions(1,maxIngredients:3,
+    workers:1,enableReachability:true,enableHybridAStar:false));
+Check(restored.Candidates.Any(c=>c.Plan.IngredientCount==3 && c.Plan.SaltGrains==360 &&
+    RecipeReplay.Run(upright,c.Plan).Success),"count lane steers and restores an upright target");
 var detour = Make(new[] { east, up }, new(2.31f, 2.79f), walls:new[] { obstacle });
 Check(Probe(detour, 2)?.Plan.Steps[0].IngredientId == "up", "same endpoint, blocked first order");
 var teeth = new[] { 0,2,3,4 }.Select(x=>ZoneShape.Circle(ZoneKind.Excluded,new(x,1),.12f)).ToArray();
