@@ -117,15 +117,23 @@ public sealed class CooperativeSearchEngine
         {
             if (haveGoal && _geometry[group].Work == null) return;
             var start = clock.Elapsed.TotalSeconds;
+            bool optimize = !options.EnableHybridAStar && options.MaxIngredients > 2 && goal == 3 &&
+                options.BudgetSeconds >= 1 && request.Compound == null;
+            bool refining = false;
             bool ProbeExpired()
             {
                 cancellation.ThrowIfCancellationRequested();
                 revision?.Check(expected, cancellation);
-                return clock.Elapsed.TotalSeconds >= geometryDeadline;
+                var seconds = clock.Elapsed.TotalSeconds;
+                return seconds >= geometryDeadline ||
+                    (optimize && !refining && (haveGoal || Volatile.Read(ref reported) != 0) && seconds >= geometryDeadline * .81);
             }
             var stats = geometricStats[group];
             var hit = ReachabilitySearch.Find(request, options, stats, goal, constraints, ProbeExpired, cancellation, _geometry[group]);
             if (hit != null && _pool.Publish(request, hit)) hits[group] = hit;
+            refining = true;
+            if (optimize && (haveGoal || Volatile.Read(ref reported) != 0) && !ProbeExpired())
+                ReachabilitySearch.RefitPool(request,options,stats,constraints,ProbeExpired,cancellation,_geometry[group]);
             stats.GeometryMilliseconds = (clock.Elapsed.TotalSeconds - start) * 1000;
         }
         var improve = options.EnableHybridAStar && !continuing && goal == 3 && RecipeRouteLibrary.IsFreshPot(request) &&

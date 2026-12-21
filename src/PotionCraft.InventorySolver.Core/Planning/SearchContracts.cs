@@ -165,12 +165,16 @@ public sealed class SearchDiagnostics
     public bool GeometrySolved { get; internal set; }
     public bool GeometryTimedOut { get; internal set; }
     public int DeferredEdges { get; internal set; }
+    public int RefitTrials { get; internal set; }
+    public int RefitWins { get; internal set; }
     internal void AccumulateGeometry(SearchDiagnostics other)
     {
         GeometryPrefixes += other.GeometryPrefixes;
         GeometryDepth = Math.Max(GeometryDepth, other.GeometryDepth);
         GeometryIntersections += other.GeometryIntersections;
         GeometryReplays += other.GeometryReplays;
+        RefitTrials += other.RefitTrials;
+        RefitWins += other.RefitWins;
         GeometrySolved |= other.GeometrySolved;
         GeometryTimedOut |= other.GeometryTimedOut;
         VortexSimulations += other.VortexSimulations;

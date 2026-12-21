@@ -558,8 +558,11 @@ internal sealed class NativeProbeDriver
         var motion = GameSnapshotReader.ReadMotion();
         var start = motion.RemainingPathLength;
         _stirStart = start;
-        // The raw & token specifies travel, independent of any queue-length residual.
-        _tail = ProbeInput.StirTail(motion, s.StirToEnd, _pulseHz != 0 ? null : s.ExpectedRemainingPathLength, s.TravelDistance);
+        // A measured partial stroke should not inherit a grind error from
+        // any unused tail. Preserve explicit aim-based stops and probe anchors.
+        var byDistance = _pulseHz != 0 || _beforeAction != null && !s.StirToEnd &&
+            !s.AdaptiveStir && s.TravelDistance > 0 && s.TravelDistance < start - motion.CrystalTail;
+        _tail = ProbeInput.StirTail(motion, s.StirToEnd, byDistance ? null : s.ExpectedRemainingPathLength, s.TravelDistance);
         _log(FormattableString.Invariant($"[PhysicsStir] before={start:R} targetTail={_tail:R} plannedTravel={s.TravelDistance:R}"));
         Enter(Phase.Stir);
     }

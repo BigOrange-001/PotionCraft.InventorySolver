@@ -171,8 +171,17 @@ internal sealed partial class ReachabilitySearch
                     foreach (var portal in _world.Map.Vortexes)
                     {
                         var delta = portal.EntryCenter - p;
-                        if (Math.Abs(Point2.Cross(delta, direction)) < portal.ColliderRadius + _world.Physics.Radius)
-                            Water(Point2.Dot(delta, direction));
+                        var side = Point2.Cross(delta,direction);
+                        var radius = portal.ColliderRadius + _world.Physics.Radius - .035f;
+                        if (Math.Abs(side) >= radius) continue;
+                        var nearest = Point2.Dot(delta,direction);
+                        Water(nearest);
+                        if (!controls) continue;
+                        var half = MathF.Sqrt(radius*radius-side*side);
+                        // Entry and exit of the radial segment through the disk
+                        // give very different free displacements on the next sweep.
+                        Water(nearest - half);
+                        Water(nearest + half);
                     }
             }
             if (node.Tail != null)

@@ -65,7 +65,7 @@ internal sealed partial class ReachabilitySearch
                 // threshold even the last float conversion can lose a grade.
                 var turns = prefix.Count(s => s.Action == RecipeAction.Salt);
                 var turnsInFlow = prefix.Count(s => s.Action == RecipeAction.VortexArc);
-                var margin = turnsInFlow > 0 ? Math.Min(.026f, .005f + turnsInFlow*.002f) :
+                var margin = turnsInFlow > 0 ? Math.Min(.034f, .006f + turnsInFlow*.003f) :
                     turns > 1 ? Math.Min(.024f, .0035f + turns*.00105f) :
                     prefix.Length <= 5 ? .00072f : .002f;
                 bool Stable(float a) => Fits(a) &&
@@ -94,7 +94,7 @@ internal sealed partial class ReachabilitySearch
             0, "确认等级后拉风箱收集", stop, RecipeAction.Collect, turn?.ExpectedAngle ?? angle));
         var cost = _prices.Estimate(actions);
         if (cost.Added > _options.GoldLimit || !_order.Accepts(_request, actions, _goal)) return false;
-        if (_lane.Work != null && _lane.Shared.Pool is { } pool && !WorthTrying(prefix.Count(s => s.Action == RecipeAction.Ingredient), cost.Added, pool))
+        if ((_lane.Work != null || _refitting) && _lane.Shared.Pool is { } pool && !WorthTrying(prefix.Count(s => s.Action == RecipeAction.Ingredient), cost.Added, pool))
             return false;
         var result = Replay(actions);
         if (!result.Success || result.Tier != _goal) return false;
@@ -110,7 +110,7 @@ internal sealed partial class ReachabilitySearch
         { _stats.RejectedIntervals++; return false; }
         // Preserve an exact, replayed answer even if the robustness pass hits the deadline.
         _hit = GrindRobustness.Exact(candidate, _request);
-        if (_lane.Work != null) return true;
+        if (_lane.Work != null || _refitting) return true;
         var profiles = _materials.ToDictionary(m => m.Id, m => m.Path, StringComparer.Ordinal);
         try
         {

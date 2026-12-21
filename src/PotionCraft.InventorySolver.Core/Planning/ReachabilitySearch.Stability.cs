@@ -11,6 +11,12 @@ internal sealed partial class ReachabilitySearch
     internal static bool ToleratesDrift(SearchRequest request, RecipePlan plan, Func<bool> expired,
         BrewingSimulator? simulator = null, Action? checkpoint = null)
     {
+        // Reserve one native cold movement tick against contact-order drift.
+        // This is a candidate filter; an in-progress brew is never stopped here.
+        var reserve = request.World.Physics.ColdStirArc * Math.Abs(request.World.Physics.Strong);
+        if (plan.MinimumHealth <= reserve) return false;
+        bool Safe(RecipeReplayResult result) => result.Success && result.Tier == plan.PredictedTier &&
+            result.MinimumHealth > reserve;
         var steps = plan.Steps;
         var g = new float[steps.Count];
         for (var trial = 0; trial < 6; trial++)
@@ -22,7 +28,7 @@ internal sealed partial class ReachabilitySearch
             }
             if (expired()) return false;
             var result = RecipeReplay.Run(request, plan, g, simulator:simulator, checkpoint:checkpoint, correctFinalPour:false);
-            if (!result.Success || result.Tier != plan.PredictedTier) return false;
+            if (!Safe(result)) return false;
         }
         var bends = steps.Any(s => s.Action == RecipeAction.VortexArc);
         if (bends)
@@ -33,7 +39,7 @@ internal sealed partial class ReachabilitySearch
                 if (expired()) return false;
                 var moved = RecipeReplay.Run(request, plan, simulator:simulator, checkpoint:checkpoint,
                     pulseDelta:(_,_) => 1f/fps, pulseTiming:timing, correctFinalPour:false);
-                if (!moved.Success || moved.Tier != plan.PredictedTier) return false;
+                if (!Safe(moved)) return false;
             }
         }
         bool Sensitive(RecipeStep s) => s.Action is RecipeAction.Pour or RecipeAction.VortexArc ||
@@ -52,10 +58,10 @@ internal sealed partial class ReachabilitySearch
                     pulseTiming:timing,correctFinalPour:false,
                     pulseDelta:!bends ? null : (step,frame) =>
                         (1 + .16f * MathF.Sin(step*3.31f+frame*1.61f+seed)) / fps);
-                return result.Success && result.Tier == plan.PredictedTier;
+                return Safe(result);
             }
             var rand = new Random(152401);
-            for (int k=0; k<(bends ? 14 : 6); k++)
+            for (int k=0; k<(bends || plan.SaltGrains > 0 ? 32 : 8); k++)
             {
                 if (expired()) return false;
                 for (int i=0; i<steps.Count; ++i)
@@ -80,7 +86,7 @@ internal sealed partial class ReachabilitySearch
                         altered[i] = Shift(steps[i],delta);
                         var input = new RecipePlan(plan.SnapshotSequence,plan.TargetId,altered,plan.Consumption,plan.PredictedTier);
                         var replay = RecipeReplay.Run(request,input,simulator:simulator,checkpoint:checkpoint,correctFinalPour:false);
-                        if (!replay.Success || replay.Tier != plan.PredictedTier) return false;
+                        if (!Safe(replay)) return false;
                     }
                     altered[i] = steps[i];
                 }

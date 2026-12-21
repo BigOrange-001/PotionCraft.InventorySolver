@@ -47,7 +47,7 @@ internal sealed partial class ReachabilitySearch
         internal List<Prefix>? Nodes;
         internal int Depth, Single, Pair;
         internal bool PortalsChecked, ControlsChecked;
-        internal int Steering, GuidedSteering;
+        internal int Steering, GuidedSteering, Round;
         internal Frontier(Inputs shared, int index, int count)
         { Shared = shared; Index = index; Count = count; }
     }
