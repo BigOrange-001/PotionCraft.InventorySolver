@@ -259,7 +259,7 @@ public static class CompoundPlanner
                         if (cost.Added > options.GoldLimit) return false;
                         RecipePlan Plan(float minimum) => new RecipePlan(state.Sequence, request.Target.Id, all, PlanSummary.Consumption(all),
                             tier, minimum, true, all.Where(s => s.Action == RecipeAction.Salt).Sum(s => s.Amount),
-                            all.Any(s => s.Action == RecipeAction.Vortex || s.Action == RecipeAction.VortexPulse),
+                            all.Any(s => s.Action is RecipeAction.Vortex or RecipeAction.VortexPulse or RecipeAction.VortexArc),
                             tier, rules.MandatoryTier, materialCost: cost, optimization: request.Optimization);
                         if (results.Any(c => c.Plan.Steps.Count == all.Length && c.Plan.Steps.Zip(all, (a, b) =>
                             a.IngredientId == b.IngredientId && a.Action == b.Action && a.GrindFraction == b.GrindFraction &&

@@ -387,6 +387,7 @@ internal sealed partial class SolverController
     {
         var name = snap.Inventory.FirstOrDefault(e => e.Id == s.IngredientId)?.Name ?? (s.Action switch
         {
+            RecipeAction.VortexArc => "漩涡转向",
             RecipeAction.VortexPulse => "短时加热",
             RecipeAction.Vortex => "漩涡传送",
             RecipeAction.Stir => "搅拌余路",
@@ -396,6 +397,7 @@ internal sealed partial class SolverController
         });
         var text = s.Action switch
         {
+            RecipeAction.VortexArc => $"沿漩涡移动 {s.TravelDistance:F3} 后冷却",
             RecipeAction.VortexPulse => $"加热至 {s.TargetHeat:P1} 后停火，等热度归零",
             RecipeAction.Vortex => "持续加热至跃迁完成，冷却后再继续",
             RecipeAction.Salt => $"加入 {s.Amount} 粒，暂不搅拌",

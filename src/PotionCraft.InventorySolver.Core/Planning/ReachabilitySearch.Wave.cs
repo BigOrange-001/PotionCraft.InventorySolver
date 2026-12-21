@@ -15,10 +15,10 @@ internal sealed partial class ReachabilitySearch
         internal readonly Prefix Source;
         internal readonly Material? Ingredient;
         internal readonly Point2 End;
-        internal readonly float Grind;
+        internal readonly float Grind, Cut, Sweep;
         internal readonly VortexDefinition? Portal;
-        internal Edge(Prefix source, Material? ingredient, float grind, Point2 end, VortexDefinition? portal)
-        { Source = source; Ingredient = ingredient; Grind = grind; End = end; Portal = portal; }
+        internal Edge(Prefix source, Material? ingredient, float grind, Point2 end, VortexDefinition? portal, float cut, float sweep)
+        { Cut = cut; Sweep = sweep; Source = source; Ingredient = ingredient; Grind = grind; End = end; Portal = portal; }
     }
 
     internal sealed class Wave
@@ -52,6 +52,16 @@ internal sealed partial class ReachabilitySearch
             var result = RecipeReplay.Run(request, plan, g, simulator:simulator, checkpoint:checkpoint);
             if (!result.Success || result.Tier != plan.PredictedTier) return false;
         }
+        if (steps.Any(s => s.Action == RecipeAction.VortexArc))
+        {
+            foreach (int fps in new[] { 30, 60, 90, 120, 144, 165, 240 })
+            {
+                if (expired()) return false;
+                var moved = RecipeReplay.Run(request, plan, simulator:simulator, checkpoint:checkpoint,
+                    pulseDelta:(_,_) => 1f/fps);
+                if (!moved.Success || moved.Tier != plan.PredictedTier) return false;
+            }
+        }
         return true;
     }
 
@@ -83,6 +93,7 @@ internal sealed partial class ReachabilitySearch
         var lane = _lane.Index;
         var costLane = lane % 3 != 0;
         var priceWeight = (lane % 5) switch { 0 => .4f, 1 => .2f, 2 => .62f, 3 => .12f, _ => .33f };
+        var arcs = lane % 5 != 0;
         var scale = (lane % 4) switch { 0 => 2f, 1 => 3.5f, 2 => 5f, _ => 1.4f };
         var share = _options.MemoryMiB * 1048576L / _lane.Count / (_options.EnableHybridAStar ? 2 : 1);
         var capacity = (int)Math.Max(128, share / 320);
@@ -108,14 +119,14 @@ internal sealed partial class ReachabilitySearch
             return ((int)MathF.Floor(point.X * scale), (int)MathF.Floor(point.Y * scale),
                 (int)(health * 3), family);
         }
-        void Offer(Prefix node, Material? m, float grind, Point2 end, VortexDefinition? portal = null)
+        void Offer(Prefix node, Material? m, float grind, Point2 end, VortexDefinition? portal = null, float cut = 0, float sweep = 0)
         {
             var depth = node.Depth + (m == null ? 0 : 1);
             var paid = node.Cost + (m?.Price ?? 0);
             if (!WorthTrying(depth, paid, pool)) return;
             var spent = Spent(paid, depth);
             if (!_hasSwamp && wave.Seen.TryGetValue(Cell(end, 1, node.Used), out var old) && old <= spent) return;
-            var score = spent + Guide(end);
+            var score = spent + Guide(end) + (sweep > 0 ? .04f + sweep * .012f : 0);
             if (_request.AllowVortex && portal == null && _sim.TouchingVortex(end, node.Angle, -.008f) is { } v)
                 score = Math.Min(score, spent + Guide(v.ExitCenter) + .12f);
             if (wave.Open.Count >= capacity)
@@ -128,7 +139,7 @@ internal sealed partial class ReachabilitySearch
                 wave.Trimmed = wave.Open.Count >= capacity * .9;
                 if (wave.Open.Count >= capacity) return;
             }
-            wave.Open.Push(new Edge(node, m, grind, end, portal), score, paid);
+            wave.Open.Push(new Edge(node, m, grind, end, portal, cut, sweep), score, paid);
         }
         void Expand(Prefix node)
         {
@@ -144,13 +155,20 @@ internal sealed partial class ReachabilitySearch
             if (node.Depth > 0 && _order.TerminalMaterialsSatisfied(node.Used) && Finish(node.Steps, p, node.Angle))
                 Publish();
             if (_request.AllowVortex && _sim.TouchingVortex(p, node.Angle, -.008f) is { } v)
+            {
                 Offer(node, null, 0, v.ExitCenter, v);
-            if (node.Depth >= cap || !WorthTrying(node.Depth + 1, node.Cost + shortest, pool)) return;
+                if (arcs && (node.Steps.Length == 0 || node.Steps[^1].Action != RecipeAction.VortexArc))
+                {
+                    foreach (var theta in BendAngles)
+                        if (PredictArc(p, v, theta, out var end, out var travel))
+                            Offer(node,null,0,end,v,0,travel);
+                }
+            }
             var aim = _field?.TurningWaypoint(p, 3.5f + lane % 4) ?? _target;
             var radial = mapOrigin - p;
             var length = radial.Length;
             var direction = radial / Math.Max(length, .00001f);
-            var canPull = length > .1f && node.Steps[^1].Action != RecipeAction.Pour;
+            var canPull = length > .1f && (node.Steps.Length == 0 || node.Steps[^1].Action != RecipeAction.Pour);
             if (canPull)
             {
                 // A radial segment may project onto a corner or cross a portal, even
@@ -169,6 +187,7 @@ internal sealed partial class ReachabilitySearch
                             Water(Point2.Dot(delta, direction));
                     }
             }
+            if (node.Depth >= cap || !WorthTrying(node.Depth + 1, node.Cost + shortest, pool)) return;
             var deltaTarget = _target - p;
             var x = Point2.Dot(axis, deltaTarget);
             var y = Point2.Cross(axis, deltaTarget);
@@ -192,6 +211,27 @@ internal sealed partial class ReachabilitySearch
                     foreach (var portal in _world.Map.Vortexes)
                     {
                         if (!bounds.Overlaps(portal.ColliderBounds.Expand(_world.Physics.Radius))) continue;
+                        if (!m.Path.Definition.IsTeleportation && (node.Depth == 0 || lane % 3 != 2))
+                        {
+                            var path = m.Path.Full;
+                            var margin = portal.ColliderRadius + _world.Physics.Radius - .025f;
+                            var next = .03f;
+                            for (int i=1; i<path.Points.Count-1; i++)
+                            {
+                                var cut = path.ArcAt(i);
+                                if (cut < next) continue;
+                                var entry = p + path.Points[i];
+                                if (entry.DistanceTo(portal.ColliderCenter) > margin) continue;
+                                next = cut + (node.Depth == 0 ? .52f : 1.45f);
+                                var tail = path.End - path.Points[i];
+                                if (tail.Length < .05f) continue;
+                                Offer(node,m,1,portal.ExitCenter+tail,portal,cut);
+                                if (!arcs) continue;
+                                foreach (var theta in BendAngles)
+                                    if (PredictArc(entry,portal,theta,out var stop,out var travel))
+                                        Offer(node,m,1,stop+tail,portal,cut,travel);
+                            }
+                        }
                         g = Project(m.Path, portal.EntryCenter - p);
                         if (g > .001f && g < .999f) Offer(node, m, g, p + m.Path.EndAtGrind(g));
                     }
@@ -215,8 +255,8 @@ internal sealed partial class ReachabilitySearch
             if (WorthTrying(depth, paid, pool) &&
                 (_hasSwamp || !wave.Seen.TryGetValue(Cell(edge.End,1,src.Used), out var old) || old > Spent(paid,depth)))
             {
-                var child = edge.Ingredient != null ? Advance(src, edge.Ingredient, edge.Grind) :
-                    edge.Portal != null ? ThroughPortal(src, edge.Portal) : Pull(src, edge.End);
+                var child = edge.Portal != null ? Bend(edge, edge.Portal) :
+                    edge.Ingredient != null ? Advance(src, edge.Ingredient, edge.Grind) : Pull(src, edge.End);
                 wave.Open.TryPop(out _, out _);
                 if (child != null) Expand(child);
             }

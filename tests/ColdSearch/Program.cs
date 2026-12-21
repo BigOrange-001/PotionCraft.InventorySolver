@@ -101,7 +101,7 @@ object Evaluate(RecipePlan plan)
             Check("travel", new RecipePlan(plan.SnapshotSequence,plan.TargetId,altered,plan.Consumption,tier));
         }
     }
-    if (steps.Any(s => s.Action == RecipeAction.VortexPulse))
+    if (steps.Any(s => s.Action is RecipeAction.VortexPulse or RecipeAction.VortexArc))
         foreach (int fps in new[]{30,60,90,120,144,165,240}) Check("pulse"+fps,plan,fps);
     return new {
         cost = plan.MaterialCost?.Added, count = plan.IngredientCount, salt = plan.SaltGrains,

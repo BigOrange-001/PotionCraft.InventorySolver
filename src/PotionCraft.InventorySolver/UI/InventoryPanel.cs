@@ -1047,6 +1047,11 @@ internal sealed partial class InventoryPanel : IDisposable
                     "目标 {0:F1}° · 当前 {1:F1}°（差 {2:F1}°）", step.ExpectedAngle, brew.Angle, angle);
                 error.color = angle < 0.5f ? RuntimeSkin.Success : RuntimeSkin.Ink;
             }
+            else if (step.Action == RecipeAction.VortexArc)
+            {
+                error.text = $"沿漩涡移动 {step.TravelDistance:F3} · 距停点 {distance:F3}";
+                error.color = distance < .02f ? RuntimeSkin.Success : RuntimeSkin.Ink;
+            }
             else if (step.Action == RecipeAction.VortexPulse)
             {
                 error.text = $"热度 {brew.Heat:P1} / {step.TargetHeat:P1} · 距停点 {distance:F3}";

@@ -111,7 +111,7 @@ public sealed partial class RecipeRouteLibrary
                 var tolerance = ReadFinite(reader);
                 var adaptive = reader.ReadBoolean();
                 var queued = reader.ReadBoolean();
-                if (action > RecipeAction.VortexPulse || (action == RecipeAction.Collect) != (s == stepCount - 1) ||
+                if (action > RecipeAction.VortexArc || (action == RecipeAction.Collect) != (s == stepCount - 1) ||
                     grind < 0 || grind > 1 || travel < 0 || remaining < 0 || heat < 0 || heat > 1 ||
                     action == RecipeAction.Salt && (amount < 1 || amount > 1000000))
                     throw new InvalidDataException("Invalid action in recipe route.");

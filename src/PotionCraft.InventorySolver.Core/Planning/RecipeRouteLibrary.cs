@@ -281,7 +281,7 @@ public sealed partial class RecipeRouteLibrary
     private static (int, int) Cell(Point2 p) => ((int)Math.Floor(p.X / JoinRadius), (int)Math.Floor(p.Y / JoinRadius));
     private static bool Consumes(RecipeStep s) => s.Action == RecipeAction.Ingredient || s.Action == RecipeAction.Salt;
     private static int Units(RecipeStep s) => s.Action == RecipeAction.Salt ? s.Amount : 1;
-    private static bool IsVortex(RecipeStep s) => s.Action == RecipeAction.Vortex || s.Action == RecipeAction.VortexPulse;
+    private static bool IsVortex(RecipeStep s) => s.Action is RecipeAction.Vortex or RecipeAction.VortexPulse or RecipeAction.VortexArc;
     private static float TotalPending(SearchRequest request) => request.PendingSegments.Sum(p => p.Path.Length);
 
     private static bool EnoughStock(RecipeStep[] steps, Dictionary<string, InventoryEntry> inventory, OrderConstraints constraints)

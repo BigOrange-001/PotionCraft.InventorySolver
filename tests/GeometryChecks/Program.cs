@@ -121,6 +121,39 @@ var portal = new VortexDefinition("one", new(2.27f,0), new(2.27f,0), .25f, new(1
 Check(Probe(Make(new[]{east}, new(10,0), portals:new[]{portal}), 1)?.Plan.UsesVortex == true,
     "one-ingredient portal exit and pour");
 var portalRequest = Make(new[]{east}, new(10,0), portals:new[]{portal});
+var bend = new VortexDefinition("bend", new(-10,-15), new(-10,-15), 2, new(-18,-19),
+    new Polyline(new Point2[] { default, new(-8,-4) }));
+var bendWorld = Make(new[]{east}, new(-20,-19), portals:new[]{bend}).World;
+var bendSim = new BrewingSimulator(bendWorld.Map, bendWorld.Physics, allowVortex:true, useAtlas:false);
+var arcDrift = 0f;
+foreach (var r in new[]{.6f,1.05f,1.65f,2f})
+foreach (var d in new[]{.18f,.86f,1.54f,3.07f,5.58f})
+{
+    if (d > r*r*2.8f) continue;
+    var startArc = bend.EntryCenter + new Point2(r,0);
+    var prediction = bendSim.FollowArc(bend,startArc,0,1,d,coolBeforeMotion:true);
+    Check(prediction.Success,"vortex arc reference");
+    foreach (int hz in new[] { 30, 60, 90, 120, 144, 165, 240 })
+    foreach (var before in new[]{true,false})
+    {
+        var replay = bendSim.FollowArc(bend,startArc,0,1,d, _ => 1f/hz,coolBeforeMotion:before);
+        arcDrift = Math.Max(arcDrift,replay.EndPosition.DistanceTo(prediction.EndPosition));
+        Check(replay.Success && replay.EndPosition.DistanceTo(prediction.EndPosition) < .02f,
+            $"closed-loop arc drift radius={r} distance={d} Hz={hz} cool={before} max={arcDrift}");
+    }
+}
+Console.WriteLine($"Arc control worst drift {arcDrift:F6}");
+Check(!bendSim.FollowArc(bend,default,0,1,1).Success,"arc must start inside the named vortex");
+var hooked = Herb("hook",4,2,native:new Point2[]{default,new(4,0),new(4,2)});
+var midway = Make(new[]{hooked},new(2,2));
+var split = new CooperativeSearchEngine().Search(midway,new SearchOptions(1,maxIngredients:1,workers:1));
+Check(split.Candidates.Any(c=>c.Plan.Steps.Any(s=>s.Action==RecipeAction.Stir) &&
+    c.Plan.Steps.Any(s=>s.Action==RecipeAction.Pour) && RecipeReplay.Run(midway,c.Plan).Success),
+    "a mid-ingredient pull can reach a ray missed by every end grind");
+var rotating = Make(new[]{east},new(0,3),rotation:90,salt:90);
+var spun = new CooperativeSearchEngine().Search(rotating,new SearchOptions(1,maxIngredients:1,workers:1));
+Check(spun.Candidates.Any(c=>c.Plan.Steps[0].QueueOnly && c.Plan.SaltGrains==90 &&
+    RecipeReplay.Run(rotating,c.Plan).Success),"a queued path rotates before stirring");
 var pool = new SharedParetoPool();
 Check(pool.Publish(portalRequest,Probe(portalRequest,1)!) && pool.CoversVortex(3,1,1,0,1),
     "verified solution covers equivalent portal attempts");

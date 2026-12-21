@@ -167,7 +167,11 @@ internal sealed partial class ReachabilitySearch
             var side = Point2.Cross(_axis,a-_target);
             var change = Point2.Cross(_axis,b-a);
             if (Math.Abs(change) < 1e-6f && Math.Abs(side) > .0001f) continue;
-            var t = Math.Abs(change) < 1e-6f ? 1 : -side/change;
+            // For an overlapping segment, prefer the exact target itself.
+            // Overshooting and pouring back would undo part of a rotation.
+            var t = Math.Abs(change) < 1e-6f
+                ? Math.Clamp(Point2.Dot(_target-a,b-a) / Math.Max(1e-10f, Point2.Dot(b-a,b-a)), 0, 1)
+                : -side/change;
             if (t < 0 || t > 1) continue;
             var end = a + (b-a)*t;
             if (Point2.Dot(_axis,end-_target) < -.05f) continue;

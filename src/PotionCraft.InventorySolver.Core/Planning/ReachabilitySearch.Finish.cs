@@ -95,7 +95,7 @@ internal sealed partial class ReachabilitySearch
         if (!result.Success || result.Tier != _goal) return false;
         var plan = new RecipePlan(_request.Snapshot.Sequence, _request.Target.Id, _trace, PlanSummary.Consumption(_trace),
             _goal, result.MinimumHealth, saltGrains: _trace.Where(s => s.Action == RecipeAction.Salt).Sum(s => s.Amount),
-            usesVortex: _trace.Any(s => s.Action is RecipeAction.Vortex or RecipeAction.VortexPulse), goalTier: _goal,
+            usesVortex: _trace.Any(s => s.Action is RecipeAction.Vortex or RecipeAction.VortexPulse or RecipeAction.VortexArc), goalTier: _goal,
             mandatoryTier: _order.MandatoryTier, materialCost: cost,
             optimization: _order.PrefersCount ? OptimizationMode.CountFirst : _request.Optimization);
         var power = _world.Tiers.RawPower(result.Position.DistanceTo(_target),

@@ -25,7 +25,7 @@ public sealed class PlanAlternative
             .GroupBy(s => s.IngredientId, StringComparer.Ordinal).OrderBy(g => g.Key, StringComparer.Ordinal).ToArray();
         Kinds = groups.Length;
         Salt = Plan.SaltGrains > 0 || Plan.Steps.Any(s => s.Action == RecipeAction.Salt);
-        Vortex = Plan.UsesVortex || Plan.Steps.Any(s => s.Action == RecipeAction.Vortex || s.Action == RecipeAction.VortexPulse);
+        Vortex = Plan.UsesVortex || Plan.Steps.Any(s => s.Action is RecipeAction.Vortex or RecipeAction.VortexPulse or RecipeAction.VortexArc);
         var effects = Plan.Steps.Where(s => s.Action == RecipeAction.Collect).ToArray();
         Signature = (effects.Length > 1 ? string.Join("/", effects.Select(s => s.IngredientId + ":" + s.Amount)) : "") +
             (Salt ? "S" : "-") + (Vortex ? "V" : "-") +

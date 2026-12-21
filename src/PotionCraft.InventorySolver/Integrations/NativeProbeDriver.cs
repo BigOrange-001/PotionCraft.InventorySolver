@@ -26,9 +26,11 @@ namespace PotionCraftInventorySolver.Integrations;
 // Every action is a native game input. Bottle, path geometry, HP and effects are observations.
 internal sealed class NativeProbeDriver
 {
-    private enum Phase { Start, Mortar, Ground, Dropped, Salting, Stir, Crystal, Vortex, BellowsInput, Cooling, Pour, Collecting, Settling, Done }
+    private enum Phase { Start, Mortar, Ground, Dropped, Salting, Stir, Crystal, Vortex, Arc, BellowsInput, Cooling, Pour, Collecting, Settling, Done }
     private Phase _phase;
     private int _step = -1;
+    private Point2 _arcLast;
+    private float _arcLeft, _arcStall;
     private int _stackId;
     internal bool IngredientInFlight => _phase == Phase.Dropped;
     internal string PhaseInfo => $"phase={_phase} stack={_stackId} elapsed={Time.unscaledTime - _since:F3}";
@@ -41,6 +43,7 @@ internal sealed class NativeProbeDriver
         Phase.Stir => "正在搅拌",
         Phase.Crystal => _transfer?.InFlight == true ? "晶体传送中" : "轻搅触发晶体",
         Phase.Pour => "正在倒基底",
+        Phase.Arc => "沿漩涡转向",
         Phase.Vortex => "漩涡加热",
         Phase.Cooling => "等待冷却",
         Phase.Collecting => "正在收效",
@@ -239,6 +242,14 @@ internal sealed class NativeProbeDriver
                             throw new InvalidOperationException("倒液量超出可执行距离");
                         Enter(Phase.Pour);
                         break;
+                    case RecipeAction.VortexArc:
+                        CheckVortex(s);
+                        _arcLast = BottlePosition();
+                        _arcLeft = s.TravelDistance;
+                        _arcStall = 0;
+                        Enter(Phase.Arc);
+                        ArcTick(s);
+                        break;
                     case RecipeAction.VortexPulse:
                         if (_map.CurrentVortexMapItem == null) throw new InvalidOperationException("未进入漩涡，停止加热");
                         if (_beforeAction != null)
@@ -337,6 +348,7 @@ internal sealed class NativeProbeDriver
                 if (_coals.Heat < s.TargetHeat - .00001f) Heat(s.TargetHeat, true);
                 break;
             case Phase.Pour: Pour(Mathf.Min(_startRadius, s.TravelDistance)); break;
+            case Phase.Arc: ArcTick(s); break;
             case Phase.BellowsInput:
                 _log(FormattableString.Invariant($"[PhysicsHeat] frame={Time.frameCount} expected={_firstHeat:R} actual={_coals.Heat:R} nativeUpdate=true"));
                 if (Math.Abs(_firstHeat - _coals.Heat) > .00001f)
@@ -413,6 +425,28 @@ internal sealed class NativeProbeDriver
         if (inventory.GetItemCount(item) != stock - 1) throw new InvalidOperationException("库存变化异常，禁止重复取料");
         _log($"[PhysicsStack] to=mortar id={item.name} stack={_stackId} stock={stock-1} state={stack.state.Get()}");
         Enter(Phase.Mortar);
+    }
+
+    private void ArcTick(RecipeStep step)
+    {
+        var current = BottlePosition();
+        var advance = current.DistanceTo(_arcLast);
+        _arcLeft -= advance;
+        _arcLast = current;
+        _arcStall = advance > .00001f ? 0 : _arcStall + Time.deltaTime;
+        if (_map.indicator.IsIndicatorTeleporting() || _map.CurrentVortexMapItem == null)
+        {
+            // Settle at the actual end so vortex recovery can replan from it.
+            Enter(Phase.Cooling);
+            return;
+        }
+        CheckVortex(step);
+        var desired = VortexArcControl.HeatFor(_request.World.Physics.Vortex, _arcLeft, Time.deltaTime);
+        if (_arcStall > .5f) desired = 0;
+        if (_coals.Heat > desired)
+            _coals.CoolOnPouring((_coals.Heat - desired) / Time.deltaTime + (desired <= 0 ? .001f : 0));
+        if (desired <= 0) { Enter(Phase.Cooling); return; }
+        if (_coals.Heat < desired - .00001f) Heat(desired, sustain:true);
     }
 
     private void CheckVortex(RecipeStep s)
