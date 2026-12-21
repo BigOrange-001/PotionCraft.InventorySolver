@@ -26,12 +26,17 @@ def main():
     parser.add_argument("--no-vortex", action="store_true")
     parser.add_argument("--only", nargs="+", help="Water/Healing or Oil (whole map)")
     args = parser.parse_args()
-    assert .1 <= args.seconds <= 300
+    if not .1 <= args.seconds <= 300:
+        parser.error("each search has a positive budget of at most 300 s")
     cases = [(m, e["id"]) for m in ("Water", "Oil", "Wine")
              for e in json.loads((args.maps / (m + ".json")).read_text(encoding="utf8"))["effects"]
              if not args.only or m in args.only or m + "/" + e["id"] in args.only]
     if not cases:
         parser.error("no matching case")
+    if args.only:
+        missing = set(args.only) - {m for m, e in cases} - {m + "/" + e for m, e in cases}
+        if missing:
+            parser.error("unknown case(s): " + ", ".join(sorted(missing)))
     dll = args.build.resolve() / "ColdSearch.dll"
     hashes = {p.name: digest(p) for p in [dll, dll.parent / "PotionCraft.InventorySolver.Core.dll",
                                           *args.maps.glob("*.json")]}
@@ -39,6 +44,7 @@ def main():
     (args.output / "run.json").write_text(json.dumps(dict(arguments=vars(args), hashes=hashes,
         cases=cases, started=time.time()), default=str, indent=2))
     for m, effect in cases:
+        started = time.monotonic()
         cmd = ["dotnet", str(dll), str(args.maps.resolve()), m, effect, str(args.tier),
                args.stock, str(args.seconds), str(args.workers), args.mode,
                str(not args.no_vortex), str(args.memory), str(args.segmented)]
@@ -50,9 +56,11 @@ def main():
                 result = json.loads(job.stdout)
         except subprocess.TimeoutExpired:
             result = dict(status="timeout")
-        result.update(map=m, effect=effect)
+        result.update(map=m, effect=effect, worker_wall=time.monotonic()-started)
         path = args.output / (m + "-" + effect + ".json")
-        path.write_text(json.dumps(result, ensure_ascii=False, indent=1), encoding="utf8")
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(result, ensure_ascii=False, indent=1), encoding="utf8")
+        tmp.replace(path)
         scores = [(round(p["cost"], 3), p["count"], p["salt"], p["robust"]) for p in result.get("plans", [])]
         print(m, effect, result["status"], round(result.get("elapsed", 0), 3), scores[:3], flush=True)
 

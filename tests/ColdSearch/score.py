@@ -67,6 +67,10 @@ def score(run, maps, sheet):
         valid = [p for p in r.get("plans", []) if p["robust"] and p["Success"] and p["Tier"] == args["tier"]]
         state = "overtime" if r.get("overrun") else "pass" if valid else "fragile" if r.get("plans") else r["status"]
         row = dict(map=m, effect=effect, status=state, seconds=r.get("elapsed"))
+        primary = bool(valid and r["plans"][0] in valid and state == "pass")
+        row.update(primary=primary, evaluated=len(r.get("plans", [])), validated=len(valid),
+                   cpu_seconds=r.get("cpu"), peak_bytes=r.get("peak"), first=r.get("FirstGoalSeconds"),
+                   primary_errors=r["plans"][0].get("errors") if r.get("plans") and not primary else None)
         ours = [metrics(p) for p in valid] if state == "pass" else []
         human = refs.get((m, effect), [])
         row["references"] = len(human)
@@ -80,10 +84,17 @@ def score(run, maps, sheet):
             if ours and human:
                 row[key + "_gap"] = round(row[key] - row["ref_" + key], 3)
         if ours and human:
+            row["strict_cost_win"] = row["cost_gap"] < 0
+            row["strict_count_win"] = row["count_gap"] < 0
+            row["primary_cost_met"] = primary and ours[0]["cost"] <= row["ref_cost"]
             row["both"] = row["cost_gap"] <= 0 and row["count_gap"] <= 0
             row["one_plan"] = any(p["cost"] <= row["ref_cost"] and p["count"] <= row["ref_count"] for p in ours)
+        for key in ("cost", "count", "tome"):
+            if ours:
+                row[key + "_plan"] = next(i for i, plan in enumerate(r["plans"])
+                    if plan in valid and metrics(plan)[key] == row[key])
         cases.append(row)
-    return dict(source=TOME, sha256=hashlib.sha256(sheet.read_bytes()).hexdigest(),
+    return dict(source=TOME, run=meta, sha256=hashlib.sha256(sheet.read_bytes()).hexdigest(),
                 skipped=skipped, cases=cases)
 
 
@@ -99,6 +110,8 @@ if __name__ == "__main__":
         subset = [r for r in table["cases"] if r["map"] == m]
         if subset:
             print(m, len(subset), "robust", sum(r["status"] == "pass" for r in subset),
+                  "primary", sum(r["primary"] for r in subset),
                   "reference", sum(r["references"] > 0 for r in subset),
                   "cost/count/tome", *(sum(r.get(k+"_gap", 1) <= 0 for r in subset) for k in ("cost", "count", "tome")),
-                  "both", sum(r.get("both", False) for r in subset))
+                  "both", sum(r.get("both", False) for r in subset),
+                  "one", sum(r.get("one_plan", False) for r in subset))

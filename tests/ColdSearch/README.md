@@ -1,0 +1,37 @@
+# 独立寻路测试
+
+在求解器仓库根目录用 PowerShell 运行。需要 .NET 9、Python、自己的 Steam 游戏目录和空的输出目录。地图、原始表格和跑批输出只留本地。
+
+```powershell
+$game = (Resolve-Path ..).Path
+$lab = Join-Path $env:TEMP 'PotionCraft-SearchLab'
+python -m venv "$lab/env"
+$py = "$lab/env/Scripts/python.exe"
+& $py -m pip install UnityPy==1.25.4 TypeTreeGeneratorAPI==0.0.10
+& $py tests/ColdSearch/extract.py $game "$lab/maps"
+dotnet build tests/ColdSearch -c Release -o "$lab/worker"
+dotnet build tests/RouteAudit -c Release -o "$lab/check"
+& $py tests/ColdSearch/run.py "$lab/worker" "$lab/maps" "$lab/full" --seconds 300 --workers 20 --memory 4096
+& $py tests/ColdSearch/run.py "$lab/worker" "$lab/maps" "$lab/early" --stock early --only Water/Necromancy --seconds 300
+& $py tests/ColdSearch/run.py "$lab/worker" "$lab/maps" "$lab/start" --stock start --only Water/Necromancy --seconds 300
+```
+
+每题起一个新进程，传入地图、目标和预算。引擎不接路线库。分段只在题内续算，`--segmented` 用游戏的分段预算。默认求 III 级，`--mode CountFirst` 优先件数。每题计时从搜索开始到最后一轮返回，另记含加载和复核的进程总时间。超时单列。
+
+- `full` 提供原版 58 种材料、日盐和月盐，每种 10 万份。
+- `early` 和 `start` 分别用 15 种和 4 种开局库存，不给盐。数量见 `WorldData.cs`。
+- 每条路线从头模拟。单味研磨扰动为一个浮点间隔及 ±0.00001。联合研磨扰动为 ±0.0001，动作距离为 ±0.0005。变帧率和冷却顺序也参与漩涡测试。额外保留一个冷锅移动刻的强伤害余量。回放不自动校正最后一次加水。
+- 通过表示这些模拟样本全部成功，实机输入、帧序和碰撞仍需在游戏中验证。预算内没有解不能证明无解。
+
+## 搜完再对照
+
+另一个程序可按同一规则复核新旧版本，重算价格。下例每条增加到 256 组联合扰动。它不调用搜索。直接对原始输出运行 `score.py` 也可以。
+
+```powershell
+dotnet "$lab/check/RouteAudit.dll" "$lab/maps" "$lab/full" "$lab/audited" 256
+& $py tests/ColdSearch/score.py "$lab/audited" "$lab/maps" "$lab/dump.csv"
+```
+
+将 [The Alchemist's Tome 的 Recipe Dump](https://docs.google.com/spreadsheets/d/1NnccFzDo-gujhCQ3KH7p7-2bpqcTf7hiwmb-QsPuhYI/edit#gid=595197043) 导出为 `dump.csv`。仅计同基底、同药效、同等级、价格能核对且盐种受支持的记录。参考表不传给求解器。输出保留表格摘要、行号、缺项和过滤原因。
+
+游戏价按库存单价含盐计算。社区价按材料价四倍另加日盐每粒 0.18、月盐每粒 0.23。件数只计材料，另报盐粒数。最低价和最少件数各自比较，`one_plan` 要求同一条路线同时达标。无对照不计胜负。
