@@ -13,11 +13,12 @@ internal sealed partial class ReachabilitySearch
     internal sealed class EconomyField
     {
         private readonly float[] _gold;
+        private readonly int[]? _successor;
         private readonly int _width, _height;
         private readonly Point2 _corner;
         private readonly float _scale;
 
-        internal EconomyField(ReachabilitySearch query)
+        internal EconomyField(ReachabilitySearch query,bool terrain=false)
         {
             var map=query._world.Map;
             var bounds=map.Bounds;
@@ -28,6 +29,23 @@ internal sealed partial class ReachabilitySearch
             _height=(int)MathF.Ceiling(span.Y*_scale)+1;
             _gold=new float[_width*_height];
             Array.Fill(_gold,float.PositiveInfinity);
+            var penalty=Array.Empty<float>();
+            if (terrain)
+            {
+                _successor=new int[_gold.Length];
+                Array.Fill(_successor,-1);
+                var grid=MapObstacleGrid.ForWorld(query._world);
+                penalty=new float[_gold.Length];
+                for (int i=0;i<penalty.Length;i++)
+                {
+                    if ((i&4095)==0) query.Check();
+                    var center=Center(i);
+                    int x=Math.Clamp((int)((center.X-grid.Bounds.MinX)/grid.CellSize),0,grid.Width-1);
+                    int y=Math.Clamp((int)((center.Y-grid.Bounds.MinY)/grid.CellSize),0,grid.Height-1);
+                    var weight=grid.Costs[x+y*grid.Width];
+                    penalty[i]=float.IsFinite(weight) ? .21f*(weight-1) : 80;
+                }
+            }
             int Index(Point2 p)
             {
                 var q=(p-_corner)*_scale;
@@ -96,20 +114,23 @@ internal sealed partial class ReachabilitySearch
                 }
             }
             var open=new MinPriorityQueue<int>();
-            void Lower(int index,float value)
+            void Lower(int index,float value,int next=-1)
             {
                 if (index<0 || _gold[index]<=value) return;
                 _gold[index]=value;
+                if (_successor!=null) _successor[index]=next;
                 open.Push(index,value,0);
             }
             var origin=query._world.BasePosition;
             var target=query._target;
+            float exposure=0;
             for (int i=0;i<2*(_width+_height);i++)
             {
                 var point=target+query._axis*(i*.45f/_scale);
                 var index=Index(point);
                 if (index<0) break;
-                Lower(index,Price(point-Center(index)));
+                if (terrain) exposure+=Math.Max(0,penalty[index])*.45f/_scale;
+                Lower(index,Price(point-Center(index))+exposure);
             }
             int iteration=0;
             var pulls=new[] {1.6f,3.3f,6.8f,12.5f,22f};
@@ -123,22 +144,62 @@ internal sealed partial class ReachabilitySearch
                 {
                     var a=x+d.x;
                     var b=y+d.y;
-                    if (a>=0 && a<_width && b>=0 && b<_height) Lower(a+b*_width,value+d.cost);
+                    if (a<0 || a>=_width || b<0 || b>=_height) continue;
+                    var source=a+b*_width;
+                    var drag=terrain ? .5f*(penalty[index]+penalty[source]) : 0;
+                    Lower(source,value+d.cost*(1+drag),index);
                 }
                 if (jumps.TryGetValue(index,out var pred))
-                    foreach (var edge in pred) Lower(edge.from,value+edge.cost);
+                    foreach (var edge in pred) Lower(edge.from,value+edge.cost,index);
                 var p=Center(index);
                 var length=p.DistanceTo(origin);
                 if (length<.5f) continue;
                 var ray=(p-origin)/length;
+                float resistance=0;
+                int walked=0;
                 foreach (var dist in pulls)
                 {
                     var q=p+ray*dist;
                     var parent=Index(q);
                     if (parent<0) break;
-                    Lower(parent,value+.15f+q.DistanceTo(Center(parent))*1.7f+.014f*dist);
+                    if (terrain)
+                    {
+                        // An inward pour is free but cannot tunnel through
+                        // a ridge. Charge only the part touching a hazard.
+                        while (walked<dist*_scale)
+                        {
+                            var at=Index(p+ray*(++walked/_scale));
+                            if (at<0) { resistance=100; break; }
+                            resistance+=Math.Max(0,penalty[at])/_scale;
+                        }
+                        if (resistance>12) break;
+                    }
+                    Lower(parent,value+.15f+q.DistanceTo(Center(parent))*1.7f+.014f*dist+resistance,index);
                 }
             }
+        }
+
+        internal Point2 Waypoint(Point2 p,float reach,Point2 fallback)
+        {
+            if (_successor==null) return fallback;
+            var f=(p-_corner)*_scale;
+            int x=(int)MathF.Round(f.X),y=(int)MathF.Round(f.Y);
+            if (x<0 || x>=_width || y<0 || y>=_height) return fallback;
+            int i=x+y*_width;
+            var best=p;
+            var distance=0f;
+            while (_successor[i]>=0 && distance<reach)
+            {
+                i=_successor[i];
+                var q=_corner+new Point2(i%_width,i/_width)/_scale;
+                var d=q-best;
+                // A long graph transition is a portal or a radial pull.
+                // Aim for its entrance while still approaching on foot.
+                if (distance>1.1f && (d.Length>2 || Point2.Dot(d,best-p)<0)) break;
+                best=q;
+                distance+=d.Length;
+            }
+            return best.DistanceTo(p)>.1f ? best : fallback;
         }
 
         internal float At(Point2 p)

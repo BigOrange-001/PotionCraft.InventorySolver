@@ -42,7 +42,7 @@ while (true)
     var goals=result.Candidates.Select(c=>c.Plan).Where(p=>p.MeetsOrder && p.PredictedTier==tier).ToArray();
     slices.Add(new { start, now, opts.MaxIngredients, d?.CheckpointStates,d?.GeometryPrefixes,
         d?.GeometryDepth,d?.RefitTrials,d?.RefitWins,d?.DeferredEdges,d?.MemoryLimited,
-        d?.ReverseWindows,d?.ReverseAttempts,d?.ReverseWins,d?.BridgeAttempts,d?.BridgeWins,d?.RotatedPairWins,
+        d?.ReverseWindows,d?.ReverseAttempts,d?.ReverseWins,d?.BridgeAttempts,d?.BridgeWins,d?.SlideAttempts,d?.SlideWins,d?.RotatedPairWins,
         d?.ChordMoves,d?.ChordFinishes,d?.OneGap,d?.PairGap,d?.FocusedLanes,d?.DiversifiedLanes,d?.PeakWorkers,
         cost=goals.Min(p=>p.MaterialCost?.Added), count=goals.Min(p=>(int?)p.IngredientCount) });
     if (!segmented || !budget.ShouldAdvance(now,result.Status,false,d?.DeferredEdges ?? 0)) break;

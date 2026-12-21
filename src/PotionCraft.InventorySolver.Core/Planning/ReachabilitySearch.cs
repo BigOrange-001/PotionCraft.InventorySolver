@@ -37,7 +37,9 @@ internal sealed partial class ReachabilitySearch
         internal Material[]? Materials;
         internal readonly object FieldGate = new();
         internal ObstaclePotential? Field;
-        internal EconomyField? Prices;
+        internal EconomyField? Prices, TerrainPrices;
+        internal readonly object PriceGate=new(),ContactGate=new();
+        internal ShapeBvh? Hazards;
         internal readonly Arrivals Windows=new(), Links=new();
         internal readonly object ReverseGate=new();
         internal SuffixField? Reverse;

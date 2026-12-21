@@ -295,6 +295,10 @@ internal sealed partial class ReachabilitySearch
             if (queued!=null && queued.TryGetValue(i-1,out var prev)) curve=prev.Append(curve);
             (queued??=new Dictionary<int,Polyline>())[i]=curve;
         }
+        int blocked=-1,slides=0;
+        Point2 anchor=default;
+        var motion=new float[controls.Count];
+        float[]? gradients=null;
         bool Forward(out Point2 p)
         {
             p=brew.Position;
@@ -306,6 +310,7 @@ internal sealed partial class ReachabilitySearch
             float cursor=0;
             for (int i=0;i<end;i++)
             {
+                if (i==blocked) anchor=p;
                 var a=actions[i];
                 switch(a.Action)
                 {
@@ -372,6 +377,9 @@ internal sealed partial class ReachabilitySearch
             Check();
             if (!Forward(out var here)) return false;
             var residual=aim-here;
+            blocked=-1;
+            Point2 clearance=default;
+            float stepAway=0;
             if (residual.Length < (reset == null ? .0003f : reset.ColliderRadius*.86f) ||
                 iteration == 13 || controls.Count == 0)
             {
@@ -385,10 +393,24 @@ internal sealed partial class ReachabilitySearch
                         a.StirToEnd,a.MinimumGrind,a.IsTeleportation,a.Amount,a.TargetHeat,queueOnly:a.QueueOnly);
                 }
                 var moved=Replay(actions);
-                return _trace.Count==actions.Length && Finish(_trace.ToArray(),moved.Position,moved.Angle);
+                if (_trace.Count==actions.Length)
+                {
+                    var found=Finish(_trace.ToArray(),moved.Position,moved.Angle);
+                    if (slides>0 && found) _stats.SlideWins++;
+                    return found;
+                }
+                blocked=_trace.Count;
+                if (iteration>=12 || slides>=4 || controls.Count<2 || blocked<=first || blocked>=end ||
+                    !Avoid(moved,actions[blocked],slides,out clearance,out stepAway)) return false;
+                if (!Forward(out here)) return false;
+                if (reset!=null) residual=default;
+                gradients ??= new float[controls.Count];
+                slides++;
+                _stats.SlideAttempts++;
             }
             // Damped least squares on the two endpoint coordinates. Each
             // column includes translation of the complete downstream chain.
+            var pivot=anchor;
             float xx=.003f, xy=0, yy=.003f;
             for (int j=0;j<controls.Count;j++)
             {
@@ -396,7 +418,11 @@ internal sealed partial class ReachabilitySearch
                 var x=values[c.Index];
                 values[c.Index]=Math.Clamp(x+(x+.01f*c.Scale<c.Max ? .01f : -.01f)*c.Scale,c.Min,c.Max);
                 var step=values[c.Index]-x;
-                var d=Math.Abs(step)>.000001f && Forward(out var q) ? (q-here)*(c.Scale/step) : default;
+                Point2 q=default;
+                var ok=Math.Abs(step)>.000001f && Forward(out q);
+                var d=ok ? (q-here)*(c.Scale/step) : default;
+                if (blocked>=0)
+                    gradients![j]=ok ? Point2.Dot(anchor-pivot,clearance)*(c.Scale/step) : 0;
                 values[c.Index]=x;
                 if (x>=c.Max && Point2.Dot(d,residual)>0 || x<=c.Min && Point2.Dot(d,residual)<0) d=default;
                 jacobian[j]=d;
@@ -405,10 +431,12 @@ internal sealed partial class ReachabilitySearch
             var determinant=xx*yy-xy*xy;
             if (determinant<=1e-8f) return false;
             var w=new Point2(yy*residual.X-xy*residual.Y,xx*residual.Y-xy*residual.X)/determinant;
+            for (int j=0;j<controls.Count;j++) motion[j]=Point2.Dot(jacobian[j],w);
+            if (blocked>=0 && !Slide(jacobian,gradients!,motion,stepAway)) return false;
             for (int j=0;j<controls.Count;j++)
             {
                 var c=controls[j];
-                var step=Math.Clamp(Point2.Dot(jacobian[j],w),-1.2f,1.2f)*c.Scale;
+                var step=Math.Clamp(motion[j],-1.2f,1.2f)*c.Scale;
                 values[c.Index]=Math.Clamp(values[c.Index]+step,c.Min,c.Max);
             }
         }

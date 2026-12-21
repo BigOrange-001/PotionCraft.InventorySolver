@@ -172,6 +172,8 @@ public sealed class SearchDiagnostics
     public int ReverseWins { get; internal set; }
     public int BridgeAttempts { get; internal set; }
     public int BridgeWins { get; internal set; }
+    public int SlideAttempts { get; internal set; }
+    public int SlideWins { get; internal set; }
     public int RotatedPairWins { get; internal set; }
     public int RestartedAt { get; internal set; }
     public int FocusedLanes { get; internal set; }
@@ -193,6 +195,8 @@ public sealed class SearchDiagnostics
         ReverseWins+=other.ReverseWins;
         BridgeAttempts+=other.BridgeAttempts;
         BridgeWins+=other.BridgeWins;
+        SlideAttempts+=other.SlideAttempts;
+        SlideWins+=other.SlideWins;
         RotatedPairWins+=other.RotatedPairWins;
         if (other.RestartedAt>0) FocusedLanes++;
         ChordMoves += other.ChordMoves;

@@ -220,6 +220,23 @@ Check(hit != null && hit.Plan.IngredientCount == 2 && hit.Plan.Steps.Any(s=>s.Ac
 Check(hit!.Plan.Steps.Take(2).All(s => Math.Abs(s.GrindFraction * 4 - Math.Round(s.GrindFraction * 4)) > .002),
     "two non-template grind values");
 var obstacle = ZoneShape.Circle(ZoneKind.Excluded, new Point2(1.2f, 0), .45f);
+{
+    // East/north/east. Move the corner sideways while keeping the sum of
+    // both eastward grinds fixed. Both moves have to be physically legal.
+    var wall=ZoneShape.Circle(ZoneKind.Excluded,new(2.1f,1),.4f);
+    var world=Make(new[]{east,up},new(4,2),stock:2,walls:new[]{wall}).World;
+    var sim=new BrewingSimulator(world.Map,world.Physics,useAtlas:false);
+    bool Walk(float x,float y,float dx) =>
+        sim.Move(default,new(x,0),0,1).Success && sim.Move(new(x,0),new(x,y),0,1).Success &&
+        sim.Move(new(x,y),new(x+dx,y),0,1).Success;
+    var motion=new float[3];
+    Check(!Walk(2,2,2) && ReachabilitySearch.Slide(new Point2[]{new(1,0),new(0,1),new(1,0)},
+        new[]{-1f,0,0},motion,.6f) && Walk(2+motion[0],2+motion[1],2+motion[2]) &&
+        Math.Abs(motion[0]+motion[2])<.001f && Math.Abs(motion[1])<.001f,
+        "null-space grind correction clears wall and preserves endpoint");
+    Check(!ReachabilitySearch.Slide(new Point2[]{new(1,0),new(0,1)},new[]{1f,0},new float[2],.1f),
+        "no spurious correction when the endpoint fixes every control");
+}
 var cornerSpin=Make(new[]{Herb("rail",3,0)},new(3,3),2,walls:new[]{obstacle},rotation:90,salt:90);
 var steeredAround=new CooperativeSearchEngine().Search(cornerSpin,new SearchOptions(1,maxIngredients:3,
     workers:1,enableReachability:true,enableHybridAStar:false));

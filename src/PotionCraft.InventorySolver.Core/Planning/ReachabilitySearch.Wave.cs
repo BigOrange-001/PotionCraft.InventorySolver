@@ -104,7 +104,17 @@ internal sealed partial class ReachabilitySearch
             priceWeight=Sample(.15f,.62f);
         }
         EconomyField? prices=null;
-        if (costLane && (fresh ? variant%2==1 : lane%5==2 || lane%5==4) && _options.BudgetSeconds>=1 && _materials.Length>=3)
+        var terrainPrices=costLane && (fresh ? variant%2==1 : lane%6==4 || lane==7 || lane==14) &&
+            _options.BudgetSeconds>=1 && _materials.Length>=3;
+        if (terrainPrices)
+        {
+            lock (_lane.Shared.PriceGate)
+            {
+                Check();
+                prices=_lane.Shared.TerrainPrices ??= new EconomyField(this,true);
+            }
+        }
+        else if (costLane && (lane%5==2 || lane%5==4) && _options.BudgetSeconds>=1 && _materials.Length>=3)
         {
             lock (_lane.Shared.FieldGate)
             {
@@ -169,6 +179,7 @@ internal sealed partial class ReachabilitySearch
                 var budget=prices.At(end);
                 if (float.IsFinite(budget))
                 {
+                    if (terrainPrices) return .56f*budget+.03f*gap;
                     var distance=Math.Min(d,gap+12);
                     var terrain=(lane%4) switch {0 => .08f, 2=>.35f, _=>.65f};
                     return .59f*budget*(1-terrain) + terrain*distance + .03f*gap;
@@ -281,7 +292,8 @@ internal sealed partial class ReachabilitySearch
                             Offer(node,null,0,end,v,0,travel);
                 }
             }
-            var aim = _field?.TurningWaypoint(p,reachAhead) ?? _target;
+            var aim = terrainPrices ? prices!.Waypoint(p,reachAhead,_target) :
+                _field?.TurningWaypoint(p,reachAhead) ?? _target;
             if (fresh && RayGap(p)>6f)
                 aim=p+(aim-p).Rotate(tilt);
             var radial = mapOrigin - p;

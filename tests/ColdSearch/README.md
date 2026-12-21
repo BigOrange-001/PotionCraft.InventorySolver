@@ -11,9 +11,9 @@ $py = "$lab/env/Scripts/python.exe"
 & $py tests/ColdSearch/extract.py $game "$lab/maps"
 dotnet build tests/ColdSearch -c Release -o "$lab/worker"
 dotnet build tests/RouteAudit -c Release -o "$lab/check"
-& $py tests/ColdSearch/run.py "$lab/worker" "$lab/maps" "$lab/full" --seconds 300 --workers 20 --memory 4096
-& $py tests/ColdSearch/run.py "$lab/worker" "$lab/maps" "$lab/early" --stock early --only Water/Necromancy --seconds 300
-& $py tests/ColdSearch/run.py "$lab/worker" "$lab/maps" "$lab/start" --stock start --only Water/Necromancy --seconds 300
+& $py tests/ColdSearch/run.py "$lab/worker" "$lab/maps" "$lab/full" --seconds 300 --segmented --workers 20 --memory 4096
+& $py tests/ColdSearch/run.py "$lab/worker" "$lab/maps" "$lab/early" --stock early --only Water/Necromancy --seconds 300 --segmented
+& $py tests/ColdSearch/run.py "$lab/worker" "$lab/maps" "$lab/start" --stock start --only Water/Necromancy --seconds 300 --segmented
 ```
 
 每题起一个新进程，传入地图、目标和预算。引擎不接路线库。分段只在题内续算，`--segmented` 用游戏的分段预算。默认求 III 级，`--mode CountFirst` 优先件数。每题计时从搜索开始到最后一轮返回，另记含加载和复核的进程总时间。超时单列。
@@ -21,7 +21,7 @@ dotnet build tests/RouteAudit -c Release -o "$lab/check"
 - `full` 提供原版 58 种材料、日盐和月盐，每种 10 万份。
 - `early` 和 `start` 分别用 15 种和 4 种开局库存，不给盐。数量见 `WorldData.cs`。
 - 每条路线从头模拟。单味研磨扰动为一个浮点间隔及 ±0.00001。联合研磨扰动为 ±0.0001，动作距离为 ±0.0005。变帧率和冷却顺序也参与漩涡测试。额外保留一个冷锅移动刻的强伤害余量。回放不自动校正最后一次加水。
-- 搅拌用 30、60、90、120、144、165 帧和三种起始相位复核。分别模拟多次物理更新后统一结算伤害，以及每帧输入一次、物理更新逐次消耗搅拌量。后者包含沼泽边缘限速。另做随机相位与研磨、距离、加热的联合扰动。
+- 搅拌用 30、60、90、120、144、165 帧和三种起始相位复核。分别模拟多次物理更新后统一结算伤害，以及每帧输入一次、物理更新逐次消耗搅拌量。后者包含骨墙和沼泽边缘限速。另做随机相位与研磨、距离、加热的联合扰动。
 - 通过表示这些模拟样本全部成功，实机输入、帧序和碰撞仍需在游戏中验证。预算内没有解不能证明无解。
 
 ## 搜完再对照
