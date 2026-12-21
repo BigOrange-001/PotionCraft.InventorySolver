@@ -18,10 +18,10 @@ internal sealed partial class ReachabilitySearch
         internal readonly bool KeepTail;
         internal readonly Draw Water;
         internal readonly Turn Spin;
-        internal readonly float Grind, Cut, Sweep;
+        internal readonly float Grind, Cut, Sweep, Carry;
         internal readonly VortexDefinition? Portal;
-        internal Edge(Prefix source, Material? ingredient, float grind, Point2 end, VortexDefinition? portal, float cut, float sweep, bool keepTail, Turn spin=default, Draw water=default)
-        { Water=water; Spin=spin; KeepTail = keepTail; Cut = cut; Sweep = sweep; Source = source; Ingredient = ingredient; Grind = grind; End = end; Portal = portal; }
+        internal Edge(Prefix source, Material? ingredient, float grind, Point2 end, VortexDefinition? portal, float cut, float sweep, bool keepTail, Turn spin=default, Draw water=default,float carry=0)
+        { Carry=carry; Water=water; Spin=spin; KeepTail = keepTail; Cut = cut; Sweep = sweep; Source = source; Ingredient = ingredient; Grind = grind; End = end; Portal = portal; }
     }
 
     internal sealed class Wave
@@ -148,7 +148,7 @@ internal sealed partial class ReachabilitySearch
             return ((int)MathF.Floor(point.X * scale), (int)MathF.Floor(point.Y * scale),
                 (int)(health * 3), family);
         }
-        void Offer(Prefix node, Material? m, float grind, Point2 end, VortexDefinition? portal = null, float cut = 0, float sweep = 0, bool keep = false, Turn spin=default, Draw water=default)
+        void Offer(Prefix node, Material? m, float grind, Point2 end, VortexDefinition? portal = null, float cut = 0, float sweep = 0, bool keep = false, Turn spin=default, Draw water=default,float carry=0)
         {
             var depth = node.Depth + (m == null ? 0 : 1);
             var paid = node.Cost + (m?.Price ?? 0) + spin.Price;
@@ -197,7 +197,7 @@ internal sealed partial class ReachabilitySearch
                 wave.Open.KeepBest(capacity*2/3);
                 Check();
             }
-            wave.Open.Push(new Edge(node, m, grind, end, portal, cut, sweep,keep,spin,water), score, paid);
+            wave.Open.Push(new Edge(node, m, grind, end, portal, cut, sweep,keep,spin,water,carry), score, paid);
         }
         void Expand(Prefix node)
         {
@@ -276,6 +276,7 @@ internal sealed partial class ReachabilitySearch
                 return;
             }
             if (node.Depth >= cap || !Competitive(node.Depth+1,node.Cost+shortest)) return;
+            var carry=turns!=null ? QueuedHeading(node) : 0;
             var deltaTarget = _target - p;
             var x = Point2.Dot(axis, deltaTarget);
             var y = Point2.Cross(axis, deltaTarget);
@@ -299,6 +300,16 @@ internal sealed partial class ReachabilitySearch
                 if (near && node.Depth > 0 && node.Depth <= 3 && lane % 4 == 2 &&
                     m.Price <= shortest*2.3 && (node.Position-_target).Length < 10)
                     TurnInPlace(node,m,false);
+                if (carry!=0 && !m.Path.Definition.IsTeleportation && (m.Price<shortest*3 || lane%2==1))
+                {
+                    foreach (var sample in m.Path.Templates)
+                        Offer(node,m,sample.Grind,p+sample.Path.End.Rotate(carry),carry:carry);
+                    var aligned=Project(m.Path,(aim-p).Rotate(-carry));
+                    if (aligned>.001f && aligned<.999f)
+                        Offer(node,m,aligned,p+m.Path.EndAtGrind(aligned).Rotate(carry),carry:carry);
+                    if (near && _order.TerminalMaterialsSatisfied(node.Used.Add(m.Id)) &&
+                        WorthTrying(node.Depth+1,node.Cost+m.Price,pool)) CloseQueue(node,m,carry);
+                }
                 if (turns!=null && (node.Depth==0 || m.Price<shortest*3.4 || m.Path.Definition.IsTeleportation))
                 {
                     var heading=lane%2==1 ? aim : _target;
@@ -378,6 +389,7 @@ internal sealed partial class ReachabilitySearch
                 (turns!=null || edge.KeepTail || src.Tail != null || signatures || _hasSwamp || !wave.Seen.TryGetValue(Cell(edge.End,1,src.Used), out var old) || old > Spent(paid,depth)))
             {
                 var child = edge.Water.Distance>0 ? WaterStroke(edge) :
+                    edge.Carry!=0 ? ExtendQueue(edge) :
                     edge.Spin.Salt!=null ? TurnAndAdvance(edge) :
                     edge.Portal != null ? Bend(edge, edge.Portal) :
                     edge.Cut > 0 ? AdvanceTail(edge) :

@@ -19,6 +19,7 @@ internal sealed partial class ReachabilitySearch
         bool Safe(RecipeReplayResult result) => result.Success && result.Tier == plan.PredictedTier &&
             result.MinimumHealth > reserve;
         var steps = plan.Steps;
+        bool swamp=false;
         if (request.World.Physics.UseTriggerUpdates && request.World.Physics.FixedDeltaTime>0 &&
             steps.Any(s=>s.Action==RecipeAction.Ingredient && !s.IsTeleportation || s.Action==RecipeAction.Stir))
         {
@@ -28,9 +29,13 @@ internal sealed partial class ReachabilitySearch
             foreach (var phase in new[] {0f,.35f,.7f})
             {
                 if (expired()) return false;
-                bool TestFrame(BrewingSimulator probe) =>
-                    Safe(RecipeReplay.Run(request,plan,simulator:probe,checkpoint:checkpoint,
-                        pulseDelta:(_,_)=>1f/hz,correctFinalPour:false));
+                bool TestFrame(BrewingSimulator probe)
+                {
+                    var result=RecipeReplay.Run(request,plan,simulator:probe,checkpoint:checkpoint,
+                        pulseDelta:(_,_)=>1f/hz,correctFinalPour:false);
+                    swamp|=probe.SwampFrames>0;
+                    return Safe(result);
+                }
                 if (!TestFrame(simulator.WithRenderCadence(hz,phase)) || expired() ||
                     !TestFrame(simulator.WithSpoonFrames(hz,phase))) return false;
             }
@@ -65,20 +70,27 @@ internal sealed partial class ReachabilitySearch
             s.ExpectedPosition,s.Action,s.ExpectedAngle,Math.Max(0,s.TravelDistance+delta),s.StirToEnd,
             s.MinimumGrind,s.IsTeleportation,s.Amount,s.TargetHeat,s.ExpectedRemainingPathLength,s.GrindInterval,
             s.PositionTolerance,s.AdaptiveStir,s.QueueOnly);
-        if (steps.Any(Sensitive))
+        if (swamp || steps.Any(Sensitive))
         {
             var altered = steps.ToArray();
-            bool Test(int fps, PulseTiming timing, int seed)
+            bool Test(int fps, PulseTiming timing, int seed, BrewingSimulator? probe=null)
             {
                 var other = new RecipePlan(plan.SnapshotSequence,plan.TargetId,altered,plan.Consumption,plan.PredictedTier);
-                var result = RecipeReplay.Run(request,other,g,simulator:simulator,checkpoint:checkpoint,
+                var result = RecipeReplay.Run(request,other,g,simulator:probe ?? simulator,checkpoint:checkpoint,
                     pulseTiming:timing,correctFinalPour:false,
                     pulseDelta:!bends ? null : (step,frame) =>
                         (1 + .16f * MathF.Sin(step*3.31f+frame*1.61f+seed)) / fps);
-                return Safe(result);
+                if (!Safe(result)) return false;
+                if (probe==null || plan.PredictedTier!=3) return true;
+                return request.World.Tiers.RawPower(result.Position.DistanceTo(request.Target.Position)+.002f,
+                    TierRules.DeltaAngle(result.Angle,request.Target.Rotation))>=1;
             }
             var rand = new Random(152401);
-            for (int k=0; k<(bends || plan.SaltGrains > 0 ? 32 : 8); k++)
+            int ordinary=bends || plan.SaltGrains>0 ? 32 : 8;
+            // Changing the input phase can move the exact point where a
+            // swamp starts deleting path. Perturb it jointly with the grind
+            // and travel controls. The audit uses a separate random stream.
+            for (int k=0; k<ordinary+(swamp ? 96 : 0); k++)
             {
                 if (expired()) return false;
                 for (int i=0; i<steps.Count; ++i)
@@ -88,8 +100,17 @@ internal sealed partial class ReachabilitySearch
                     if (Sensitive(s))
                         altered[i] = Shift(s,(k<2 ? 2*k-1 : (float)(rand.NextDouble()*2-1))*.0005f);
                 }
-                if (!Test((k%3) switch { 0=>30, 1=>144, _=>240 },k%2==0 ? PulseTiming.AfterCooling : PulseTiming.WithCooling,k))
-                    return false;
+                var timing=k%2==0 ? PulseTiming.AfterCooling : PulseTiming.WithCooling;
+                if (k<ordinary)
+                {
+                    if (!Test((k%3) switch { 0=>30, 1=>144, _=>240 },timing,k)) return false;
+                }
+                else
+                {
+                    var hz=(k%8) switch { 0=>30,1=>60,2=>90,3=>120,4=>144,5=>165,_=>rand.Next(30,196) };
+                    var phase=(k*.618034f)%1;
+                    if (!Test(hz,timing,k,simulator!.WithSpoonFrames(hz,phase))) return false;
+                }
             }
             if (bends || plan.SaltGrains > 0)
             {
