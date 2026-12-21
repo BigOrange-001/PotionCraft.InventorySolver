@@ -1,0 +1,137 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using PotionCraftInventorySolver.Core.Model;
+using PotionCraftInventorySolver.Core.Planning;
+using PotionCraftInventorySolver.Integrations;
+using PotionCraftInventorySolver.Planning;
+
+// Synthetic checkpoint fixtures only. No game process, save or Unity assemblies.
+var passed = 0;
+void Check(bool ok, string name)
+{
+    if (!ok) throw new Exception(name);
+    passed++;
+}
+void Reject(Action action, string name)
+{
+    try { action(); }
+    catch (InvalidOperationException) { passed++; return; }
+    throw new Exception(name);
+}
+InventoryEntry Item(string id, int n) => new(id, id, "", n, true);
+BrewSnapshot Pot(int flowers = 0, int roots = 0, string touching = "", int tier = 0,
+    string mortar = "", string[]? effects = null, float x = 0, float tail = 0, bool vortex = false,
+    int crystals = 0, int pending = 0)
+{
+    var used = new List<InventoryEntry>();
+    if (flowers > 0) used.Add(Item("Waterbloom", flowers));
+    if (roots > 0) used.Add(Item("Terraria", roots));
+    if (crystals > 0) used.Add(Item("Crystal", crystals));
+    return new BrewSnapshot(new Point2(x, 0), 0, 1, 0, 0, touching, tier, mortar, 0, used,
+        effects ?? Array.Empty<string>(), new BrewMotion(tail, inVortex: vortex, pendingCrystals: pending,
+            crystalTail: pending > 0 ? tail : 0));
+}
+GameSnapshot State(BrewSnapshot pot, int flowers, int roots) => new(1, SnapshotAvailability.Ready, "", "Water", "", null,
+    pot, new[] { Item("Waterbloom", flowers), Item("Terraria", roots) }, Array.Empty<EffectTarget>());
+RecipeStep Collect(string effect, int amount = 1) => new("effect:" + effect, "", 0, "", default(Point2), RecipeAction.Collect, amount: amount);
+var flower = new RecipeStep("Waterbloom", "", 1, "", default(Point2), expectedRemainingPathLength: 0);
+var root = new RecipeStep("Terraria", "", 0, "", default(Point2), expectedRemainingPathLength: 0);
+var pour = new RecipeStep("pour", "", 0, "", default(Point2), RecipeAction.Pour, travelDistance: .4f);
+var initial = State(Pot(), 4, 3);
+var plan = new RecipePlan(1, "Water/WildGrowth",
+    new[] { flower, root, root, flower, root, flower, flower, pour, Collect("WildGrowth") }, "", 3);
+var guard = new AutoBrewGuard(plan, initial.Brew!, 0);
+var ready = Pot(4, 3, "WildGrowth", 3);
+var collected = Pot(4, 3, effects: Enumerable.Repeat("WildGrowth", 3).ToArray());
+var stops = new[] { Pot(), Pot(1), Pot(1,1), Pot(1,2), Pot(2,2), Pot(2,3), Pot(3,3), Pot(4,3), ready, collected };
+for (var i = 0; i < stops.Length; i++)
+{
+    var spent = stops[i].UsedComponents;
+    var state = State(stops[i], 4 - (spent.FirstOrDefault(k => k.Id == "Waterbloom")?.Count ?? 0),
+        3 - (spent.FirstOrDefault(k => k.Id == "Terraria")?.Count ?? 0));
+    Check(PlanExecutionGuard.IsConsistent(state, initial, plan, "WildGrowth", false, out var reason)
+        && reason.Length == 0, "prefix " + i);
+    guard.Check(stops[i], i, i < plan.Steps.Count);
+}
+Check(plan.IngredientCount == 7 && plan.Steps.Count == 9, "steps vs ingredients");
+Reject(() => guard.Check(Pot(1,2), 2, true), "extra consecutive root");
+Reject(() => guard.Check(Pot(1,1), 3, false), "missing root");
+Reject(() => guard.Check(Pot(mortar: "Waterbloom"), 0, true), "occupied mortar");
+Reject(() => guard.Check(Pot(1, x: .1f), 1, true), "position drift");
+Reject(() => guard.Check(Pot(1, tail: .2f), 1, true), "tail drift");
+Reject(() => guard.Check(Pot(4,3,"WildGrowth",2), 8, true), "lower tier");
+Reject(() => guard.Check(Pot(4,3,"Healing",3), 8, true), "wrong effect");
+Reject(() => guard.Check(Pot(4,3,"WildGrowth",3,vortex:true), 8, true), "vortex at collection");
+Reject(() => guard.Check(ready, 9, false), "missing effect after heat");
+Check(PlanExecutionGuard.IsConsistent(State(Pot(1), 2, 3), initial, plan, "WildGrowth", false, out var shortage)
+    && shortage.Length > 0, "insufficient future stock");
+Check(!PlanExecutionGuard.IsConsistent(State(Pot(4,3,effects:new[] { "Healing" }),0,0), initial, plan,
+    "WildGrowth",false,out _), "effect changed externally");
+var pair = new RecipePlan(1, "", new[] { Collect("Healing", 2), Collect("WildGrowth", 3) }, "");
+var two = new AutoBrewGuard(pair, Pot(), 0);
+two.Check(Pot(touching:"Healing", tier:2), 0, true);
+two.Check(Pot(touching:"WildGrowth", tier:3, effects:new[] { "Healing", "Healing" }), 1, true);
+Reject(() => two.Check(Pot(touching:"Healing", tier:3), 0, true), "higher tier than compound slot");
+var resumed = new AutoBrewGuard(new RecipePlan(1, "", new[] { root, Collect("Healing") }, ""), Pot(1,1), 0);
+resumed.Check(Pot(1,2,"Healing",3), 1, true);
+Reject(() => resumed.Check(Pot(1,1), 1, false), "resume prefix reset");
+Check(ProbeInput.StirInput(.25f,.25f,1,.01f,1) == 0, "queued motion prevents overstir");
+Check(ProbeInput.PourInput(.001f, f => .01f + f) == 0, "ladle minimum would overshoot");
+Check(!ProbeInput.NeedsSalt(2,2,2,2), "stop after last grain");
+Reject(() => ProbeInput.NeedsSalt(2,1,2,1), "salt stock mismatch");
+
+// Immediate crystal, queued crystal and resuming an existing pair of crystals.
+var crystalsBefore = passed;
+var origin = new Point2(0,0);
+var exit = new Point2(3,0);
+var exit2 = new Point2(6,0);
+var crystal = new RecipeStep("Crystal", "", .4f, "", exit, isTeleportation:true, expectedRemainingPathLength:0);
+var queue = new RecipeStep("Crystal", "", .4f, "", origin, isTeleportation:true, queueOnly:true, expectedRemainingPathLength:4);
+var jump = new RecipeStep("", "", 0, "", exit, RecipeAction.Teleport, expectedRemainingPathLength:0);
+var armed = Pot(crystals:1, pending:1, tail:4);
+var landed = Pot(crystals:1, x:3, touching:"Healing", tier:3);
+RecipePlan Route(params RecipeStep[] steps) => new(1, "", steps.Append(Collect("Healing")), "");
+var immediate = new AutoBrewGuard(Route(crystal), Pot(), 0);
+immediate.Check(landed,1,true);
+Reject(() => immediate.Check(Pot(crystals:1,x:2,touching:"Healing",tier:3),1,true), "wrong exit despite tier");
+Reject(() => immediate.Check(armed,1,false), "crystal not fired");
+var queued = new AutoBrewGuard(Route(queue, jump), Pot(), 0);
+queued.Check(armed,1,true);
+queued.Check(landed,2,true);
+Reject(() => queued.Check(landed,1,false), "queued crystal fired too early");
+Reject(() => queued.Check(Pot(crystals:2,x:3),2,false), "queued crystal charged twice");
+Reject(() => new AutoBrewGuard(Route(jump),Pot(),0), "empty teleport queue");
+Reject(() => new AutoBrewGuard(Route(queue,jump,jump),Pot(),0), "too many teleports");
+var jump1 = new RecipeStep("", "", 0, "", exit, RecipeAction.Teleport, expectedRemainingPathLength:4);
+var jump2 = new RecipeStep("", "", 0, "", exit2, RecipeAction.Teleport, expectedRemainingPathLength:0);
+var doublePot = Pot(crystals:2, pending:2, tail:8);
+var pairGuard = new AutoBrewGuard(Route(jump1, jump2), doublePot, 2);
+pairGuard.Check(doublePot,0,true);
+pairGuard.Check(Pot(crystals:2,pending:1,x:3,tail:4),1,true);
+pairGuard.Check(Pot(crystals:2,x:6,touching:"Healing",tier:3),2,true);
+Reject(() => pairGuard.Check(Pot(crystals:2,x:6),1,false), "consumed two crystals in one step");
+
+var first = doublePot.Motion!;
+var transfer = new CrystalTransfer(jump1, first, origin, origin, exit, 4);
+var flying = new BrewMotion(4, teleporting:true, pendingCrystals:1, crystalTail:4);
+Check(transfer.Observe(true,true,first,origin) == CrystalTransfer.Command.Nudge, "arm first jump");
+Check(transfer.Observe(true,false,first,origin) == CrystalTransfer.Command.Wait, "no extra input before FixedUpdate");
+Check(transfer.Observe(false,false,flying,origin) == CrystalTransfer.Command.Wait && transfer.InFlight, "wait for fade");
+Check(transfer.Observe(false,false,armed.Motion!,exit) == CrystalTransfer.Command.Wait, "wait for settling");
+Check(transfer.Observe(false,true,armed.Motion!,exit) == CrystalTransfer.Command.Landed, "leave second crystal armed");
+Reject(() => transfer.Observe(true,true,first,origin), "do not rearm a consumed crystal");
+Reject(() => transfer.Observe(false,true,armed.Motion!,exit2), "wrong landing");
+Reject(() => transfer.Observe(false,true,new BrewMotion(4),exit), "trailing crystal lost");
+Reject(() => transfer.Observe(false,true,new BrewMotion(3,pendingCrystals:1),exit), "trailing length drift");
+Reject(() => new CrystalTransfer(jump1,first,exit,origin,exit,4), "wrong start");
+Reject(() => new CrystalTransfer(jump1,first,origin,origin,exit2,4), "wrong endpoint before firing");
+Reject(() => new CrystalTransfer(jump1,first,origin,origin,exit,3), "wrong length before firing");
+var mixed = new BrewMotion(9,pendingCrystals:1,crystalTail:6);
+Reject(() => new CrystalTransfer(jump,mixed,origin,origin,exit,4), "ordinary prefix still pending");
+Check(ProbeInput.StirTail(mixed,true,null,3) == 6, "stop before queued crystal and subsequent herb");
+Check(ProbeInput.StirTail(mixed,false,7,2) == 7, "partial stir before crystal");
+Reject(() => ProbeInput.StirTail(mixed,false,5,4), "partial stir past crystal");
+Check(ProbeInput.StirTail(new BrewMotion(3),true,null,3) == 0, "ordinary stir to end");
+Check(ProbeInput.StirInput(.002f,0,1,.02f,1) * .02f > .001f, "native trigger threshold");
+Console.WriteLine($"PASS {passed} checks including {passed-crystalsBefore} crystal/queue checks.");

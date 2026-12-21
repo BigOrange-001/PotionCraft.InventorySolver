@@ -1,0 +1,100 @@
+using System;
+using System.Linq;
+using PotionCraftInventorySolver.Core.Model;
+using PotionCraftInventorySolver.Core.Planning;
+using PotionCraftInventorySolver.Core.Presentation;
+using PotionCraftInventorySolver.Core.Simulation;
+
+namespace PotionCraftInventorySolver.Planning;
+
+// This is stricter than passive guidance. At a settled boundary all consumed items
+// must match this exact prefix, including consecutive uses of the same ingredient.
+internal sealed class AutoBrewGuard
+{
+    private readonly RecipePlan _plan;
+    private readonly BrewSnapshot _initial;
+    private readonly bool _multiple;
+    private readonly int[] _pendingCrystals;
+
+    internal AutoBrewGuard(RecipePlan plan, BrewSnapshot initial, int pendingCrystals)
+    {
+        _plan = plan;
+        _initial = initial;
+        _multiple = plan.Steps.Count(s => s.Action == RecipeAction.Collect) > 1;
+        if (plan.Steps.Count == 0 || plan.Steps[plan.Steps.Count - 1].Action != RecipeAction.Collect)
+            throw new InvalidOperationException("请选择包含收效步骤的完整路线");
+        _pendingCrystals = new int[plan.Steps.Count + 1];
+        _pendingCrystals[0] = pendingCrystals;
+        for (var i = 0; i < plan.Steps.Count; i++)
+        {
+            var step = plan.Steps[i];
+            // Immediate crystal ingredients are both added and consumed in one step.
+            // A separate Teleport action consumes one already in the cauldron.
+            if (step.Action == RecipeAction.Ingredient && step.IsTeleportation && step.QueueOnly) pendingCrystals++;
+            if (step.Action == RecipeAction.Teleport)
+            {
+                if (pendingCrystals == 0) throw new InvalidOperationException("路线缺少待传送的晶体，请重新求解");
+                pendingCrystals--;
+            }
+            _pendingCrystals[i + 1] = pendingCrystals;
+            if (step.Action == RecipeAction.Ingredient &&
+                (step.Amount != 1 || !(step.GrindFraction >= 0 && step.GrindFraction <= 1) ||
+                 !(Math.Abs(GrindExecution.Target(step) - step.GrindFraction) <= 1e-6f)))
+                throw new InvalidOperationException("研磨目标未同步，请重新求解");
+            if (step.Action == RecipeAction.Collect && (!step.IngredientId.StartsWith("effect:", StringComparison.Ordinal) ||
+                step.IngredientId.Length <= 7 || Tier(step) < 1 || Tier(step) > 3))
+                throw new InvalidOperationException("缺少明确的收效目标");
+        }
+    }
+
+    private int Tier(RecipeStep step) => _multiple ? step.Amount : _plan.PredictedTier;
+
+    // Call only after PlanExecutionGuard has validated the order, effect sequence,
+    // upper bounds on usage and stock for the rest of the plan.
+    internal void Check(BrewSnapshot brew, int completed, bool beforeAction)
+    {
+        if (!(brew.Health > 0) || brew.Motion == null || brew.Motion.Stirring || brew.Motion.Pouring || brew.Motion.Teleporting)
+            throw new InvalidOperationException("药瓶尚未稳定，请检查当前锅");
+        if (brew.MortarIngredientId.Length != 0)
+            throw new InvalidOperationException("请先清空研钵，再重新求解");
+        if (brew.Motion.PendingCrystals != _pendingCrystals[completed])
+            throw new InvalidOperationException("待传送的晶体数量已变化，请重新求解");
+        var expected = _initial.UsedComponents.ToDictionary(i => i.Id, i => i.Count);
+        var slots = _initial.CollectedEffects.Count;
+        for (var i = 0; i < completed; i++)
+        {
+            var s = _plan.Steps[i];
+            if (s.Action == RecipeAction.Collect) slots += Tier(s);
+            if (s.Action != RecipeAction.Ingredient && s.Action != RecipeAction.Salt) continue;
+            expected.TryGetValue(s.IngredientId, out var count);
+            expected[s.IngredientId] = count + s.Amount;
+        }
+        if (brew.CollectedEffects.Count != slots)
+            throw new InvalidOperationException("实际收效数量与进度不符");
+        if (brew.UsedComponents.Count != expected.Count ||
+            brew.UsedComponents.Any(i => !expected.TryGetValue(i.Id, out var count) || count != i.Count))
+            throw new InvalidOperationException("锅内材料与执行进度不符，请重新求解");
+
+        var next = completed < _plan.Steps.Count ? _plan.Steps[completed] : null;
+        if (completed > 0 && next != null)
+        {
+            var last = _plan.Steps[completed - 1];
+            if (next.Action != RecipeAction.Collect || last.Action == RecipeAction.Teleport || last.IsTeleportation)
+            {
+                if (last.ExpectedPosition is { } target && !(brew.Position.DistanceTo(target) <= last.PositionTolerance) ||
+                    !(Math.Abs(TierRules.DeltaAngle(brew.Angle, last.ExpectedAngle)) <= AutomaticStepProgress.AngleTolerance))
+                    throw new InvalidOperationException("药瓶偏离预计停点，请按当前锅重新求解");
+                if (last.ExpectedRemainingPathLength is { } tail &&
+                    !(Math.Abs(brew.Motion.RemainingPathLength - tail) <= AutomaticStepProgress.PathTolerance))
+                    throw new InvalidOperationException("剩余路径与预计不符，请重新求解");
+            }
+        }
+        if (!beforeAction || next?.Action != RecipeAction.Collect) return;
+        // The live game is authoritative at the collection point, even if the
+        // predicted coordinates differ by a few pixels.
+        if (brew.Motion.InVortex || next.IngredientId != "effect:" + brew.TouchingEffectId)
+            throw new InvalidOperationException("没有对准目标药效，未拉风箱");
+        if (brew.LiveTier != Tier(next))
+            throw new InvalidOperationException($"目标 {Tier(next)} 级，实际 {brew.LiveTier} 级，未拉风箱");
+    }
+}

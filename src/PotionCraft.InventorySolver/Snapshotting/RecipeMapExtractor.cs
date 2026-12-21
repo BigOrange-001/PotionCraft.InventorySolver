@@ -359,8 +359,6 @@ internal sealed class RecipeMapExtractor
 
             foreach (var hint in path.fixedPathHints)
             {
-                var physical = hint.evenlySpacedPointsFixedPhysics;
-                if (physical?.points == null || physical.points.Length < 2) continue;
                 if (hint is TeleportationFixedHint tele)
                 {
                     FlushNormalBuffer();
@@ -376,6 +374,8 @@ internal sealed class RecipeMapExtractor
                 }
                 else
                 {
+                    var physical = hint.evenlySpacedPointsFixedPhysics;
+                    if (physical?.points == null || physical.points.Length < 2) continue;
                     foreach (var p in physical.points)
                     {
                         var point = MapPoint(path.thisTransform, p);

@@ -13,6 +13,7 @@ using PotionCraft.ObjectBased.RecipeMap.RecipeMapItem.Zones;
 using PotionCraft.ScriptableObjects.Salts;
 using PotionCraft.ScriptableObjects.Ingredient;
 using PotionCraft.Settings;
+using PotionCraftInventorySolver.Core.Model;
 using PotionCraftInventorySolver.Core.Planning;
 using PotionCraftInventorySolver.Core.Simulation;
 using PotionCraftInventorySolver.GameAccess;
@@ -21,17 +22,35 @@ using UnityEngine;
 
 namespace PotionCraftInventorySolver.Integrations;
 
-// Restricted to explicit diagnostic hotkeys. Only the timed experiment overrides the clock.
+// Shared by player-initiated brewing and diagnostic probes. Only the timed experiment overrides the clock.
 // Every action is a native game input. Bottle, path geometry, HP and effects are observations.
 internal sealed class NativeProbeDriver
 {
-    private enum Phase { Start, Mortar, Ground, Dropped, Salting, Stir, Vortex, BellowsInput, Cooling, Pour, Collecting, Settling, Done }
+    private enum Phase { Start, Mortar, Ground, Dropped, Salting, Stir, Crystal, Vortex, BellowsInput, Cooling, Pour, Collecting, Settling, Done }
     private Phase _phase;
     private int _step = -1;
     private int _stackId;
     internal string PhaseInfo => $"phase={_phase} stack={_stackId} elapsed={Time.unscaledTime - _since:F3}";
+    internal string PlayerStatus => _phase switch
+    {
+        Phase.Mortar => "研钵就位",
+        Phase.Ground => "准备下锅",
+        Phase.Dropped => "正在投料",
+        Phase.Salting => "加入旋转盐",
+        Phase.Stir => "正在搅拌",
+        Phase.Crystal => _transfer?.InFlight == true ? "晶体传送中" : "轻搅触发晶体",
+        Phase.Pour => "正在倒基底",
+        Phase.Vortex => "漩涡加热",
+        Phase.Cooling => "等待冷却",
+        Phase.Collecting => "正在收效",
+        Phase.Settling or Phase.Done => "核对停点",
+        _ => _coals.Heat > 0 ? "等待冷却" : "核对下一步"
+    };
     private float _since, _readySince = -1, _tail, _startRadius;
     private readonly SearchRequest _request;
+    private readonly Action<int>? _beforeAction;
+    private int _effectsBefore;
+    private string _collectId = "";
     private readonly Action<string> _log;
     private readonly ExactGrindAssist _grind;
     private readonly BellowsCoals _coals;
@@ -42,6 +61,8 @@ internal sealed class NativeProbeDriver
     private int _count;
     private float _beforeDrop, _stirStart;
     private bool _swamp;
+    private TeleportationFixedHint? _crystal;
+    private CrystalTransfer? _transfer;
     private Salt? _salt;
     private int _saltStock, _saltUsed, _delivered;
 
@@ -96,14 +117,18 @@ internal sealed class NativeProbeDriver
         _log(FormattableString.Invariant($"[PhysicsClock] requestedHz={_pulseHz} elapsed={seconds:F6} frames={_timedFrames} wallFps={fps:F3} restored=true"));
     }
 
-    internal NativeProbeDriver(SearchRequest request, RecipePlan plan, ExactGrindAssist grind, Action<string> log, bool resumeHalf, int pulseHz, PulseTiming timing)
+    internal NativeProbeDriver(SearchRequest request, RecipePlan plan, ExactGrindAssist grind, Action<string> log,
+        bool resumeHalf, int pulseHz, PulseTiming timing, Action<int>? beforeAction = null)
     {
+        _beforeAction = beforeAction;
+        if (beforeAction != null && pulseHz != 0)
+            throw new InvalidOperationException("自动炼药只能使用正常游戏时钟");
         if ((!RecipeRouteLibrary.IsFreshPot(request) && !resumeHalf) ||
-            request.Snapshot.BaseId != "Water" && request.Snapshot.BaseId != "Oil" ||
+            !(beforeAction != null ? BeamSearch.IsSupportedBase(request.Snapshot.BaseId) :
+                request.Snapshot.BaseId == "Water" || request.Snapshot.BaseId == "Oil") ||
             plan.Steps.Count == 0 || plan.Steps[plan.Steps.Count - 1].Action != RecipeAction.Collect ||
-            plan.Steps.Any(s => s.Action == RecipeAction.Teleport ||
-                s.Action == RecipeAction.Ingredient && (s.IsTeleportation || s.Amount != 1)))
-            throw new InvalidOperationException("当前锅或动作不适合自动对账");
+            plan.Steps.Any(s => s.Action == RecipeAction.Ingredient && s.Amount != 1))
+            throw new InvalidOperationException("当前路线不支持自动执行");
         _pulseHz = pulseHz;
         _timing = timing;
         _map = Managers.RecipeMap;
@@ -118,6 +143,7 @@ internal sealed class NativeProbeDriver
             throw new InvalidOperationException("请在非教程炼金室等待风箱及镜头就绪。");
         foreach (var s in plan.Steps)
             if (s.Action == RecipeAction.VortexPulse || s.Action == RecipeAction.Vortex) BellowsAngle(s.TargetHeat);
+        if (beforeAction != null) BellowsAngle(1);
     }
 
     internal static void SelectBase(SearchRequest current, string target)
@@ -167,6 +193,8 @@ internal sealed class NativeProbeDriver
         if (_map != Managers.RecipeMap || _map.currentMap.potionBase.name != _request.Snapshot.BaseId)
             throw new InvalidOperationException("炼金地图或基底已改变");
         if (_coals != Managers.Ingredient.coals) throw new InvalidOperationException("风箱已重新载入");
+        if (_beforeAction != null && (Managers.Room.CameraMover.IsMoving() || Managers.Tutorial.IsTutorialActive()))
+            throw new InvalidOperationException("镜头正在移动或教程已启动");
         var held = Managers.Cursor.grabbedInteractiveItem;
         if (held != null) throw new InvalidOperationException("检测到手持物品 " + held.name);
         if (_ownsClock)
@@ -189,10 +217,12 @@ internal sealed class NativeProbeDriver
         {
             case Phase.Start:
                 if (!Stable(Still() && _coals.Heat <= 0f, .12f)) break;
+                _beforeAction?.Invoke(index);
                 switch (s.Action)
                 {
                     case RecipeAction.Ingredient: Take(s); break;
                     case RecipeAction.Stir: StartStir(s); break;
+                    case RecipeAction.Teleport: StartCrystal(s); break;
                     case RecipeAction.Salt: StartSalt(s); break;
                     case RecipeAction.Vortex:
                         CheckVortex(s);
@@ -201,11 +231,20 @@ internal sealed class NativeProbeDriver
                         break;
                     case RecipeAction.Pour:
                         _startRadius = Radius();
-                        if (s.TravelDistance > _startRadius + .0001f) throw new InvalidOperationException("倒液量超出可执行距离");
+                        if (s.TravelDistance > _startRadius + (_beforeAction != null ? s.PositionTolerance : .0001f))
+                            throw new InvalidOperationException("倒液量超出可执行距离");
                         Enter(Phase.Pour);
                         break;
                     case RecipeAction.VortexPulse:
                         if (_map.CurrentVortexMapItem == null) throw new InvalidOperationException("未进入漩涡，停止加热");
+                        if (_beforeAction != null)
+                        {
+                            // Match the solver's first cooling tick, without leaving an angle
+                            // queued for the next frame if the player stops the run.
+                            Heat(s.TargetHeat, pulse: true);
+                            Enter(Phase.Cooling);
+                            break;
+                        }
                         if (!PrepareClock()) break;
                         if (_timing == PulseTiming.WithCooling)
                         {
@@ -227,9 +266,11 @@ internal sealed class NativeProbeDriver
                         }
                         break;
                     case RecipeAction.Collect:
+                        _collectId = _beforeAction == null ? _request.Target.EffectId : s.IngredientId.Substring(7);
                         if (_map.CurrentVortexMapItem != null || !_map.CanEffectBeCollected() ||
-                            _map.currentPotionEffectMapItem.Effect.name != _request.Target.EffectId)
+                            _map.currentPotionEffectMapItem.Effect.name != _collectId)
                             throw new InvalidOperationException("未接触指定药效，停止收效");
+                        _effectsBefore = Managers.Potion.collectedPotionEffects.Count(e => e != null && e.name == _collectId);
                         Heat(1);
                         // Do the game's own collection check before the next frame starts cooling.
                         _collect.Invoke(_map, null);
@@ -244,10 +285,12 @@ internal sealed class NativeProbeDriver
                     !ReferenceEquals(stack.currentlyInteractingWith, manager.mortar))
                     throw new InvalidOperationException("本次投放的材料已离开研钵，停止以免重复取料");
                 if (!Stable(true, .65f)) break;
-                var response = _grind.Execute(true, s, _request.World, _request);
+                var completed = true;
+                var response = s.GrindFraction == 0 ? "无需研磨" :
+                    _grind.Execute(true, s, _request.World, _beforeAction == null ? _request : null, out completed);
                 var actual = stack.overallGrindStatus;
                 _log(FormattableString.Invariant($"[PhysicsGrind] id={s.IngredientId} target={s.GrindFraction:R} actual={actual:R} result={response}"));
-                if (!(Math.Abs(actual - s.GrindFraction) <= .00002f)) throw new InvalidOperationException(response);
+                if (!completed || !(Math.Abs(actual - s.GrindFraction) <= .00002f)) throw new InvalidOperationException(response);
                 Enter(Phase.Ground);
                 break;
             case Phase.Ground:
@@ -270,11 +313,13 @@ internal sealed class NativeProbeDriver
                     _log($"[PhysicsStack] accepted id={s.IngredientId} stack={_stackId} used={used} queueOnly={s.QueueOnly}");
                     _stack = null;
                     if (s.QueueOnly) Enter(Phase.Settling);
+                    else if (s.IsTeleportation) StartCrystal(s);
                     else StartStir(s);
                 }
                 break;
             case Phase.Salting: SaltTick(s); break;
             case Phase.Stir: Stir(); break;
+            case Phase.Crystal: CrystalTick(); break;
             case Phase.Vortex:
                 // The native vortex drives attraction, fade-out, flight and fade-in.
                 // Stop pumping as soon as the game starts the transfer.
@@ -287,7 +332,7 @@ internal sealed class NativeProbeDriver
                 CheckVortex(s);
                 if (_coals.Heat < s.TargetHeat - .00001f) Heat(s.TargetHeat, true);
                 break;
-            case Phase.Pour: Pour(s.TravelDistance); break;
+            case Phase.Pour: Pour(Mathf.Min(_startRadius, s.TravelDistance)); break;
             case Phase.BellowsInput:
                 _log(FormattableString.Invariant($"[PhysicsHeat] frame={Time.frameCount} expected={_firstHeat:R} actual={_coals.Heat:R} nativeUpdate=true"));
                 if (Math.Abs(_firstHeat - _coals.Heat) > .00001f)
@@ -303,7 +348,8 @@ internal sealed class NativeProbeDriver
                 }
                 break;
             case Phase.Collecting:
-                if (Managers.Potion.collectedPotionEffects.Any(e => e != null && e.name == _request.Target.EffectId)) Enter(Phase.Settling);
+                if (Managers.Potion.collectedPotionEffects.Count(e => e != null && e.name == _collectId) > _effectsBefore)
+                    Enter(Phase.Settling);
                 break;
             case Phase.Settling:
                 if (Stable(Still() && !_map.isMovingByLadleStarted, .18f)) Enter(Phase.Done);
@@ -319,6 +365,8 @@ internal sealed class NativeProbeDriver
         var inventory = player.Inventory;
         var panel = player.InventoryPanel;
         var item = inventory.items.Keys.OfType<Ingredient>().FirstOrDefault(i => i != null && i.name == step.IngredientId);
+        if (item != null && item.isTeleportationIngredient != step.IsTeleportation)
+            throw new InvalidOperationException("材料传送类型与计划不符，请重新求解");
         if (item == null || inventory.GetItemCount(item) < 1 || panel == null || panel.Inventory != inventory ||
             Managers.Ingredient.mortar.ContainedStack != null || !item.RemoveFromInventoryOnTake(panel, false))
             throw new InvalidOperationException("请确认背包有材料，研钵为空");
@@ -407,14 +455,69 @@ internal sealed class NativeProbeDriver
         More();
     }
 
+    private Point2 BottlePosition()
+    {
+        var p = _map.recipeMapObject.indicatorContainer.localPosition;
+        return new Point2(p.x, p.y);
+    }
+
+    private void StartCrystal(RecipeStep step)
+    {
+        var path = _map.path;
+        var crystal = path.fixedPathHints.OfType<TeleportationFixedHint>()
+            .FirstOrDefault(h => h != null && h.isAvailableForTeleportation);
+        var graphics = crystal != null ? crystal.evenlySpacedPointsFixedGraphics : null;
+        if (crystal == null || graphics?.points == null || graphics.points.Length < 2)
+            throw new InvalidOperationException("找不到可传送的晶体路径");
+
+        // The native teleport moves the logical indicator along graphics points,
+        // even when the physics samples or the visible straight line differ.
+        var root = _map.currentMap.referencesContainer.transform;
+        Point2 MapPoint(Vector2 p)
+        {
+            var local = root.InverseTransformPoint(path.thisTransform.TransformPoint(p));
+            return new Point2(local.x, local.y);
+        }
+        var start = MapPoint(graphics.points[0]);
+        var end = MapPoint(graphics.points[graphics.points.Length - 1]);
+        var length = graphics.Length * root.InverseTransformVector(path.thisTransform.TransformVector(Vector3.right)).magnitude;
+        var motion = GameSnapshotReader.ReadMotion();
+        _transfer = new CrystalTransfer(step, motion, BottlePosition(), start, end, length);
+        _crystal = crystal;
+        _log(FormattableString.Invariant($"[AutoBrew] crystal={crystal.GetInstanceID()} pending={motion.PendingCrystals} from=({start.X:F4},{start.Y:F4}) to=({end.X:F4},{end.Y:F4})"));
+        Enter(Phase.Crystal);
+    }
+
+    private void CrystalTick()
+    {
+        var armed = _crystal != null && _crystal.isAvailableForTeleportation;
+        var motion = GameSnapshotReader.ReadMotion();
+        var command = _transfer!.Observe(armed, Still(), motion, BottlePosition());
+        if (command == CrystalTransfer.Command.Wait) return;
+        if (command == CrystalTransfer.Command.Landed)
+        {
+            _log($"[AutoBrew] crystal landed pending={motion.PendingCrystals}");
+            _crystal = null;
+            _transfer = null;
+            Enter(Phase.Settling);
+            return;
+        }
+        if (_coals.Heat > 0 || !(Math.Abs(motion.RemainingPathLength - motion.CrystalTail) <= .0001f) ||
+            _map.path.fixedPathHints.OfType<TeleportationFixedHint>()
+                .FirstOrDefault(h => h != null && h.isAvailableForTeleportation) != _crystal)
+            throw new InvalidOperationException("触发前晶体路径或锅温已变化");
+        // The native FixedUpdate threshold is 0.001 in path space. A minimal
+        // spoon input lets the game record the mark, play the flight and land.
+        ApplySpoon(.002f, _map.indicator.lengthToDeleteFromPath);
+    }
+
     private void StartStir(RecipeStep s)
     {
-        var start = GameSnapshotReader.ReadMotion().RemainingPathLength;
+        var motion = GameSnapshotReader.ReadMotion();
+        var start = motion.RemainingPathLength;
         _stirStart = start;
         // The raw & token specifies travel, independent of any queue-length residual.
-        _tail = s.StirToEnd ? 0 : _pulseHz != 0 ? start - s.TravelDistance :
-            s.ExpectedRemainingPathLength ?? (start - s.TravelDistance);
-        if (_tail < 0 || start <= _tail) throw new InvalidOperationException("余路不足");
+        _tail = ProbeInput.StirTail(motion, s.StirToEnd, _pulseHz != 0 ? null : s.ExpectedRemainingPathLength, s.TravelDistance);
         _log(FormattableString.Invariant($"[PhysicsStir] before={start:R} targetTail={_tail:R} plannedTravel={s.TravelDistance:R}"));
         Enter(Phase.Stir);
     }
@@ -430,6 +533,15 @@ internal sealed class NativeProbeDriver
         var tail = GameSnapshotReader.ReadMotion().RemainingPathLength;
         var left = (tail - _tail) / scale;
         var queued = indicator.lengthToDeleteFromPath;
+        if (indicator.IsIndicatorTeleporting())
+            throw new InvalidOperationException("搅拌时意外触发传送，已停止");
+        if (hints.Count > 0 && hints[0] is TeleportationFixedHint front && front.isAvailableForTeleportation)
+        {
+            if (!(Math.Abs(tail - _tail) <= .0001f && queued <= .001f))
+                throw new InvalidOperationException("提前到达晶体入口，停止搅拌");
+            Enter(Phase.Settling);
+            return;
+        }
         if (ProbeInput.PathConsumed(hints.Count,
             hints.Count == 1 ? hints[0].evenlySpacedPointsFixedPhysics?.points?.Length ?? 0 : 0,
             hints.Count == 1 && hints[0] is TeleportationFixedHint))
@@ -441,30 +553,7 @@ internal sealed class NativeProbeDriver
             return;
         }
         if (left <= .00002f && queued <= .001f) { Enter(Phase.Settling); return; }
-        var gap = left - queued;
-        if (gap > .000005f)
-        {
-            var settings = Settings<RecipeMapManagerIndicatorSettings>.Asset;
-            var cauldron = Managers.Ingredient.cauldron;
-            var previous = cauldron.StirringValue;
-            try
-            {
-                var cap = Mathf.Clamp01(settings.indicatorSpeedCoalsHeatDependence.Evaluate(_coals.Heat));
-                var swamp = ZonePart.GetZonesActivePartsCount(typeof(SwampZonePart)) > 0;
-                var speed = ProbeInput.StirSpeed(settings.indicatorSpeed, swamp,
-                    settings.indicatorInSwampSpeed, settings.indicatorInSwampPathDeletion);
-                if (_swamp != swamp)
-                {
-                    _swamp = swamp;
-                    var pos = _map.recipeMapObject.indicatorContainer.localPosition;
-                    var target = indicator.TargetPosition;
-                    _log(FormattableString.Invariant($"[PhysicsSwamp] active={swamp} frame={Time.frameCount} speed={speed:R} left={left:R} queued={queued:R} arc={_stirStart-tail:R} xy={pos.x:R},{pos.y:R} target={target.x:R},{target.y:R} dt={Time.deltaTime:R} fixedDt={Time.fixedDeltaTime:R}"));
-                }
-                cauldron.StirringValue = ProbeInput.StirInput(left, queued, speed, Time.deltaTime, cap);
-                indicator.MoveUsingSpoonStirring();
-            }
-            finally { cauldron.StirringValue = previous; }
-        }
+        if (left - queued > .000005f) ApplySpoon(left, queued, tail);
         // FixedUpdate stops consuming at 0.001. Finish only its real, already queued
         // residual through the same hint + recipe mark handlers as FixedUpdate.
         queued = indicator.lengthToDeleteFromPath;
@@ -476,6 +565,30 @@ internal sealed class NativeProbeDriver
             PotionManager.RecipeMarksSubManager.AddSpoonMark(marks.GetMarksList(), amount);
             hint.RunAlongPath(amount);
         }
+    }
+
+    private void ApplySpoon(float left, float queued, float? tail = null)
+    {
+        var settings = Settings<RecipeMapManagerIndicatorSettings>.Asset;
+        var cauldron = Managers.Ingredient.cauldron;
+        var previous = cauldron.StirringValue;
+        try
+        {
+            var cap = Mathf.Clamp01(settings.indicatorSpeedCoalsHeatDependence.Evaluate(_coals.Heat));
+            var swamp = ZonePart.GetZonesActivePartsCount(typeof(SwampZonePart)) > 0;
+            var speed = ProbeInput.StirSpeed(settings.indicatorSpeed, swamp,
+                settings.indicatorInSwampSpeed, settings.indicatorInSwampPathDeletion);
+            if (tail.HasValue && _swamp != swamp)
+            {
+                _swamp = swamp;
+                var pos = _map.recipeMapObject.indicatorContainer.localPosition;
+                var target = _map.indicator.TargetPosition;
+                _log(FormattableString.Invariant($"[PhysicsSwamp] active={swamp} frame={Time.frameCount} speed={speed:R} left={left:R} queued={queued:R} arc={_stirStart-tail.Value:R} xy={pos.x:R},{pos.y:R} target={target.x:R},{target.y:R} dt={Time.deltaTime:R} fixedDt={Time.fixedDeltaTime:R}"));
+            }
+            cauldron.StirringValue = ProbeInput.StirInput(left, queued, speed, Time.deltaTime, cap);
+            _map.indicator.MoveUsingSpoonStirring();
+        }
+        finally { cauldron.StirringValue = previous; }
     }
 
     private float Radius()
@@ -507,18 +620,22 @@ internal sealed class NativeProbeDriver
         return angle;
     }
 
-    private void Heat(float requested, bool sustain = false)
+    private void Heat(float requested, bool sustain = false, bool pulse = false)
     {
         if ((!sustain && _coals.Heat > 0) || _coals.disableCoolingDown) throw new InvalidOperationException("锅未冷却或处于禁止冷却状态");
+        if (_beforeAction != null && _map.CurrentVortexMapItem != null && _map.CanEffectBeCollected() && requested >= .99999f)
+            throw new InvalidOperationException("漩涡加热可能提前收效");
+        var expected = pulse ? Mathf.Clamp01(requested - _coals.heatDecreasingSpeed.Evaluate(_coals.Heat) * Time.deltaTime) : requested;
+        if (pulse && expected <= 0) throw new InvalidOperationException("当前帧过长，无法精确加热");
         var degrees = BellowsAngle(requested - _coals.Heat);
         var previous = _previous.GetValue(_coals);
         var priorCooling = _coals.disableCoolingDown;
         try
         {
-            // Extra zero-duration bellows input in LateUpdate. The regular Update already
-            // paid this frame's cooling. Let native Heat_Update consume the angle once.
+            // A short pulse includes a cooling tick as in RecipeReplay. A full
+            // bellows stroke must reach the requested heat before collection.
             _previous.SetValue(_coals, _coals.top.rotation.eulerAngles.z - degrees);
-            _coals.disableCoolingDown = true;
+            _coals.disableCoolingDown = !pulse;
             _heat.Invoke(_coals, null);
         }
         finally
@@ -527,6 +644,6 @@ internal sealed class NativeProbeDriver
             _previous.SetValue(_coals, previous);
         }
         if (!sustain) _log(FormattableString.Invariant($"[PhysicsHeat] target={requested:R} actual={_coals.Heat:R} angle={degrees:R} vortex={_map.CurrentVortexMapItem != null}"));
-        if (!(Math.Abs(_coals.Heat - requested) <= .00001f)) throw new InvalidOperationException("原版风箱热量未达到请求值");
+        if (!(Math.Abs(_coals.Heat - expected) <= .00001f)) throw new InvalidOperationException("原版风箱热量未达到请求值");
     }
 }

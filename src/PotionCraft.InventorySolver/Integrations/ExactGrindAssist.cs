@@ -34,14 +34,19 @@ internal sealed class ExactGrindAssist
     }
     public ExactGrindAssist(Action<string> warning) { _warning = warning; }
     public string Execute(bool enabled, RecipeStep? step, WorldSnapshot? world = null, SearchRequest? probe = null)
+        => Execute(enabled, step, world, probe, out _);
+
+    internal string Execute(bool enabled, RecipeStep? step, WorldSnapshot? world, SearchRequest? probe, out bool completed)
     {
+        completed = false;
         if (!RuntimeReadiness.InputReady) return "等待游戏输入与场景就绪。";
         if (!GameUiState.InAlchemy) return "请回到局内炼金室后操作。";
-        return ExecuteReady(enabled, step, world, probe);
+        return ExecuteReady(enabled, step, world, probe, out completed);
     }
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private string ExecuteReady(bool enabled, RecipeStep? step, WorldSnapshot? world, SearchRequest? probe)
+    private string ExecuteReady(bool enabled, RecipeStep? step, WorldSnapshot? world, SearchRequest? probe, out bool completed)
     {
+        completed = false;
         try
         {
             if (_thread != System.Threading.Thread.CurrentThread.ManagedThreadId) return "本次操作需在游戏主线程执行。";
@@ -146,6 +151,7 @@ internal sealed class ExactGrindAssist
             if (definition != null &&
                 (!TryNativePrefix(item, definition, stack.overallGrindStatus, out var measured) || !planned.Matches(measured)))
                 throw new InvalidOperationException($"Native prefix changed: {item.name} target={target:R} actual={stack.overallGrindStatus:R} endDelta={planned.End.DistanceTo(measured.End):R} lengthDelta={planned.Length - measured.Length:R}");
+            completed = true;
             return "研磨已到位：" + stack.overallGrindStatus.ToString("P1") + "。请按步骤手动投入。";
         }
         catch (Exception ex)

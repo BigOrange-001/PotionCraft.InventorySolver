@@ -39,7 +39,7 @@ public static class PanelDocking
     public static Point2 Size(PanelMode mode) => mode switch
     {
         PanelMode.Full => new Point2(760, 340),
-        PanelMode.Compact => new Point2(520, 72),
+        PanelMode.Compact => new Point2(596, 72),
         _ => new Point2(104, 28)
     };
     public static Point2 DefaultPosition(PanelMode mode) => mode switch

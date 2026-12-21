@@ -6,6 +6,7 @@ using System.Linq;
 using System.Threading.Tasks;
 using PotionCraftInventorySolver.Core.Model;
 using PotionCraftInventorySolver.Core.Planning;
+using PotionCraftInventorySolver.Integrations;
 using PotionCraftInventorySolver.Snapshotting;
 using PotionCraftInventorySolver.UI;
 
@@ -36,9 +37,9 @@ internal sealed partial class SolverController : IDisposable
     private WorldSnapshot? _preparedWorld;
     private Task? _prepareWorld;
 
-    public SolverController(GameSnapshotReader reader, Action<string> log, string routeFile)
+    public SolverController(GameSnapshotReader reader, Action<string> log, string routeFile, ExactGrindAssist grind)
     {
-        _reader = reader; _log = log;
+        _reader = reader; _log = log; _grind = grind;
         _freezeLearning = System.IO.File.Exists(System.IO.Path.ChangeExtension(routeFile, ".probes"));
         _routes = new LearnedRouteStore(routeFile);
         _session = new SearchSession(_routes.Routes);
@@ -58,14 +59,16 @@ internal sealed partial class SolverController : IDisposable
     public void Attach(InventoryPanel? panel)
     {
         if (_panel == panel) return;
+        StopAutoBrew("面板已关闭");
         EndProbe();
         _session.Cancel(); _published = null; _panel = panel; _round = 0; _preparing = "";
         if (panel == null) return;
         panel.SolveRequested = () => Start(false);
         panel.ContinueRequested = () => Start(true);
         panel.AlternativeRequested = ChoosePlan;
+        panel.AutoBrewRequested = ToggleAutoBrew;
         panel.CancelRequested = () => { _session.Stop(); panel.SetSolverStatus(SolverStatus.Cancelled, "已请求停止；任务退出后保留当前快照的搜索进度，可继续搜索。"); };
-        panel.SelectionChanged = () => { EndProbe(); _session.Cancel(); _published = null; _round = 0; };
+        panel.SelectionChanged = () => { StopAutoBrew("目标或选项已变化"); EndProbe(); _session.Cancel(); _published = null; _round = 0; };
     }
 
     public void Tick(GameSnapshot snapshot)
@@ -100,7 +103,7 @@ internal sealed partial class SolverController : IDisposable
             if (_published != null)
             {
                 if (!PlanStillValid(snapshot, _published, _panel.Plan, out var reason))
-                { _panel.InvalidatePlan(reason); _published = null; }
+                { StopAutoBrew(reason); _panel.InvalidatePlan(reason); _published = null; }
                 else if (reason.Length > 0)
                 { _stockWarning = true; _panel.SetSolverStatus(_publishedStatus, _publishedDetail + "\n" + reason, _publishedTechDetail); }
                 else if (_stockWarning)
@@ -127,6 +130,7 @@ internal sealed partial class SolverController : IDisposable
     private void Start(bool more)
     {
         var panel = _panel; if (panel == null) return;
+        StopAutoBrew("已开始重新求解");
         EndProbe();
         _elapsed.Restart();
         var snapshot = _reader.Capture(); panel.SetSnapshot(snapshot);
@@ -214,6 +218,7 @@ internal sealed partial class SolverController : IDisposable
 
     private void ChoosePlan(int index)
     {
+        if (AutoBrewActive) return;
         var panel = _panel;
         var request = _published;
         if (panel == null || request == null || _session.IsRunning || index < 0 || index >= _choices.Count ||
@@ -257,5 +262,5 @@ internal sealed partial class SolverController : IDisposable
             _panel.AllowVortex != initial.AllowVortex || _panel.MaxTargetTier != initial.MaxTargetTier) return false;
         return PlanExecutionGuard.IsConsistent(current, initial.Snapshot, plan, initial.Target.EffectId, initial.RespectOrder, out reason);
     }
-    public void Dispose() { EndProbe(); _session.Dispose(); _map.Reset(); _panel = null; }
+    public void Dispose() { StopAutoBrew("模组已关闭"); EndProbe(); _session.Dispose(); _map.Reset(); _panel = null; }
 }
