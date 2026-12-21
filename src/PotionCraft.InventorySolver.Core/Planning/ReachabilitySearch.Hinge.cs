@@ -65,6 +65,8 @@ internal sealed partial class ReachabilitySearch
             var unit = salt.Id==salts.SunId ? salts.SunDeltaDegrees : salt.Id==salts.MoonId ? salts.MoonDeltaDegrees : 0;
             if (Math.Abs(unit)<1e-5f || salt.Count<=0) continue;
             var limit=Math.Min(salt.Count,(int)Math.Ceiling(180/Math.Abs(unit)));
+            if (aim*unit>0 && limit>=2 && Math.Abs(aim)>2f)
+                SplitTurn(node,m,salt,unit,Math.Min(limit,(int)Math.Round(aim/unit)),full);
             var attempts=0;
             for (int n=1; n<=limit; n+=full ? n<45 ? 1 : n<150 ? 3 : 9 : 4)
             {
@@ -93,5 +95,73 @@ internal sealed partial class ReachabilitySearch
             }
         }
     }
-}
 
+    // The target may already require a large correction. Split that budget
+    // across two turns without charging for any extra rotation. Holding the
+    // first pivot r fixed, invert its turn and solve for s,t continuously.
+    internal static bool SplitHinges(Polyline path,Point2 offset,float r,float first,float last,
+        Func<float,float,bool> visit)
+    {
+        var start=path.AtDistance(r);
+        var local=start+(offset-start).Rotate(-first);
+        return Hinges(path,local,last,(s,t)=>s>r+.012f && visit(s,t));
+    }
+
+    private void SplitTurn(Prefix node,Material m,InventoryEntry salt,float unit,int limit,bool full)
+    {
+        var path=m.Path.Full;
+        var pool=_lane.Shared.Pool!;
+        var error=TierRules.DeltaAngle(node.Angle,_request.Target.Rotation);
+        var delta=_target-node.Position;
+        var price=node.Cost+m.Price;
+        if (limit<2 || _world.Tiers.RawPower(.003f,error-limit*unit)<1) return;
+        int low=1, high=limit;
+        while (low+1<high)
+        {
+            var mid=(low+high)/2;
+            if (_world.Tiers.RawPower(.003f,error-mid*unit)>=1) high=mid;
+            else low=mid;
+        }
+        var intervals=full ? 12 : 4;
+        var stops=full ? 5 : 1;
+        for (int n=high;n<=limit; n+=Math.Max(1,(limit-high)/2))
+        {
+            if (!WorthTrying(node.Depth+1,price+n*salt.BasePrice,pool)) break;
+            for (int part=1;part<intervals;part++)
+            {
+                var paid=(int)Math.Round((double)n*part/intervals);
+                if (paid<=0 || paid>=n) continue;
+                var first=unit*paid;
+                var last=unit*(n-paid);
+                var angle=node.Angle+first;
+                var final=angle+last;
+                for (int k=0;k<stops;k++)
+                {
+                    Check();
+                    var r=path.Length*k/(stops+1);
+                    var start=path.AtDistance(r);
+                    if (start.DistanceTo(delta)>path.Length-r+.0001f) continue;
+                    var anchor=node.Position+start;
+                    var trials=0;
+                    if (SplitHinges(path,delta,r,first,last,(s,t)=>
+                    {
+                        if (++trials>3) return true;
+                        var pivot=anchor+(path.AtDistance(s)-start).Rotate(first);
+                        var end=pivot+(path.AtDistance(t)-path.AtDistance(s)).Rotate(final-node.Angle);
+                        var finish=t>=path.Length-.004f;
+                        var steps=Append(node.Steps,
+                            new RecipeStep(m.Id,m.Path.Definition.Name,1,r==0 ? "投料后先不搅拌" : "搅至第一处转折",anchor,
+                                expectedAngle:node.Angle,travelDistance:r,stirToEnd:false,queueOnly:r==0),
+                            new RecipeStep(salt.Id,salt.Name,0,"第一次旋转",anchor,RecipeAction.Salt,angle,amount:paid),
+                            new RecipeStep(m.Id,m.Path.Definition.Name,0,"搅到第二处转折",pivot,RecipeAction.Stir,angle,s-r,false),
+                            new RecipeStep(salt.Id,salt.Name,0,"第二次旋转",pivot,RecipeAction.Salt,final,amount:n-paid),
+                            new RecipeStep(m.Id,m.Path.Definition.Name,0,"搅至目标",end,RecipeAction.Stir,final,t-s,finish));
+                        if (!Finish(steps,end,final)) return false;
+                        Publish();
+                        return true;
+                    }) && !WorthTrying(node.Depth+1,price+n*salt.BasePrice,pool)) return;
+                }
+            }
+        }
+    }
+}

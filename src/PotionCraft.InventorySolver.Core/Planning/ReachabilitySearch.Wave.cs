@@ -82,6 +82,7 @@ internal sealed partial class ReachabilitySearch
             }
         }
         var arcs = _lane.Count == 1 || lane % 5 != 0;
+        var chained=(_lane.Count==1 || lane%3==1 || lane%5==3) && _request.AllowVortex;
         var controls = _request.AllowVortex && _world.Map.Vortexes.Count > 0 &&
             Math.Abs(TierRules.DeltaAngle(root.Angle,_world.BaseAngle)) < .00001f &&
             (_lane.Count == 1 || lane % 5 != 3);
@@ -166,6 +167,20 @@ internal sealed partial class ReachabilitySearch
                 // The unused tail has already been paid for. Estimate its most
                 // useful displacement without treating that estimate as a hit.
                 score = Math.Min(score, spent + Guide(predicted) + .22f);
+                if (chained && (portal!=null || node.Tail!=null) && path.Length-cursor>.8f)
+                {
+                    var moving=node.Tail?.Oriented ?? path;
+                    var at=end-moving.AtDistance(cursor);
+                    var step=Math.Max(.52f,(moving.Length-cursor)/12);
+                    for (var arc=cursor+step;arc<moving.Length;arc+=step)
+                    {
+                        var point=at+moving.AtDistance(arc);
+                        score=Math.Min(score,spent+Guide(point)+.28f);
+                        var next=_sim.TouchingVortex(point,angle,-.04f);
+                        if (next!=null && next!=portal)
+                            score=Math.Min(score,spent+Guide(next.ExitCenter)+.42f);
+                    }
+                }
                 score += .045f*node.Steps.Length;
             }
             if (_request.AllowVortex && portal == null && _sim.TouchingVortex(end, node.Angle, -.008f) is { } v)
@@ -310,11 +325,22 @@ internal sealed partial class ReachabilitySearch
                                 if (cut < next) continue;
                                 var entry = p + path.Points[i];
                                 if (entry.DistanceTo(portal.ColliderCenter) > margin) continue;
-                                next = cut + (node.Depth == 0 ? .52f : 1.45f);
+                                var link=chained && (node.Depth==0 || m.Price <= shortest*2.2);
+                                next = cut + (link ? .32f : node.Depth == 0 ? .52f : 1.45f);
                                 var tail = path.End - path.Points[i];
                                 if (tail.Length < .05f) continue;
-                                if (controls) Offer(node,m,1,entry,cut:cut,keep:true);
-                                Offer(node,m,1,portal.ExitCenter+tail,portal,cut);
+                                // Take the jump and retain the suffix in one edge.
+                                // A bad entry point may lead to an excellent exit.
+                                if (link)
+                                {
+                                    Offer(node,m,1,portal.ExitCenter,portal,cut,keep:true);
+                                    if (arcs) Offer(node,m,1,entry,cut:cut,keep:true);
+                                }
+                                else
+                                {
+                                    if (controls) Offer(node,m,1,entry,cut:cut,keep:true);
+                                    Offer(node,m,1,portal.ExitCenter+tail,portal,cut);
+                                }
                                 if (!arcs) continue;
                                 foreach (var theta in BendAngles)
                                     if (PredictArc(entry,portal,theta,out var stop,out var travel))

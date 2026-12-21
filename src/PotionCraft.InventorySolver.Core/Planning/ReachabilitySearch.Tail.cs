@@ -148,7 +148,7 @@ internal sealed partial class ReachabilitySearch
             if (inside || arc-start > 1.2f && _lane.Index % 4 == 1)
             {
                 offer(arc,point,true);
-                next = arc + (inside ? .76f : 2.5f);
+                next = arc + (inside ? _lane.Index%3==1 ? .32f : .76f : 2.5f);
             }
             else next = arc+.23f;
         }

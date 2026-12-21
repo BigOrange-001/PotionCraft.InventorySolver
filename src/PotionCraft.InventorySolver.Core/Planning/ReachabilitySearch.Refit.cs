@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using PotionCraftInventorySolver.Core.Model;
+using PotionCraftInventorySolver.Core.Geometry;
 using PotionCraftInventorySolver.Core.Simulation;
 
 namespace PotionCraftInventorySolver.Core.Planning;
@@ -211,6 +212,36 @@ internal sealed partial class ReachabilitySearch
                         Probe(variant);
                     }
                 }
+                else if (!s.IsTeleportation)
+                {
+                    // Changing the ingredient also changes all of its later
+                    // strokes, including those after a pull or a portal.
+                    var item=materials[s.IngredientId];
+                    var length=item.Path.AtGrind(s.GrindFraction).Length;
+                    int stop=ix+1;
+                    while (stop<original.Count && original[stop].Action!=RecipeAction.Ingredient) stop++;
+                    if (length>.01f && (stop>ix+1 || !s.QueueOnly))
+                    {
+                        var choices=_materials.Where(m=>m.Price<item.Price && !m.Path.Definition.IsTeleportation)
+                            .OrderBy(m=>Math.Abs(length-m.Path.Full.Length)*.38f+
+                                m.Path.Full.End.DistanceTo(item.Path.EndAtGrind(s.GrindFraction))).ToArray();
+                        for (int k=0;k<Math.Min(5,choices.Length);k++)
+                        {
+                            var m=choices[k<2 ? k : rng.Next(choices.Length)];
+                            var variant=new List<RecipeStep>(original);
+                            var ratio=m.Path.Full.Length/length;
+                            for (int j=ix;j<stop;j++)
+                            {
+                                var old=original[j];
+                                if (j!=ix && old.Action!=RecipeAction.Stir) continue;
+                                variant[j]=new RecipeStep(m.Id,m.Path.Definition.Name,j==ix ? 1 : 0,old.Instruction,
+                                    old.ExpectedPosition,old.Action,old.ExpectedAngle,old.TravelDistance*ratio,
+                                    old.StirToEnd,queueOnly:old.QueueOnly);
+                            }
+                            Probe(variant);
+                        }
+                    }
+                }
                 if (plan.SaltGrains > 0) Probe(original);
             }
             iteration++;
@@ -252,12 +283,24 @@ internal sealed partial class ReachabilitySearch
         var jacobian = new Point2[controls.Count];
         var origin = _world.BasePosition;
         var brew = _request.Snapshot.Brew!;
+        // Queued non-crystals are one continuous path. A stroke can
+        // therefore cross an ingredient boundary before the next turn.
+        Dictionary<int,Polyline>? queued=null;
+        for (int i=0;i<end;i++)
+        {
+            var a=actions[i];
+            if (!a.QueueOnly || a.IsTeleportation || a.Action!=RecipeAction.Ingredient) continue;
+            var curve=materials[a.IngredientId].Path.AtGrind(a.GrindFraction);
+            if (queued!=null && queued.TryGetValue(i-1,out var prev)) curve=prev.Append(curve);
+            (queued??=new Dictionary<int,Polyline>())[i]=curve;
+        }
         bool Forward(out Point2 p)
         {
             p=brew.Position;
             var angle=brew.Angle;
             var spin=0f;
             Material? pending=null;
+            Polyline? combined=null;
             float limit=0;
             float cursor=0;
             for (int i=0;i<end;i++)
@@ -266,21 +309,28 @@ internal sealed partial class ReachabilitySearch
                 switch(a.Action)
                 {
                     case RecipeAction.Ingredient:
-                        if (pending != null) return false;
+                        if (pending!=null && !(a.QueueOnly && combined!=null && cursor==0 && spin==0 &&
+                            queued!.ContainsKey(i-1))) return false;
                         pending=materials[a.IngredientId]; cursor=0; spin=0;
-                        limit=pending.Path.AtGrind(a.GrindFraction).Length;
+                        combined=null;
+                        queued?.TryGetValue(i,out combined);
+                        limit=combined?.Length ?? pending.Path.AtGrind(a.GrindFraction).Length;
                         if (a.QueueOnly) break;
                         if (a.StirToEnd) { p+=pending.Path.EndAtGrind(values[i]); pending=null; break; }
                         goto case RecipeAction.Stir;
                     case RecipeAction.Stir:
                     case RecipeAction.Teleport:
                         if (pending==null) return false;
-                        var path=pending.Path.Full;
+                        var path=combined ?? pending.Path.Full;
                         var after=a.StirToEnd ? limit : cursor+values[i];
                         if (after>limit+.0001f) return false;
                         p+=(path.AtDistance(after)-path.AtDistance(cursor)).Rotate(spin);
                         cursor=after;
-                        if (a.StirToEnd) pending=null;
+                        if (a.StirToEnd || after>=limit-.0001f)
+                        {
+                            pending=null;
+                            combined=null;
+                        }
                         break;
                     case RecipeAction.Salt:
                         var turn=a.Amount*(a.IngredientId==_world.Salts.SunId?_world.Salts.SunDeltaDegrees:_world.Salts.MoonDeltaDegrees);

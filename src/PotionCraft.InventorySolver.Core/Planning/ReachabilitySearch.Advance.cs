@@ -83,12 +83,13 @@ internal sealed partial class ReachabilitySearch
             if (!first.Success) return null;
             start = first.EndPosition;
             health = first.Health;
-            tail = path.TailRelative(edge.Cut);
+            if (!edge.KeepTail) tail = path.TailRelative(edge.Cut);
             steps = Append(steps,new RecipeStep(m.Id,m.Path.Definition.Name,edge.Grind,"搅至漩涡入口",
                 start,expectedAngle:angle,travelDistance:edge.Cut,stirToEnd:false));
         }
         var pivot = new Prefix(start,steps,m == null ? parent.Used : parent.Used.Add(m.Id),
-            parent.Cost + (m?.Price ?? 0),health,angle,parent.Depth + (m == null ? 0 : 1),parent.Tail);
+            parent.Cost + (m?.Price ?? 0),health,angle,parent.Depth + (m == null ? 0 : 1),
+            edge.KeepTail && m!=null ? new Remainder(m,parent.Steps.Length,edge.Cut) : parent.Tail);
         if (edge.Sweep <= 0)
         {
             var exit = ThroughPortal(pivot,vortex);

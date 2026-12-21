@@ -90,6 +90,14 @@ SearchCandidate? Probe(SearchRequest r, int max = 15, double gold = double.Posit
         var angle = (i%2==0 ? -1 : 1)*(3f+145f*bends.NextSingle());
         Point2 End(float s,float t) => path.AtDistance(s)+(path.AtDistance(t)-path.AtDistance(s)).Rotate(angle);
         var target = End(a,b);
+        var firstAngle=angle*.41f;
+        var r=i%2==0 ? 0 : a*.45f;
+        var start=path.AtDistance(r);
+        Point2 Split(float s,float t) => start+(path.AtDistance(s)-start).Rotate(firstAngle)
+            +(path.AtDistance(t)-path.AtDistance(s)).Rotate(angle);
+        var splitGoal=Split(a,b);
+        Check(ReachabilitySearch.SplitHinges(path,splitGoal,r,firstAngle,angle-firstAngle,(s,t)=>
+            s>r && t>s && Split(s,t).DistanceTo(splitGoal)<.0001f),"split turn intersection "+i);
         Check(ReachabilitySearch.Hinges(path,target,angle,(s,t)=>
             t>s && End(s,t).DistanceTo(target)<.0001f), "continuous turn intersection "+i);
     }
