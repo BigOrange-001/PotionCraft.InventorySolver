@@ -55,6 +55,7 @@ public static class CompoundPlanner
 {
     internal sealed class Frontier
     {
+        internal readonly FrontierBudget Memory = new FrontierBudget();
         internal int Round;
         internal int Cursor;
         internal long FirstMs = -1;
@@ -95,12 +96,28 @@ public static class CompoundPlanner
         var rules = new OrderConstraints(state.Order, request.RespectOrder);
         var results = frontier.Results;
         var round = frontier.Round++;
+        // Half the estimate is for retained compound prefixes. Only one
+        // temporary single-effect search is live at a time.
+        var memory = frontier.Memory;
+        var share = Math.Max(1, options.MemoryMiB / 2);
+        if (round == 0 || memory.Full || memory.Limit != share * 1048576L)
+        {
+            frontier.Branches.Clear();
+            frontier.Cuts.Clear();
+            memory.Reset(share);
+        }
+        var stats = new SearchDiagnostics();
         var width = Math.Min(12, 2 + round * 2);
         var poolSize = Math.Min(160, 16 + round * 24);
         var firstMs = frontier.FirstMs;
         long expanded = 0;
-        SearchOutcome Finish(SolverStatus status, string detail) => new SearchOutcome(status, detail, results,
-            expanded, spec.Goals.Count, clock.Elapsed.TotalSeconds, validationRequest: request);
+        SearchOutcome Finish(SolverStatus status, string detail)
+        {
+            stats.FrontierBytes += memory.Used;
+            stats.MemoryLimited |= memory.Full;
+            return new SearchOutcome(status, detail, results, expanded, spec.Goals.Count,
+                clock.Elapsed.TotalSeconds, stats, request);
+        }
         if (initial == null) return Finish(SolverStatus.Unavailable, "缺少药瓶快照。");
         if (initial.Heat > 0.001f || initial.MortarIngredientId.Length > 0)
             return Finish(SolverStatus.Unsupported, "请先冷却并清空研钵。");
@@ -169,7 +186,7 @@ public static class CompoundPlanner
         {
             token.ThrowIfCancellationRequested();
             revision?.Check(expected, token);
-            return Left() <= .008;
+            return memory.Full || Left() <= .008;
         }
         var baseline = ranked.OrderBy(path => path.Select((g, i) => (path.Length - 1 - i) * ReturnRisk(g)).Sum()).ToArray();
         var prepared = new HashSet<string>();
@@ -191,7 +208,10 @@ public static class CompoundPlanner
                     var steps = parent.Steps;
                     var key = parent.Key + "/" + goal.Target.EffectId + ":" + goal.Tier;
                     if (!frontier.Branches.TryGetValue(key, out var branch))
+                    {
+                        if (!memory.Admit(256 + key.Length * 2L)) return;
                         frontier.Branches[key] = branch = new Branch();
+                    }
                     var requirements = new List<RequirementSnapshot>();
                     if (request.RespectOrder && state.Order != null)
                         requirements.AddRange(state.Order.Requirements.Where(r => r.Mandatory && r.Type != "QuestRequirementPotionQuality" &&
@@ -227,6 +247,8 @@ public static class CompoundPlanner
                             if (branch.Children.Any(n => n.State.Brew!.Position.DistanceTo(replay.Position) < .001f &&
                                 n.Steps.Length == all.Length && n.Steps.Select(s => s.IngredientId).SequenceEqual(all.Select(s => s.IngredientId)) &&
                                 Math.Abs(n.Pending.Sum(s => s.Path.Length) - tail.Sum(s => s.Path.Length)) < .001f)) return false;
+                            if (!memory.Admit(2048L + current.Inventory.Count * 96L + all.Length * 256L +
+                                tail.Sum(p => p.Path.Points.Count * 12L))) return false;
                             var after = Advance(current, goal, trace, replay, health, tail);
                             branch.Children.Add(new Node(key + "#" + branch.Children.Count, after, tail, all, cost.Added));
                             return true;
@@ -257,7 +279,7 @@ public static class CompoundPlanner
                         if (prepared.Add(id))
                         {
                             var batch = library.CompoundTemplates(request, goal, poolSize, Stop).ToList();
-                            if (batch.Count > cuts.Count) { cuts.Clear(); cuts.AddRange(batch); }
+                            if (batch.Count > cuts.Count && memory.Admit(batch.Sum(c => 64L + c.Length * 256L))) { cuts.Clear(); cuts.AddRange(batch); }
                             if (Stop()) prepared.Remove(id);
                         }
                         var connector = new List<RecipeStep>();
@@ -291,7 +313,13 @@ public static class CompoundPlanner
                         branch.OnlineRound = round;
                         var budget = Math.Min(Left() / (path.Length - i), .055 + .055 * round);
                         var online = new HybridAStarSearch().Search(segment, new SearchOptions(budget,
-                            options.BeamWidth + 32 * round, options.MaxIngredients + 2 * round), token, revision, expected);
+                            options.BeamWidth + 32 * Math.Min(12, round), Math.Min(36, options.MaxIngredients + 2 * round),
+                            memoryMiB: share), token, revision, expected);
+                        if (online.Diagnostics is { } sub)
+                        {
+                            stats.FrontierBytes = Math.Max(stats.FrontierBytes, sub.FrontierBytes);
+                            stats.MemoryLimited |= sub.MemoryLimited;
+                        }
                         expanded += online.Expanded;
                         foreach (var hit in online.Candidates.Where(c => c.Plan.PredictedTier == goal.Tier)
                             .OrderBy(c => c.Plan.MaterialCost?.Added).Take(width))

@@ -20,104 +20,87 @@ internal sealed class CompactHud
     private readonly TMP_Text _instruction;
     private readonly TMP_Text _forecast;
     private readonly Image _icon;
-    private readonly Toggle _completed;
+    private readonly SolverActions _actions;
     private readonly Button _next;
     private readonly Button _grind;
-    private readonly Button _brew;
-    private readonly TMP_Text _brewLabel;
     private readonly RectTransform _track;
     private readonly RectTransform _targetFill;
     private readonly RectTransform _liveFill;
 
     public CompactHud(UguiControls ui, RuntimeSkin skin, NativeAssets assets, Transform parent,
-        Action showFull, Action fold, Action next, Action<bool> completed, Action grind, Action brew)
+        Action showFull, Action fold, Action next, Action grind, Action brew, Action solve)
     {
         _assets = assets;
         _skin = skin;
         Root = UguiControls.Rect("CompactHUD", parent);
-        ui.ParchmentFrame(Root, 9, true);
-        var row = UguiControls.Horizontal(Root, 5);
-        row.padding = new RectOffset(10, 10, 7, 7);
+        SolverChrome.Draw(Root, SolverChrome.Face.Panel);
+        UguiControls.Vertical(Root, 12, 6);
+        var head = UguiControls.Row(Root, "Summary", 38);
+        var crest = UguiControls.Rect("Flask", head); UguiControls.Size(crest, 22, 22);
+        SolverChrome.Draw(crest, SolverChrome.Face.Flask, false);
+        _forecast = ui.Label(head, "Forecast", "", 15, 30, skin.TitleFont);
+        UguiControls.Size(_forecast.rectTransform, 30, flexibleWidth: 1);
+        UguiControls.FitText(_forecast, 12, 15);
+        _forecast.maxVisibleLines = 2;
+        _actions = new SolverActions(ui, head, solve, brew);
+        UguiControls.Rule(head);
 
-        var badge = UguiControls.Rect("StepBadge", Root);
-        UguiControls.Size(badge, 40, 42);
-        ui.PlateSurface(badge, new Color32(236, 217, 174, 240));
-        _number = ui.Label(badge, "StepNumber", "—", 15, fontOverride: skin.NumberFont);
+        var row = UguiControls.Row(Root, "Execution", 52);
+        _number = ui.Label(row, "StepNumber", "", 16, 34, skin.NumberFont);
         _number.alignment = TextAlignmentOptions.Center;
-        UguiControls.Stretch(_number.rectTransform, 2);
-        UguiControls.FitText(_number, 11, 15, false);
-
-        var iconRect = UguiControls.Rect("IngredientIcon", Root);
-        UguiControls.Size(iconRect, 30, 30);
-        _icon = iconRect.gameObject.AddComponent<Image>();
+        UguiControls.Size(_number.rectTransform, 34, 46); UguiControls.FitText(_number, 12, 16, false);
+        var icon = UguiControls.Rect("IngredientIcon", row); UguiControls.Size(icon, 32, 32);
+        _icon = icon.gameObject.AddComponent<Image>();
         _icon.preserveAspect = true; _icon.raycastTarget = false;
-
-        var body = UguiControls.Rect("CurrentStep", Root);
-        UguiControls.Size(body, 58, flexibleWidth: 1);
-        UguiControls.Vertical(body, 0, 0);
-        _forecast = ui.Label(body, "FixedForecast", "", 12.5f, 16, skin.TitleFont);
-        UguiControls.FitText(_forecast, 11, 12.5f, false);
-        _title = ui.Label(body, "Grind", "尚无配方", 14.5f, 18, skin.TitleFont);
-        UguiControls.FitText(_title, 12, 14.5f, false);
-        _instruction = ui.Label(body, "Instruction", "打开完整面板选择目标。", 13.5f, 18);
-        UguiControls.FitText(_instruction, 11.5f, 13.5f);
-        _instruction.maxVisibleLines = 1;
-
+        var body = UguiControls.Rect("CurrentStep", row);
+        UguiControls.Size(body, 52, flexibleWidth: 1);
+        UguiControls.Vertical(body, 0, 1);
+        _title = ui.Label(body, "Grind", "", 16, 23, skin.TitleFont);
+        UguiControls.FitText(_title, 12, 16, false);
+        _instruction = ui.Label(body, "Instruction", "", 14, 21);
+        UguiControls.FitText(_instruction, 11.5f, 14, false);
         ui.GrindBar(body, 6, out _targetFill, out _liveFill);
         _track = (RectTransform)_targetFill.parent;
-
-        _completed = ui.Checkbox(Root, "CompleteStep", completed, 22);
-        _grind = ui.Button(Root, "StepGrind", "磨到位", grind, 48, 32, 12.5f);
-        _grind.gameObject.SetActive(false);
-        _next = ui.Button(Root, "NextStep", "下一步", next, 54, 32, 14);
-        _brew = ui.Button(Root, "AutoBrew", "自动炼药", brew, 70, 32, 14);
-        _brewLabel = _brew.GetComponentInChildren<TMP_Text>();
-        ui.Button(Root, "FullPanel", "完整", showFull, 48, 32, 14);
-        ui.IconButton(Root, "Fold", skin.MinimizeIdle, skin.MinimizeHover, "—", fold, 26, 26);
+        _grind = ui.Button(row, "StepGrind", "磨到位", grind, 58, 34, 14);
+        _next = ui.Button(row, "NextStep", "下一步", next, 62, 34, 14);
+        ui.Button(row, "FullPanel", "完整", showFull, 58, 34, 14);
+        ui.Button(row, "Fold", "收起", fold, 58, 34, 14);
     }
 
     public RectTransform Root { get; }
 
     public void Render(GameSnapshot snapshot, EffectTarget? target, RecipePlan? plan, StepProgress progress,
-        bool manualPending, bool grindEnabled, string brewPhase, string notice)
+        bool manualPending, bool grindEnabled, string brewPhase, SolverActionState actions, bool calculating, string notice)
     {
         var running = brewPhase.Length > 0;
         var active = progress.ActiveIndex;
         var step = plan != null && active >= 0 && active < plan.Steps.Count ? plan.Steps[active] : null;
         var brew = snapshot.Brew;
-        _grind.gameObject.SetActive(!running && grindEnabled && step?.Action == RecipeAction.Ingredient);
-        _brew.interactable = running || step != null;
-        _brewLabel.text = running ? "停止" : "自动炼药";
-        _brewLabel.color = running ? RuntimeSkin.Danger : RuntimeSkin.Ink;
-        _forecast.gameObject.SetActive(plan != null || notice.Length != 0);
-        if (plan != null)
-        {
-            _forecast.text = (plan.IsFallback ? "保底 " : running ? "自动 · " : "预计 ") + (target?.Name ?? plan.TargetId) + " " + PlanSummary.Grade(plan.PredictedTier) +
-                $" · {plan.IngredientCount}件 · " + PlanForecast.Cost(plan).Replace("成本：", "").Replace("金币", "金");
-            _forecast.color = plan.IsFallback ? RuntimeSkin.GoldAccent : RuntimeSkin.Success;
-        }
-        if (notice.Length != 0)
-        {
-            _forecast.text = notice;
-            _forecast.color = RuntimeSkin.Ink;
-        }
-        _next.interactable = !running && step != null;
-        _completed.interactable = !running && step != null;
-        _completed.SetIsOnWithoutNotify(step != null && progress.IsCompleted(active));
+        _grind.gameObject.SetActive(!running && !calculating && grindEnabled && step?.Action == RecipeAction.Ingredient);
+        _actions.Render(actions);
+        _forecast.text = calculating ? "正在搜索  ·  " + (target?.Name ?? "当前目标") : plan == null ? "炼药求解器" :
+            (plan.IsFallback ? "保底 " : running ? "自动 · " : "预计 ") + (target?.Name ?? plan.TargetId) + " " +
+            PlanSummary.Grade(plan.PredictedTier) + $"   ·   用料 {plan.IngredientCount} 份   ·   操作 {plan.Steps.Count} 步   ·   " +
+            PlanForecast.Cost(plan).Replace("成本：", "").Replace("金币", "金");
+        _forecast.color = plan?.IsFallback == true ? RuntimeSkin.GoldAccent : RuntimeSkin.Success;
+        if (notice.Length != 0) { _forecast.text = notice; _forecast.color = RuntimeSkin.Ink; }
+        _next.interactable = !running && !calculating && step != null;
         var iconId = step?.IngredientId ?? (target != null ? "effect:" + target.EffectId : "");
         _icon.sprite = ResolveIcon(iconId);
-        _icon.color = _icon.sprite != null ? Color.white : RuntimeSkin.Muted;
+        _icon.enabled = _icon.sprite != null;
         _targetFill.anchorMin = new Vector2(step?.GrindInterval?.Minimum ?? 0, 0);
         _targetFill.anchorMax = new Vector2(step?.GrindInterval?.Maximum ?? (step != null ? Mathf.Clamp01(step.GrindFraction) : 0), 1);
         var needle = step?.GrindInterval?.Width <= 0.00001f;
         _targetFill.offsetMin = new Vector2(needle ? -1.5f : 1, 1); _targetFill.offsetMax = new Vector2(needle ? 1.5f : -1, -1);
         var live = step != null && brew?.MortarIngredientId == step.IngredientId ? Mathf.Clamp01(brew.MortarGrind) : 0;
+        _liveFill.gameObject.SetActive(step != null && brew?.MortarIngredientId == step.IngredientId);
         _liveFill.anchorMin = new Vector2(Mathf.Clamp01(live - 0.003f), 0);
         _liveFill.anchorMax = new Vector2(Mathf.Clamp01(live + 0.003f), 1);
         if (step == null)
         {
             var done = plan != null && plan.Steps.Count > 0;
             _number.text = done ? progress.Count + "/" + progress.Count : "—";
+            _title.color = RuntimeSkin.Ink;
             _title.text = done ? "全部步骤已勾选" : "目标：" + (target?.Name ?? "未选择");
             _instruction.text = done ? "可打开完整面板复核步骤与药效。" : "尚无配方，打开完整面板查看目标。";
             _track.gameObject.SetActive(false);

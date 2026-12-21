@@ -47,10 +47,10 @@ public sealed class DropdownItemFeedback : MonoBehaviour, IPointerEnterHandler, 
         if (_background == null) return;
         var colour = _state.Visual switch
         {
-            DropdownRowVisual.Hover => new Color32(247, 204, 119, 255),
-            DropdownRowVisual.Selected => new Color32(210, 179, 121, 255),
-            DropdownRowVisual.SelectedHover => new Color32(232, 187, 103, 255),
-            _ => new Color32(232, 211, 166, 255)
+            DropdownRowVisual.Hover => new Color32(232, 218, 176, 255),
+            DropdownRowVisual.Selected => new Color32(214, 227, 197, 255),
+            DropdownRowVisual.SelectedHover => new Color32(199, 218, 173, 255),
+            _ => new Color32(252, 241, 215, 255)
         };
         _background.color = colour;
         _background.canvasRenderer.SetColor(Color.white);

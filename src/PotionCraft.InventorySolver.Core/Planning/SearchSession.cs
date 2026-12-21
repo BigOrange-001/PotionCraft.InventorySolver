@@ -23,6 +23,11 @@ public sealed class SearchSession : IDisposable
     private BonusAwareSearch? _engine;
     private SearchRequest? _retained;
     private bool _queuedContinue;
+    private long _deadlineTicks;
+    public void SetDeadline(double remainingSeconds) =>
+        _deadlineTicks = System.Diagnostics.Stopwatch.GetTimestamp() +
+            (long)(Math.Clamp(remainingSeconds, 0, SearchBudget.MaxSeconds) * System.Diagnostics.Stopwatch.Frequency);
+    public bool DeadlineReached => _deadlineTicks > 0 && System.Diagnostics.Stopwatch.GetTimestamp() >= _deadlineTicks;
     private long _workerVersion;
     private bool _disposed;
     public SearchSession(RecipeRouteLibrary? routes = null) { _routes = routes; }
@@ -70,6 +75,12 @@ public sealed class SearchSession : IDisposable
         var continuing = _queuedContinue; var engine = continuing ? _engine! : new BonusAwareSearch(_routes);
         _engine = engine; _queuedContinue = false;
         _queued = null; _running = request; _cancellation = new CancellationTokenSource();
+        if (_deadlineTicks > 0)
+        {
+            var ticks = _deadlineTicks - System.Diagnostics.Stopwatch.GetTimestamp();
+            if (ticks <= 0) _cancellation.Cancel();
+            else _cancellation.CancelAfter(TimeSpan.FromSeconds(ticks / (double)System.Diagnostics.Stopwatch.Frequency));
+        }
         var cancellation = _cancellation.Token; _workerVersion = expected;
         _task = Task.Run(() => new CompletedSearch(request, continuing ? engine.Continue(options, cancellation, _revision, expected) :
             engine.Search(request, options, cancellation, _revision, expected)), cancellation);

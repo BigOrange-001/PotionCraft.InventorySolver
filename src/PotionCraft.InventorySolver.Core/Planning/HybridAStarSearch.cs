@@ -27,7 +27,7 @@ public sealed partial class HybridAStarSearch
         public int Family = -1;
         public double RawCost, ProtectedCost, SaltCost;
         public float G, H;
-        public bool Retired, Expanded, Counted, Offered, PendingBlocked, SingleKind;
+        public bool Charged, Retired, Expanded, Counted, Offered, PendingBlocked, SingleKind;
         public float[]? PourStops;public int PourCursor;
         public int Stage, ActionCursor;
         public ActionChoice[]? Actions;
@@ -117,6 +117,7 @@ public sealed partial class HybridAStarSearch
         _prices = new MaterialCostLedger(request.Snapshot);
         _cancellation = cancellation; _revision = revision; _expectedRevision = expectedRevision; _expanded = 0; _depth = 0;
         _timedOut = false; _vortexActive = false; _candidates.Clear(); _bestProjection = float.PositiveInfinity; _nativeCacheCorrections = 0;
+        _memory.Reset(_options.MemoryMiB);
         _diagnostics = new SearchDiagnostics(); _potential = null; _regularPotential = null; _vortexPotential = null;
         _light = new Frontier(); _heavy = new Frontier(); _root = null;
         _certified.Clear(); _sliceEnd = _options.BudgetSeconds;
@@ -283,6 +284,7 @@ public sealed partial class HybridAStarSearch
         _options = options ?? _options; _cancellation = cancellation; _revision = revision; _expectedRevision = expectedRevision;
         _timedOut = false; _sliceStart = _watch.Elapsed.TotalSeconds; _watch.Start(); Check();
         var end = _sliceStart + _options.BudgetSeconds; _sliceEnd = end;
+        PrepareContinuation();
         var tryVortexPass = _request.AllowVortex && _request.World.Map.Vortexes.Count > 0;
         if (tryVortexPass && _vortexPotential == null)
         {
@@ -338,7 +340,7 @@ public sealed partial class HybridAStarSearch
             return Outcome(SolverStatus.Unsupported, "目标角度不在当前角度→基底角度的倒水可达范围，且缺少可用的太阳盐/月亮盐库存。");
         }
         var vortexHint = request.World.Map.Vortexes.Count > 0 && !request.AllowVortex ? "（当前为避漩涡模式，可勾选“允许利用漩涡”扩展搜索）" : "";
-        return Outcome(SolverStatus.BudgetExhausted, (_timedOut ? "时间预算已用尽；" : "已到本轮节点/材料上限；") +
+        return Outcome(SolverStatus.BudgetExhausted, (_memory.Full ? "已达到搜索状态内存预算；" : _timedOut ? "时间预算已用尽；" : "已到本轮节点/材料上限；") +
             "尚未找到可行方案，不代表库存无解。" + vortexHint + " 最接近目标射线误差 " +
             (_bestProjection < float.PositiveInfinity ? _bestProjection.ToString("F2", CultureInfo.InvariantCulture) : "—") +
             "；可继续搜索或补充" + TargetDirection() + "方向/绕行材料。");
@@ -472,7 +474,7 @@ public sealed partial class HybridAStarSearch
             else if (allowWeightDrop && _frontier == _heavy && !_frontier.LandmarkProbed)
                 _frontier.LandmarkProbed = true;
 
-            while (_frontier.Suspended != null || _open.Count > 0 || _frontier.Overflow.Count > 0 || _frontier.Adjustments.Count > 0)
+            while (!_memory.Full && (_frontier.Suspended != null || _open.Count > 0 || _frontier.Overflow.Count > 0 || _frontier.Adjustments.Count > 0))
             {
                 if (stopOnFirstGoal && BestGoalCost() < initialGoalCost) break;
                 CheckBudget();
@@ -553,7 +555,12 @@ public sealed partial class HybridAStarSearch
                             if (node.Cost >= _options.MaxIngredients)
                             { _frontier.Deferred.Add(node); _frontier.Suspended = null; continue; }
                             if (BoundCost(node) + MinimumActionCost() > BestGoalCost()) { _frontier.Deferred.Add(node); _frontier.Suspended = null; continue; }
-                            node.Actions ??= RankActions(node);
+                            if (node.Actions == null)
+                            {
+                                var actions = RankActions(node);
+                                if (!_memory.Admit(32L * actions.Length)) throw new BudgetEndedException();
+                                node.Actions = actions;
+                            }
                             var batch = _lowVariety ? 6 : 3;
                             var end = Math.Min(node.Actions.Length, node.ActionCursor + batch);
                             while (node.ActionCursor < end)
@@ -611,17 +618,23 @@ public sealed partial class HybridAStarSearch
     private float Priority(Node node) => node.G + _weight * node.H;
     private void Offer(Node node)
     {
+        if (_memory.Full) return;
         _diagnostics.GeneratedNodes++;
         if (node.Cost > _options.MaxIngredients || ExceedsGoldBound(node.RawCost, node.Cost) || HasGoalCandidate() && BoundCost(node) > BestGoalCost())
-        { _frontier.Deferred.Add(node); return; }
+        { if (Admit(node)) _frontier.Deferred.Add(node); return; }
         node.G = Objective(node) +
             (node.Distance + node.Pending.Sum(p => p.Path.Length)) * 0.003f + node.Pending.Count * 0.02f + node.VortexCount * 0.08f +
             SearchPolicy.SafetyPreference(node.Minimum, _request.World.Physics.PreferredSafeHealth);
         node.H = Rank(node);
         var fineGrid = _lowVariety && node.Cost >= 2;
         var key = new StateKey(node, fineGrid);
-        if (!_buckets.TryGetValue(key, out var bucket)) _buckets[key] = bucket = new List<Node>();
+        if (!_buckets.TryGetValue(key, out var bucket))
+        {
+            if (!Admit(node)) return;
+            _buckets[key] = bucket = new List<Node>();
+        }
         if (bucket.Exists(existing => !existing.Retired && Dominates(existing, node, fineGrid))) { _diagnostics.DeduplicatedNodes++; return; }
+        if (!Admit(node)) return;
         foreach (var existing in bucket) if (Dominates(node, existing, fineGrid)) existing.Retired = true;
         bucket.RemoveAll(n => n.Retired);
         var bucketCap = _lowVariety ? Math.Max(_options.BucketCapacity * 2, 16) : _options.BucketCapacity;
@@ -805,6 +818,8 @@ public sealed partial class HybridAStarSearch
     private SearchOutcome Outcome(SolverStatus status, string detail)
     {
         _watch.Stop();
+        _diagnostics.FrontierBytes = _memory.Used;
+        _diagnostics.MemoryLimited = _memory.Full;
         var published = _candidates.Select(c => _certified.TryGetValue(c, out var value) ? value : GrindRobustness.Exact(c, _request)).ToArray();
         Array.Sort(published, CandidateVerification.Compare);
         return new SearchOutcome(status,

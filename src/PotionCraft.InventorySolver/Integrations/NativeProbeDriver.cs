@@ -196,7 +196,9 @@ internal sealed class NativeProbeDriver
         if (_beforeAction != null && (Managers.Room.CameraMover.IsMoving() || Managers.Tutorial.IsTutorialActive()))
             throw new InvalidOperationException("镜头正在移动或教程已启动");
         var held = Managers.Cursor.grabbedInteractiveItem;
-        if (held != null) throw new InvalidOperationException("检测到手持物品 " + held.name);
+        // Player brewing uses BrewTakeover before Tick. Diagnostic probes
+        // still require an entirely idle cursor for reproducible measurements.
+        if (_beforeAction == null && held != null) throw new InvalidOperationException("检测到手持物品 " + held.name);
         if (_ownsClock)
         {
             if (Math.Abs(Time.deltaTime - 1f / _pulseHz) > .000001f || Time.timeScale != 1)

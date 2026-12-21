@@ -1,0 +1,50 @@
+using System;
+
+namespace PotionCraftInventorySolver.Core.Planning;
+
+// Values are captured once per click so a settings change cannot resize live queues.
+public sealed class SearchBudget
+{
+    public const int DefaultSeconds = 20, MaxSeconds = 300, DefaultMemoryMiB = 512;
+    public const double SegmentSeconds = 5;
+    public SearchBudget(int seconds = DefaultSeconds, bool segmented = true, int memoryMiB = DefaultMemoryMiB)
+    {
+        Seconds = Math.Clamp(seconds, 1, MaxSeconds);
+        Segmented = segmented;
+        MemoryMiB = (Math.Clamp(memoryMiB, 64, 4096) + 32) / 64 * 64;
+    }
+    public int Seconds { get; }
+    public bool Segmented { get; }
+    public int MemoryMiB { get; }
+
+    public SearchOptions Options(int round, double elapsed) => new SearchOptions(
+        Math.Max(0, Math.Min(Segmented ? SegmentSeconds : Seconds, Seconds - elapsed -
+            Math.Min(0.25, (Seconds - elapsed) * 0.12))),
+        round <= 0 ? 64 : round == 1 ? 192 : 384, round <= 0 ? 15 : round == 1 ? 18 : 24,
+        memoryMiB: MemoryMiB, checkpoint: Segmented && round > 0);
+
+    public bool ShouldAdvance(double elapsed, SolverStatus status, bool rejected) => Segmented &&
+        Seconds - elapsed >= 0.1 && (rejected || status == SolverStatus.BudgetExhausted ||
+        status == SolverStatus.BudgetExhaustedFallback);
+}
+
+// Admission estimate for retained search structures, not a process RSS limit.
+// Count admissions conservatively until the next checkpoint (including replaced nodes).
+internal sealed class FrontierBudget
+{
+    public long Used { get; private set; }
+    public bool Full { get; private set; }
+    public long Limit { get; private set; }
+    public void Reset(int memoryMiB)
+    {
+        Limit = memoryMiB * 1048576L;
+        Used = 0;
+        Full = false;
+    }
+    public bool Admit(long bytes)
+    {
+        if (Full || bytes > Limit - Used) { Full = true; return false; }
+        Used += bytes;
+        return true;
+    }
+}

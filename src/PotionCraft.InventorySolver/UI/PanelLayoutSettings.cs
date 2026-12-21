@@ -15,8 +15,20 @@ internal sealed class PanelLayoutSettings
     private readonly ConfigEntry<bool> _pourRay, _collisionEdges, _bottlePeek, _mapMarkers;
     private readonly ConfigEntry<bool> _traderStock, _autoHaggle, _autoHaggleStart;
     private readonly ConfigEntry<bool> _exactGrind;
+    private readonly ConfigEntry<int> _seconds, _memoryMiB;
+    private readonly ConfigEntry<bool> _segmented;
+
+    public SearchBudget Budget => new SearchBudget(_seconds.Value, _segmented.Value, _memoryMiB.Value);
+    public void SetSeconds(int seconds) => _seconds.Value = seconds;
+    public void SetMemory(int memory) => _memoryMiB.Value = memory;
+    public void SetSegmented(bool segmented) => _segmented.Value = segmented;
     public PanelLayoutSettings(ConfigFile config)
     {
+        _seconds = config.Bind("Solver", "SearchSeconds", SearchBudget.DefaultSeconds,
+            "Total time per search in seconds (1-300). All automatic segments share it.");
+        _memoryMiB = config.Bind("Solver", "FrontierMiB", SearchBudget.DefaultMemoryMiB,
+            "Estimated search state budget across lanes (64-4096 MiB). Excludes game, map caches and scratch space.");
+        _segmented = config.Bind("Solver", "Segmented", true, "Continue from ranked checkpoints every five seconds until a verified goal or the deadline.");
         _optimization = config.Bind("Solver", "OptimizationMode", OptimizationMode.CostFirst, "CostFirst uses standard material prices; CountFirst prefers fewer ingredients. Ingredient-limit orders select CountFirst automatically.");
         _pourRay = config.Bind("MapAids", "PourRay", true, "Show a live ink line from the bottle to the base origin.");
         _collisionEdges = config.Bind("MapAids", "CollisionEdges", false, "Show captured bone/swamp colliders and effective vortex trigger edges.");

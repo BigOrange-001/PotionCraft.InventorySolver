@@ -94,7 +94,8 @@ public sealed class CooperativeSearchEngine
                     };
                     var r=_laneRequests[lane]??=CloneRequest(request,lane);
                     var cap=lane==1&&request.AllowVortex?Math.Min(4,options.MaxIngredients):options.MaxIngredients;
-                    var laneOptions=new SearchOptions(seconds,options.BeamWidth,cap,lane!=0,kind,_pool,_capture, options.Guidance, options.IngredientFamily, options.GoldLimit);
+                    var laneOptions=new SearchOptions(seconds,options.BeamWidth,cap,lane!=0,kind,_pool,_capture, options.Guidance, options.IngredientFamily, options.GoldLimit,
+                        Math.Max(1, options.MemoryMiB / 4), options.Checkpoint);
                     _latest[lane]=continuing&&_engines[lane].RetainedRevision==r.Revision?
                         _engines[lane].Continue(laneOptions,cancellation,revision,expected):
                         _engines[lane].Search(r,laneOptions,cancellation,revision,expected);
@@ -113,6 +114,9 @@ public sealed class CooperativeSearchEngine
             var result=_latest[i];if(result==null)continue;expanded+=result.Expanded;depth=Math.Max(depth,result.Depth);
             foreach(var c in result.Candidates)candidates.Add(Rebind(c,request));
             var d=result.Diagnostics;if(d==null)continue;
+            diagnostics.FrontierBytes += d.FrontierBytes;
+            diagnostics.MemoryLimited |= d.MemoryLimited;
+            diagnostics.CheckpointStates += d.CheckpointStates;
             diagnostics.ExpandedNodes+=d.ExpandedNodes;diagnostics.GeneratedNodes+=d.GeneratedNodes;
             diagnostics.DeduplicatedNodes+=d.DeduplicatedNodes;diagnostics.ResumedSlices=Math.Max(diagnostics.ResumedSlices,d.ResumedSlices);
             diagnostics.PotentialMilliseconds=Math.Max(diagnostics.PotentialMilliseconds,d.PotentialMilliseconds);
