@@ -233,6 +233,12 @@ var restored=new CooperativeSearchEngine().Search(upright,new SearchOptions(1,ma
 Check(restored.Candidates.Any(c=>c.Plan.IngredientCount==3 && c.Plan.SaltGrains==360 &&
     RecipeReplay.Run(upright,c.Plan).Success),"count lane steers and restores an upright target");
 var detour = Make(new[] { east, up }, new(2.31f, 2.79f), walls:new[] { obstacle });
+{
+    var reverseQuery=Make(new[]{Herb("e",3,0),Herb("n",0,3)},new(5.8f,3),stock:2);
+    var found=new CooperativeSearchEngine().Search(reverseQuery,new SearchOptions(2,maxIngredients:4,workers:1));
+    Check(found.Diagnostics?.BridgeWins>0 && found.Candidates.Any(c=>c.Plan.IngredientCount==3 &&
+        RecipeReplay.Run(reverseQuery,c.Plan).Success),"translated reverse suffix joins through a continuous grind");
+}
 Check(Probe(detour, 2)?.Plan.Steps[0].IngredientId == "up", "same endpoint, blocked first order");
 var teeth = new[] { 0,2,3,4 }.Select(x=>ZoneShape.Circle(ZoneKind.Excluded,new(x,1),.12f)).ToArray();
 var gap = Probe(Make(new[]{east,up},new(2,2),walls:teeth),2);

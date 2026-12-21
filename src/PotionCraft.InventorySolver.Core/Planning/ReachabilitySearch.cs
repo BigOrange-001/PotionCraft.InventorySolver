@@ -39,6 +39,8 @@ internal sealed partial class ReachabilitySearch
         internal ObstaclePotential? Field;
         internal EconomyField? Prices;
         internal readonly Arrivals Windows=new();
+        internal readonly object ReverseGate=new();
+        internal SuffixField? Reverse;
     }
 
     internal sealed class Frontier

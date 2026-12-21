@@ -112,6 +112,7 @@ internal sealed partial class ReachabilitySearch
                 prices=_lane.Shared.Prices ??= new EconomyField(this);
             }
         }
+        var reverse=ReverseField();
         var arcs = _lane.Count == 1 || lane % 5 != 0;
         var chained=(_lane.Count==1 || lane%3==1 || lane%5==3) && _request.AllowVortex;
         var controls = _request.AllowVortex && _world.Map.Vortexes.Count > 0 &&
@@ -311,10 +312,15 @@ internal sealed partial class ReachabilitySearch
             }
             if (node.Tail != null)
             {
+                if (reverse!=null && node.Depth<cap &&
+                    (node.Steps[^1].Action==RecipeAction.Vortex || wave.Expanded%7==0))
+                    Bridge(node,reverse,shortlist);
                 ContinueTail(node, node.Tail, aim, (cursor,end,keep) => Offer(node,null,0,end,cut:cursor,keep:keep));
                 return;
             }
             if (node.Depth >= cap || !Competitive(node.Depth+1,node.Cost+shortest)) return;
+            if (reverse!=null && node.Depth+2<=cap &&
+                (node.Depth<=1 || wave.Expanded%3==0)) Bridge(node,reverse,shortlist);
             var carry=turns!=null ? QueuedHeading(node) : 0;
             var deltaTarget = _target - p;
             var x = Point2.Dot(axis, deltaTarget);
