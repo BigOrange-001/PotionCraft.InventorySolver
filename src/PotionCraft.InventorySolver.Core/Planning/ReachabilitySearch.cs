@@ -37,6 +37,7 @@ internal sealed partial class ReachabilitySearch
         internal Material[]? Materials;
         internal readonly object FieldGate = new();
         internal ObstaclePotential? Field;
+        internal EconomyField? Prices;
     }
 
     internal sealed class Frontier
@@ -200,6 +201,7 @@ internal sealed partial class ReachabilitySearch
                 Check();
                 if (!CanAdd(root.Used, m, root.Cost) || !_order.TerminalMaterialsSatisfied(root.Used.Add(m.Id))) continue;
                 if (ControlFinish(root, m, true)) Publish();
+                TurnInPlace(root, m, true);
             }
             _lane.ControlsChecked = true;
         }

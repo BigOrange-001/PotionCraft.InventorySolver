@@ -50,6 +50,29 @@ internal sealed partial class ReachabilitySearch
             edge.KeepTail ? new Remainder(m,index,cut) : null);
     }
 
+    private bool CloseTail(Prefix node, Remainder tail)
+    {
+        var m=tail.Material;
+        var path=m.Path.Full;
+        var start=tail.Cursor;
+        var offset=node.Position-path.AtDistance(start);
+        if (_order.TerminalMaterialsSatisfied(node.Used) && RayGap(node.Position) <= path.Length-start+.06f)
+        {
+            int trials = 0;
+            bool found = false;
+            VisitRay(offset,path,0,(arc,end) =>
+            {
+                if (arc <= start+.005f || arc > path.Length-.005f) return false;
+                var stir = new RecipeStep(m.Id,m.Path.Definition.Name,0,"搅至药效延长线",end,RecipeAction.Stir,
+                    node.Angle,arc-start,stirToEnd:false);
+                if (Finish(Append(node.Steps,stir),end,node.Angle)) { Publish(); found = true; return true; }
+                return ++trials > 5;
+            });
+            return found;
+        }
+        return false;
+    }
+
     private void ContinueTail(Prefix node, Remainder tail, Point2 aim, Action<float,Point2,bool> offer)
     {
         var m = tail.Material;
@@ -57,18 +80,7 @@ internal sealed partial class ReachabilitySearch
         var start = tail.Cursor;
         var offset = node.Position - path.AtDistance(start);
         var min = Math.Max(start+.01f, path.Length*m.Path.Definition.UngroundFraction);
-        if (_order.TerminalMaterialsSatisfied(node.Used) && RayGap(node.Position) <= path.Length-start+.06f)
-        {
-            int trials = 0;
-            VisitRay(offset,path,0,(arc,end) =>
-            {
-                if (arc <= start+.005f || arc > path.Length-.005f) return false;
-                var stir = new RecipeStep(m.Id,m.Path.Definition.Name,0,"搅至药效延长线",end,RecipeAction.Stir,
-                    node.Angle,arc-start,stirToEnd:false);
-                if (Finish(Append(node.Steps,stir),end,node.Angle)) { Publish(); return true; }
-                return ++trials > 5;
-            });
-        }
+        CloseTail(node,tail);
         foreach (var t in m.Path.Templates)
             if (t.Path.Length >= min) offer(t.Path.Length,offset+t.Path.End,false);
         var projected = m.Path.AtGrind(Project(m.Path,aim-offset));

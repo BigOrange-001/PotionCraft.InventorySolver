@@ -61,6 +61,30 @@ SearchCandidate? Probe(SearchRequest r, int max = 15, double gold = double.Posit
     return c;
 }
 
+// Generate reachable turns on multi-segment paths without providing the
+// turn position or the stop position to the intersection routine.
+{
+    var bends = new Random(98234);
+    for (int i=0; i<128; i++)
+    {
+        var path = new Polyline(Enumerable.Range(0,22)
+            .Select(x=>new Point2(x*.23f,MathF.Sin(x*.8f+i)*.52f)));
+        var a = path.ArcAt(1+i%8)+.05f;
+        var b = path.ArcAt(11+i%9)+.15f;
+        var angle = (i%2==0 ? -1 : 1)*(3f+145f*bends.NextSingle());
+        Point2 End(float s,float t) => path.AtDistance(s)+(path.AtDistance(t)-path.AtDistance(s)).Rotate(angle);
+        var target = End(a,b);
+        Check(ReachabilitySearch.Hinges(path,target,angle,(s,t)=>
+            t>s && End(s,t).DistanceTo(target)<.0001f), "continuous turn intersection "+i);
+    }
+    var bent=Make(new[]{Herb("joint",6,0)},new Point2(2,3),rotation:90,salt:90);
+    var answer=new CooperativeSearchEngine().Search(bent,new SearchOptions(1,maxIngredients:1,workers:1,
+        enableReachability:true,enableHybridAStar:false));
+    Check(answer.Candidates.Any(c=>c.Plan.SaltGrains==90 && c.Plan.IngredientCount==1 &&
+        c.Plan.Steps.Any(a=>a.Action==RecipeAction.Stir) && RecipeReplay.Run(bent,c.Plan).Success),
+        "one material may turn halfway and stop with a non-empty tail");
+}
+
 // Verify exact ray clips against constructed witnesses, including rotated axes,
 // antiparallel pairs and zero-width end tracks. No timer or solver involved.
 var random = new Random(739);

@@ -45,8 +45,11 @@ internal sealed partial class ReachabilitySearch
         if (sun == null && moon == null) return;
         var pool = _lane.Shared.Pool!;
         var range = root.Position.DistanceTo(_target);
+        bool portals=_request.AllowVortex && _world.Map.Vortexes.Count>0;
+        bool pair=_options.MaxIngredients>=2 && _lane.Count>2 && _lane.Index%5==2 && range>=12;
         var available = _materials.Where(m => !m.Path.Definition.IsTeleportation &&
-            m.Path.Full.Length > range+.1f && CanAdd(root.Used,m,root.Cost) &&
+            (m.Path.Full.Length > range+.1f || portals && m.Path.Full.Length > range*.65f || pair)
+            && CanAdd(root.Used,m,root.Cost) &&
             _order.TerminalMaterialsSatisfied(root.Used.Add(m.Id)) && WorthTrying(1,m.Price,pool))
             .OrderByDescending(m => m.Path.Full.Length).ToArray();
         if (available.Length == 0) return;
@@ -54,34 +57,69 @@ internal sealed partial class ReachabilitySearch
         var n = Math.Max(1,_lane.Count - _lane.Count / 6);
         var stopwatch = Stopwatch.StartNew();
         var seconds = Math.Min(_options.BudgetSeconds*.32,6);
-        int work = Math.Min(available.Length, Math.Max(1,(available.Length+n-1)/n));
+        int work = pair ? 1 : Math.Min(available.Length, Math.Max(1,(available.Length+n-1)/n));
         for (int attempt=0; attempt<work && stopwatch.Elapsed.TotalSeconds < seconds; attempt++)
         {
             var id = index + attempt*n;
-            Crawl(available[id % available.Length],seconds*(attempt+1)/work);
+            Material first=available[id % available.Length];
+            Material? second=null;
+            if (pair)
+            {
+                var k=_lane.Index/5;
+                first=available[(k%2)%available.Length];
+                var used=root.Used.Add(first.Id);
+                var choices=available.Where(m=>CanAdd(used,m,first.Price) &&
+                    _order.TerminalMaterialsSatisfied(used.Add(m.Id)) &&
+                    m.Path.Full.Length+first.Path.Full.Length>range).ToArray();
+                if (choices.Length>0) second=choices[(k/2)%choices.Length];
+            }
+            Crawl(first,second,seconds*(attempt+1)/work);
         }
 
-        void Crawl(Material material, double until)
+        void Crawl(Material material,Material? extra,double until)
         {
-            var path = material.Path.Full;
+            int count=extra==null ? 1 : 2;
+            var path=extra==null ? material.Path.Full : material.Path.Full.Append(extra.Path.Full);
+            var cost=material.Price+(extra?.Price ?? 0);
+            if (!WorthTrying(count,cost,pool)) return;
             var m = material.Path.Definition;
             var queue = new MinPriorityQueue<Stroke>();
             var visited = new Dictionary<(int,int,int,int),float>();
             var capacity = Math.Clamp(_options.MemoryMiB * 1024 / _lane.Count, 384, 60000);
             var segment = new List<Point2>();
-            var search = new Joint(root.Position,0,0,root.Health,material.Price,
-                new[] { new RecipeStep(m.Id,m.Name,1,"投料后先不搅拌",root.Position,expectedAngle:root.Angle,queueOnly:true) });
+            RecipeStep Enqueue(Material part) => new(part.Id,part.Path.Definition.Name,1,
+                "投料后先不搅拌",root.Position,expectedAngle:root.Angle,queueOnly:true);
+            var opening=extra==null ? new[] {Enqueue(material)} : new[] {Enqueue(material),Enqueue(extra)};
+            var usage=root.Used.Add(m.Id);
+            if (extra!=null) usage=usage.Add(extra.Id);
+            var search = new Joint(root.Position,0,0,root.Health,cost,opening);
             var weight = (index % 3) switch { 0 => .002f, 1 => .015f, _ => .045f };
             var factor = index % 4 == 1 ? .64f : index % 4 == 2 ? .86f : .28f;
             var resolution = index % 3 == 2 ? 1.5f : 2.5f;
             var widths = new[] { .85f,1.45f,2.3f,3.75f,5.9f,8.4f };
             var strokeCost = new Dictionary<(int,int,int),float>();
             float Spent(float cursor, double cost) => cursor*factor + (float)cost*weight;
-            void Expand(Joint from)
+            void Expand(Joint from,bool allowJump=true)
             {
                 var remaining = path.Length - from.Cursor;
                 var straight = _target - from.P;
-                if (straight.Length > remaining+.04f) return;
+                if (straight.Length > remaining+.04f && !portals) return;
+                if (portals && allowJump && _sim.TouchingVortex(from.P,root.Angle+from.Spin,-.018f) is { } v)
+                {
+                    var parent=new Prefix(from.P,from.Steps,usage,from.Cost,from.Health,root.Angle+from.Spin,count);
+                    var exit=ThroughPortal(parent,v);
+                    if (exit!=null)
+                    {
+                        var key=Cell(exit.Position,from.Cursor,exit.Health);
+                        var score=Spent(from.Cursor,exit.Cost);
+                        if (!visited.TryGetValue(key,out var price) || score<price)
+                        {
+                            visited[key]=score;
+                            if (Finish(exit.Steps,exit.Position,exit.Angle)) Publish();
+                            Expand(new Joint(exit.Position,from.Cursor,from.Spin,exit.Health,exit.Cost,exit.Steps),false);
+                        }
+                    }
+                }
                 var start = path.AtDistance(from.Cursor);
                 var last = CircleCrossing(path,from.Cursor,start,straight.Length);
                 void Suggest(Point2 chord, float arc, Point2 heading, bool terminal = false)
@@ -97,10 +135,15 @@ internal sealed partial class ReachabilitySearch
                     var spin = from.Spin + unit * grains;
                     var end = from.P + chord.Rotate(spin);
                     var gap = end.DistanceTo(_target);
-                    if (gap > path.Length - arc + .045f || gap < .001f && !terminal) return;
+                    if (!portals && gap > path.Length - arc + .045f || gap < .001f && !terminal) return;
                     var stroke = new Stroke(from,end,arc,spin,salt,grains);
-                    if (!WorthTrying(1,stroke.Cost,pool)) return;
+                    if (!WorthTrying(count,stroke.Cost,pool)) return;
                     var guide = _field.DistanceAt(end);
+                    if (portals && _sim.TouchingVortex(end,root.Angle+spin,-.035f) is { } entrance)
+                    {
+                        var exitDistance=Math.Min(entrance.ExitCenter.DistanceTo(_target),_field.DistanceAt(entrance.ExitCenter));
+                        guide=Math.Min(guide,exitDistance+.06f);
+                    }
                     var priority = Spent(arc,stroke.Cost) + Math.Min(guide,gap+18)*.9f + gap*.11f;
                     if (terminal) priority -= 6;
                     var key = ((int)(end.X*5),(int)(end.Y*5),(int)(arc*3));
@@ -114,6 +157,20 @@ internal sealed partial class ReachabilitySearch
                 var guide = _field.TurningWaypoint(from.P,3.5f);
                 var unitGuide = guide - from.P;
                 if (unitGuide.Length < .04f) unitGuide = straight;
+                if (portals && index%3!=0)
+                {
+                    // Aim at an actual reachable entry, preserving as much
+                    // of the paid path after the jump as possible.
+                    foreach (var near in _world.Map.Vortexes)
+                    {
+                        var aim=near.ColliderCenter-from.P;
+                        var desired=aim.Length-near.ColliderRadius-_world.Physics.Radius+.11f;
+                        if (desired<.06f || desired>Math.Min(remaining,6.5f) ||
+                            _field.DistanceAt(near.ExitCenter)>_field.DistanceAt(from.P)+2) continue;
+                        var reach=CircleCrossing(path,from.Cursor,start,desired);
+                        if (reach>from.Cursor+.02f) Suggest(path.AtDistance(reach)-start,reach,aim);
+                    }
+                }
                 foreach (var size in widths)
                 {
                     var next = from.Cursor+size;
@@ -133,7 +190,7 @@ internal sealed partial class ReachabilitySearch
             while (queue.TryPop(out var s,out _) && stopwatch.Elapsed.TotalSeconds < until)
             {
                 Check();
-                if (!WorthTrying(1,s.Cost,pool)) continue;
+                if (!WorthTrying(count,s.Cost,pool)) continue;
                 var from = s.From;
                 var before = Cell(s.End,s.Arc,1f);
                 var spent = Spent(s.Arc,s.Cost);
@@ -156,7 +213,8 @@ internal sealed partial class ReachabilitySearch
                 if (visited.TryGetValue(key,out old) && old <= spent) continue;
                 visited[key] = spent;
                 _stats.GeometryPrefixes++;
-                var stir = new RecipeStep(m.Id,m.Name,0,"搅至转折点",pos,RecipeAction.Stir,angle,
+                var current=extra!=null && from.Cursor>=material.Path.Full.Length ? extra.Path.Definition : m;
+                var stir = new RecipeStep(current.Id,current.Name,0,"搅至转折点",pos,RecipeAction.Stir,angle,
                     s.Arc-from.Cursor,stirToEnd:false);
                 var steps = s.Grains == 0 ? Append(from.Steps,stir) :
                     Append(from.Steps,new RecipeStep(s.Salt!.Id,s.Salt.Name,0,"旋转剩余路径",from.P,

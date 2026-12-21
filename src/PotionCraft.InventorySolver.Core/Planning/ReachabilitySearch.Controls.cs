@@ -147,13 +147,15 @@ internal sealed partial class ReachabilitySearch
             Check();
             trials++;
             var grind = material.Path.GrindAtArc(arc);
+            var partial = arc < path.Length - .01f;
+            if (partial) grind = 1;
             var stop = action == null ? arc : cut;
             var add = new RecipeStep(def.Id,def.Name,grind,stop <= .0001f ? "投料后先不搅拌" : "搅至标记处",
-                null,expectedAngle:node.Angle,travelDistance:stop,stirToEnd:action == null && arc >= min,
+                null,expectedAngle:node.Angle,travelDistance:stop,stirToEnd:action == null && !partial && arc >= min,
                 queueOnly:stop <= .0001f);
             if (action == null) return Finish(Append(node.Steps,add),end,node.Angle);
             var stir = new RecipeStep(def.Id,def.Name,0,"继续搅拌剩余路径",end,RecipeAction.Stir,node.Angle,
-                arc-cut,arc>=min);
+                arc-cut,!partial && arc>=min);
             return Finish(Append(node.Steps,add,action,stir),end,node.Angle);
         }
     }

@@ -133,7 +133,13 @@ public sealed class CooperativeSearchEngine
             if (hit != null && _pool.Publish(request, hit)) hits[group] = hit;
             refining = true;
             if (optimize && (haveGoal || Volatile.Read(ref reported) != 0) && !ProbeExpired())
+            {
                 ReachabilitySearch.RefitPool(request,options,stats,constraints,ProbeExpired,cancellation,_geometry[group]);
+                // If local improvement saturates early, give remaining time
+                // back to the interrupted geometric frontier on this worker.
+                if (!ProbeExpired() && _geometry[group].Work?.Open.Count > 0)
+                    ReachabilitySearch.Find(request,options,stats,goal,constraints,ProbeExpired,cancellation,_geometry[group]);
+            }
             stats.GeometryMilliseconds = (clock.Elapsed.TotalSeconds - start) * 1000;
         }
         var improve = options.EnableHybridAStar && !continuing && goal == 3 && RecipeRouteLibrary.IsFreshPot(request) &&

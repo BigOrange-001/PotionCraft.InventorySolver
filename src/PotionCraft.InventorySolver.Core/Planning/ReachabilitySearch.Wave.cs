@@ -65,6 +65,15 @@ internal sealed partial class ReachabilitySearch
         var lane = _lane.Index;
         var costLane = lane % 3 != 0;
         var priceWeight = (lane % 5) switch { 0 => .4f, 1 => .2f, 2 => .62f, 3 => .12f, _ => .33f };
+        EconomyField? prices=null;
+        if (costLane && lane%4!=1 && _options.BudgetSeconds>=1 && _materials.Length>=3)
+        {
+            lock (_lane.Shared.FieldGate)
+            {
+                Check();
+                prices=_lane.Shared.Prices ??= new EconomyField(this);
+            }
+        }
         var arcs = _lane.Count == 1 || lane % 5 != 0;
         var controls = _request.AllowVortex && _world.Map.Vortexes.Count > 0 &&
             Math.Abs(TierRules.DeltaAngle(root.Angle,_world.BaseAngle)) < .00001f &&
@@ -86,6 +95,16 @@ internal sealed partial class ReachabilitySearch
         {
             var gap = RayGap(end);
             var d = _field?.DistanceAt(end) ?? gap;
+            if (prices!=null)
+            {
+                var budget=prices.At(end);
+                if (float.IsFinite(budget))
+                {
+                    var distance=Math.Min(d,gap+12);
+                    var terrain=(lane%4) switch {0 => .08f, 2=>.35f, _=>.65f};
+                    return .59f*budget*(1-terrain) + terrain*distance + .03f*gap;
+                }
+            }
             if (float.IsInfinity(d)) return gap + 100;
             if (lane % 6 == 0) return gap * .96f + Math.Min(5, d) * .04f;
             return d + gap * (lane % 3 == 2 ? .08f : .006f);
@@ -147,6 +166,7 @@ internal sealed partial class ReachabilitySearch
                 Offer(node, null, 0, v.ExitCenter, v);
                 if (arcs && (node.Steps.Length == 0 || node.Steps[^1].Action != RecipeAction.VortexArc))
                 {
+                    if (lane % 3 != 2 && (node.Tail != null || RayGap(p)<5)) SweepFinish(node,v);
                     foreach (var theta in BendAngles)
                         if (PredictArc(p, v, theta, out var end, out var travel))
                             Offer(node,null,0,end,v,0,travel);
@@ -194,15 +214,23 @@ internal sealed partial class ReachabilitySearch
             var x = Point2.Dot(axis, deltaTarget);
             var y = Point2.Cross(axis, deltaTarget);
             var near = RayGap(p) <= maxReach + .1f;
-            foreach (var m in node.Depth == 0 ? _openings : _materials)
+            // Different heuristics need access to low-cost openings even when
+            // they did not own the corresponding initial pair-intersection job.
+            var sharedStart = _lane.Count > 2 && _materials.Length >= 8;
+            foreach (var m in node.Depth == 0 && !sharedStart ? _openings : _materials)
             {
                 Check();
+                if (sharedStart && node.Depth == 0 && m.Price > shortest * (costLane ? 2.4 : 3.6) &&
+                    Array.IndexOf(_openings,m) < 0) continue;
                 if (!CanAdd(node.Used, m, node.Cost) || !WorthTrying(node.Depth+1, node.Cost + m.Price, pool)) continue;
                 if (near && node.Depth > 0 && m.Track.Overlaps(PourRayTrack.Zero,x,y,_joinMargin) &&
                     _order.TerminalMaterialsSatisfied(node.Used.Add(m.Id)) && Join(node,m,null,x,y)) Publish();
                 if (node.Depth > 0 && (near || _request.AllowVortex && node.Depth < 3) &&
                     (node.Depth < 2 || lane % 2 == 0) && _order.TerminalMaterialsSatisfied(node.Used.Add(m.Id)) &&
                     ControlFinish(node, m, node.Depth == 1 && lane % 3 == 1)) Publish();
+                if (near && node.Depth > 0 && node.Depth <= 3 && lane % 4 == 2 &&
+                    m.Price <= shortest*2.3 && (node.Position-_target).Length < 10)
+                    TurnInPlace(node,m,false);
                 foreach (var template in m.Path.Templates)
                     Offer(node, m, template.Grind, p + template.Path.End);
                 var g = Project(m.Path, aim - p);
