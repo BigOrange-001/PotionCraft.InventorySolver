@@ -108,6 +108,18 @@ public sealed class CooperativeSearchEngine
                 .Where(c => (c.Plan.MaterialCost?.Added ?? double.PositiveInfinity) <= options.GoldLimit).ToArray();
         }
         var haveGoal = continuing && !double.IsPositiveInfinity(_pool.GoalGold(goal, options.MaxIngredients));
+        if (haveGoal && !options.EnableHybridAStar && goal==3 && options.BudgetSeconds>=1)
+        {
+            var gold=_pool.GoalGold(goal,options.MaxIngredients);
+            int pieces=0;
+            while (pieces<SharedParetoPool.MaxCount && _pool.At(pieces)?.Plan.PredictedTier!=goal) pieces++;
+            foreach (var lane in _geometry)
+                if (lane.Work is { } work && work.Stale(lane.Index,lane.Count,gold,pieces))
+                {
+                    lane.Work=new ReachabilitySearch.Wave { Variant=work.Variant+1 };
+                    diagnostics.DiversifiedLanes++;
+                }
+        }
         var groups = haveGoal && !_geometry.Any(g => g.Work != null) ? 0 : _geometry.Length;
         var geometricStats = Enumerable.Range(0, groups).Select(_ => new SearchDiagnostics()).ToArray();
         var hits = new SearchCandidate?[groups];

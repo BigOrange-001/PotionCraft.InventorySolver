@@ -173,6 +173,7 @@ public sealed class SearchDiagnostics
     public int RotatedPairWins { get; internal set; }
     public int RestartedAt { get; internal set; }
     public int FocusedLanes { get; internal set; }
+    public int DiversifiedLanes { get; internal set; }
     public int ChordMoves { get; internal set; }
     public int ChordFinishes { get; internal set; }
     public float? OneGap { get; internal set; }

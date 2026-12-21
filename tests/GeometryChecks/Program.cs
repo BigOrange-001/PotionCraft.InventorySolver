@@ -63,6 +63,12 @@ SearchCandidate? Probe(SearchRequest r, int max = 15, double gold = double.Posit
 
 // Frontier compaction must preserve paid price and deterministic tie order.
 {
+    var lane=new ReachabilitySearch.Wave { Started=true };
+    lane.Open.Push(default,1,1);
+    Check(!lane.Stale(1,20,90,10) && !lane.Stale(1,20,90,9) &&
+        !lane.Stale(1,20,85,9) && lane.Stale(1,20,85,9),"either improvement postpones a restart");
+    Check(!lane.Stale(0,20,85,9) && !lane.Stale(2,20,85,9) && !lane.Stale(1,4,85,9),
+        "preserve original lanes and small teams");
     var rng=new Random(42442);
     for (int n=1;n<=192;n++)
     {

@@ -32,6 +32,22 @@ internal sealed partial class ReachabilitySearch
         internal readonly Queue<(int,int,int,int)> History = new();
         internal float BestDistance = float.PositiveInfinity;
         internal int Expanded;
+        internal int Variant;
+        private double _lastGold=double.PositiveInfinity;
+        private int _lastCount=int.MaxValue, _stagnant;
+
+        // Keep at least half the workers on their original searches. A
+        // different subset may revisit the root after consecutive segments
+        // with no improvement. A new ranking always gets a fresh heap.
+        internal bool Stale(int lane,int workers,double gold,int pieces)
+        {
+            if (workers<6 || lane==0 || lane%4>=2 || !Started || Open.Count==0) return false;
+            if (gold<_lastGold-1e-5 || pieces<_lastCount) _stagnant=0;
+            else _stagnant++;
+            _lastGold=gold;
+            _lastCount=pieces;
+            return _stagnant>=1+(lane/4)%3;
+        }
     }
 
     private bool WorthTrying(int depth, double cost, SharedParetoPool pool)
@@ -70,10 +86,25 @@ internal sealed partial class ReachabilitySearch
         var cap = Math.Min(_options.MaxIngredients, SharedParetoPool.MaxCount);
         var lane = _lane.Index;
         var costLane = lane % 3 != 0;
+        var variant=wave.Variant;
+        var random=new Random(unchecked(5171+lane*19+variant*7207));
+        bool fresh=variant!=0;
+        float Sample(float a,float b) => a+(b-a)*(float)random.NextDouble();
+        var tilt=fresh ? Sample(-32,32) : 0;
+        var offsetX=fresh ? Sample(0,1) : 0;
+        var offsetY=fresh ? Sample(0,1) : 0;
+        var reachAhead=fresh ? Sample(2,8) : 3.5f+lane%4;
+        var risk=fresh ? MathF.Pow(10,Sample(-1.8f,.1f)) :
+            (lane%4) switch { 0=>.025f,1=>1f,2=>.18f,_=>.045f };
         bool economyOnly=costLane && lane%3==1 && _lane.Count>3;
         var priceWeight = (lane % 5) switch { 0 => .4f, 1 => .2f, 2 => .62f, 3 => .12f, _ => .33f };
+        if (fresh && costLane)
+        {
+            economyOnly=true;
+            priceWeight=Sample(.15f,.62f);
+        }
         EconomyField? prices=null;
-        if (costLane && (lane%5==2 || lane%5==4) && _options.BudgetSeconds>=1 && _materials.Length>=3)
+        if (costLane && (fresh ? variant%2==1 : lane%5==2 || lane%5==4) && _options.BudgetSeconds>=1 && _materials.Length>=3)
         {
             lock (_lane.Shared.FieldGate)
             {
@@ -105,13 +136,15 @@ internal sealed partial class ReachabilitySearch
         var scarce=lane%4==0 ? _materials.Where(m=>m.Limit<=Math.Min(6,cap)).ToArray() : Array.Empty<Material>();
         if (scarce.Length>0) signatures=true;
         var scale = (lane % 4) switch { 0 => 2f, 1 => 3.5f, 2 => 5f, _ => 1.4f };
+        if (fresh) scale=Sample(1.25f,6.3f);
         var share = _options.MemoryMiB * 1048576L / _lane.Count / (_options.EnableHybridAStar ? 2 : 1);
         var capacity = (int)Math.Max(128, share / 320);
         // Large inventories can crowd the frontier with expensive first
         // moves. A subset of price workers treats the cheapest available
         // ingredients as its own portfolio. All other workers stay unrestricted.
         var frugal=_lane.Count>=8 && _materials.Length>17 && !signatures && lane%6==1;
-        var shortlist=frugal ? _materials.Take(8+lane/6*3).ToArray() : _materials;
+        if (fresh) frugal=costLane && !signatures && variant%3!=0;
+        var shortlist=frugal ? _materials.Take(fresh ? random.Next(8,25) : 8+lane/6*3).ToArray() : _materials;
         var shortest = (float)_materials.Min(m => m.Price);
         var maxReach = _materials.Max(m => m.Path.Full.Length);
         var mapOrigin = _world.BasePosition;
@@ -124,7 +157,6 @@ internal sealed partial class ReachabilitySearch
         float Guide(Point2 end)
         {
             var gap = RayGap(end);
-            var risk=(lane%4) switch { 0=>.025f,1=>1f,2=>.18f,_=>.045f };
             var d = _field?.DistanceAt(end,risk) ?? gap;
             if (prices!=null)
             {
@@ -150,7 +182,7 @@ internal sealed partial class ReachabilitySearch
             }
             if (turns!=null) family=HashCode.Combine(family,(int)Math.Round(TierRules.DeltaAngle(angle,_request.Target.Rotation)/7));
             if (tail != null) family ^= HashCode.Combine(tail.Material.Id,(int)(tail.Cursor*1.8f),(int)Math.Round(tail.Rotation/4));
-            return ((int)MathF.Floor(point.X * scale), (int)MathF.Floor(point.Y * scale),
+            return ((int)MathF.Floor(point.X * scale+offsetX), (int)MathF.Floor(point.Y * scale+offsetY),
                 (int)(health * 3), family);
         }
         void Offer(Prefix node, Material? m, float grind, Point2 end, VortexDefinition? portal = null, float cut = 0, float sweep = 0, bool keep = false, Turn spin=default, Draw water=default,float carry=0)
@@ -243,7 +275,9 @@ internal sealed partial class ReachabilitySearch
                             Offer(node,null,0,end,v,0,travel);
                 }
             }
-            var aim = _field?.TurningWaypoint(p, 3.5f + lane % 4) ?? _target;
+            var aim = _field?.TurningWaypoint(p,reachAhead) ?? _target;
+            if (fresh && RayGap(p)>6f)
+                aim=p+(aim-p).Rotate(tilt);
             var radial = mapOrigin - p;
             var length = radial.Length;
             var direction = radial / Math.Max(length, .00001f);
@@ -288,7 +322,7 @@ internal sealed partial class ReachabilitySearch
             var near = RayGap(p) <= maxReach + .1f;
             // Different heuristics need access to low-cost openings even when
             // they did not own the corresponding initial pair-intersection job.
-            var sharedStart = frugal || turns!=null || _lane.Count > 2 && _materials.Length >= 8 &&
+            var sharedStart = fresh || frugal || turns!=null || _lane.Count > 2 && _materials.Length >= 8 &&
                 (lane%5==0 || (_target-root.Position).Length<24 && lane%3!=0);
             // The final two trajectories give continuous freedom even after
             // a long prefix. Do this before merging their intermediate cells.
@@ -333,6 +367,13 @@ internal sealed partial class ReachabilitySearch
                 {
                     var toward=lane%2==0 ? _target : aim;
                     WaterChoices(node,m,toward,(arc,end,hold,draw)=>Offer(node,m,1,end,cut:arc,keep:hold,water:draw));
+                }
+                if (fresh && (frugal || m.Price<=shortest*2.8))
+                {
+                    // Move the whole downstream stroke by varying the grind
+                    // of its predecessor, including between fixed templates.
+                    var u=(float)random.NextDouble();
+                    Offer(node,m,u,p+m.Path.EndAtGrind(u));
                 }
                 foreach (var template in m.Path.Templates)
                     Offer(node, m, template.Grind, p + template.Path.End);
