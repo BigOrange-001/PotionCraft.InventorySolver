@@ -264,6 +264,21 @@ SearchCandidate? Probe(SearchRequest r, int max = 15, double gold = double.Posit
     }
 }
 
+{
+    var goal=new Point2(2.88f,0)+new Point2(2.74f,0).Rotate(20);
+    var r=Make(new[]{Herb("short",3,0,.91f)},goal,stock:2,rotation:90,salt:90);
+    var memory=new SharedParetoPool();
+    var diagnostics=new SearchDiagnostics();
+    var timer=Stopwatch.StartNew();
+    ReachabilitySearch.Find(r,new SearchOptions(1,maxIngredients:3),diagnostics,3,new OrderConstraints(null,false),
+        ()=>timer.Elapsed.TotalSeconds>1 || memory.At(2)!=null,default,
+        new ReachabilitySearch.Frontier(new ReachabilitySearch.Inputs{Pool=memory},0,1));
+    Check(diagnostics.RotatedPairWins==1 && memory.At(2) is { } pair &&
+        pair.Plan.SaltGrains==90 && pair.Plan.Steps[^2].Action==RecipeAction.Salt &&
+        pair.Plan.Steps[^2].Amount>50 && RecipeReplay.Run(r,pair.Plan).Success,
+        "slight course change and a large terminal dose share the mandatory salt");
+}
+
 // Verify exact ray clips against constructed witnesses, including rotated axes,
 // antiparallel pairs and zero-width end tracks. No timer or solver involved.
 var random = new Random(739);

@@ -44,15 +44,31 @@ internal sealed partial class ReachabilitySearch
                 for (int split=0;split<=denom;split++)
                 {
                     var x=(int)Math.Round((double)split*n/denom);
-                    if (Attempt(x,false)) return;
+                    if (Attempt(x,false,n)) return;
                     if (x>0 && !first.Path.Definition.IsTeleportation && !second.Path.Definition.IsTeleportation &&
-                        Attempt(x,true)) return;
+                        Attempt(x,true,n)) return;
                 }
 
-                bool Attempt(int x,bool together)
+                // Reserve some of the mandatory salt for the bottle after
+                // the last stir. The path may need a much smaller turn than
+                // the effect itself. The final dose is solved by TryStop.
+                if (deep && n==hi && n>2)
+                {
+                    int parts=Math.Min(22,n);
+                    for (int j=1;j<parts;j++)
+                    {
+                        Check();
+                        int used=(int)Math.Round((double)j*n/parts);
+                        if (Attempt(0,false,used) || Attempt(used,false,used)) return;
+                        if (!first.Path.Definition.IsTeleportation && !second.Path.Definition.IsTeleportation &&
+                            (Attempt(used,true,used) || Attempt(used/2,true,used))) return;
+                    }
+                }
+
+                bool Attempt(int x,bool together,int used)
                 {
                     var a=x*unit;
-                    var b=(together ? n : n-x)*unit;
+                    var b=(together ? used : used-x)*unit;
                     var direction=_axis.Rotate(a);
                     var need=new Point2(Point2.Dot(direction,delta),Point2.Cross(direction,delta));
                     var rotation=new Point2(1,0).Rotate(b-a);
@@ -88,7 +104,7 @@ internal sealed partial class ReachabilitySearch
                         Pay(x);
                         Move(first,s,a,!together);
                         if (!together) Add(second,grind);
-                        Pay(n-x);
+                        Pay(used-x);
                         Move(second,t,b,full);
                         if (!Finish(entries.ToArray(),p,angle)) return false;
                         if (_hit!=null && _lane.Shared.Pool!.Publish(_request,_hit)) _stats.RotatedPairWins++;
