@@ -7,7 +7,7 @@ using PotionCraftInventorySolver.Core.Planning;
 
 // Post-run only. Never call a search engine or publish back into its pool.
 CultureInfo.CurrentCulture=CultureInfo.InvariantCulture;
-if (args.Length<3) throw new ArgumentException("maps input output [combinedSamples]");
+if (args.Length<3) throw new ArgumentException("maps input output [combinedSamples] [Base/Effect ...]");
 var maps=args[0];
 var input=args[1];
 var output=args[2];
@@ -29,6 +29,18 @@ var audit=new JsonObject {
     ["core"]=Digest(typeof(RecipePlan).Assembly.Location)
 };
 meta["audit"]=audit;
+if (args.Length>4)
+{
+    var selected=args.Skip(4).ToHashSet(StringComparer.Ordinal);
+    var filtered=new JsonArray();
+    foreach (var entry in meta["cases"]!.AsArray())
+    {
+        var key=entry![0]!.GetValue<string>()+"/"+entry[1]!.GetValue<string>();
+        if (selected.Remove(key)) filtered.Add(entry.DeepClone());
+    }
+    if (selected.Count>0) throw new ArgumentException("unknown case(s): "+string.Join(",",selected));
+    meta["cases"]=filtered;
+}
 Directory.CreateDirectory(output);
 int cases=0,solved=0,primary=0,replay=0;
 foreach (var pair in meta["cases"]!.AsArray())

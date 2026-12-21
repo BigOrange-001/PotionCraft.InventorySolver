@@ -69,7 +69,7 @@ internal sealed partial class ReachabilitySearch
             }
         }
         if (thorough && near && straight && !def.IsTeleportation && node.Depth<2 &&
-            TwoPulls(node,material)) return true;
+            (DrawToGoal(node,material) || TwoPulls(node,material))) return true;
         if (!def.IsTeleportation && _request.AllowVortex && (thorough || node.Depth < 4))
         {
             var region = path.Bounds.Translate(p);

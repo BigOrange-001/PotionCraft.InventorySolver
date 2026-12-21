@@ -631,12 +631,12 @@ internal sealed class NativeProbeDriver
                 var target = _map.indicator.TargetPosition;
                 _log(FormattableString.Invariant($"[PhysicsSwamp] active={swamp} frame={Time.frameCount} speed={speed:R} left={left:R} queued={queued:R} arc={_stirStart-tail.Value:R} xy={pos.x:R},{pos.y:R} target={target.x:R},{target.y:R} dt={Time.deltaTime:R} fixedDt={Time.fixedDeltaTime:R}"));
             }
-            if (tail.HasValue && _beforeAction!=null && _request.World.Physics.SwampPathDeletion>0 &&
+            if (tail.HasValue && _beforeAction!=null &&
                 Time.deltaTime>_request.World.Physics.FixedDeltaTime)
             {
                 _spoonMap??=new BrewingSimulator(_request.World.Map,_request.World.Physics,useAtlas:false);
                 var p=_map.recipeMapObject.indicatorContainer.localPosition;
-                cap*=_spoonMap.SwampSpoonScale(new Point2(p.x,p.y),_map.indicatorRotation.Value,Time.deltaTime);
+                cap*=_spoonMap.SpoonScale(new Point2(p.x,p.y),_map.indicatorRotation.Value,Time.deltaTime);
             }
             cauldron.StirringValue = ProbeInput.StirInput(left, queued, speed, Time.deltaTime, cap);
             _map.indicator.MoveUsingSpoonStirring();

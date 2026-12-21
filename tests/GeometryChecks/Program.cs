@@ -109,6 +109,32 @@ SearchCandidate? Probe(SearchRequest r, int max = 15, double gold = double.Posit
         "one material may turn halfway and stop with a non-empty tail");
 }
 
+{
+    var plateau=new CurveModel(new[]{new CurveKey(0,.7f),new CurveKey(.015f,.7f)});
+    Check(Enumerable.Range(0,10001).All(i=>plateau.Evaluate(.015f*i/10000)==.7f),
+        "a constant curve preserves the exact grade threshold");
+}
+
+// Make the first and last stops strict interiors of their segments.
+{
+    var curve=new Polyline(new Point2[]{default,new(1,2),new(3,1),new(5,4)});
+    for (int k=0;k<64;k++)
+    {
+        var origin=new Point2(2,1).Rotate(k*5.5f);
+        var cursor=k%3*.17f;
+        var start=origin+curve.AtDistance(cursor);
+        var first=curve.ArcAt(1)*(.28f+.007f*k);
+        var stop=curve.ArcAt(2)+.93f;
+        var goal=origin+curve.AtDistance(stop)-(origin+curve.AtDistance(first))*(.21f+.004f*k);
+        Check(ReachabilitySearch.InteriorDraws(curve,cursor,start,goal,(a,b,d)=>
+        {
+            var before=origin+curve.AtDistance(a);
+            var end=origin+curve.AtDistance(b)-before*(d/before.Length);
+            return cursor<a && a<b && d<=before.Length+.00001f && end.DistanceTo(goal)<.0001f;
+        }),"continuous pull at two interior stops "+k);
+    }
+}
+
 // The entrance may be between vertices, disconnected or reduced to a
 // single admissible point when a herb cannot be partially ground.
 {
@@ -243,13 +269,15 @@ Check(Probe(Make(new[]{east}, new(10,0), portals:new[]{portal}), 1)?.Plan.UsesVo
     var delayed=sim.WithRenderCadence(30).StirPhysical(new(-1,0),stroke,0,1);
     var repeat=sim.StirPhysical(new(-1,0),stroke,0,1);
     float firstStep=0;
-    var batch=sim.WithSpoonFrames(30).StirPhysical(new(-1,0),stroke,0,1,observe:(d,_,_)=>
+    var batch=sim.WithSpoonFrames(30,brakeAtWalls:false).StirPhysical(new(-1,0),stroke,0,1,observe:(d,_,_)=>
     {
         if (firstStep==0) firstStep=d;
     });
     Check(Math.Abs(firstStep-4f/30*(1-MathF.Pow(.9f,6)))<.00001f,
         "one spoon input is drained by six fixed ticks before the first render");
     Check(!batch.Success,"the driver cannot assume a regeneration frame in a narrow gap");
+    Check(sim.SpoonScale(new(-1,0),0,1f/30)==1 && sim.SpoonScale(new(-.2f,0),0,1f/30)<.16f,
+        "precision is localized to the approach to the bone wall");
     foreach (var rate in new[]{30,60,90,120,144,165,200})
     foreach (var phase in new[]{0f,.35f,.7f})
     {
@@ -265,9 +293,9 @@ Check(Probe(Make(new[]{east}, new(10,0), portals:new[]{portal}), 1)?.Plan.UsesVo
     var settings=new PhysicsSettings(.74f,default,clearance:0,swampPathDeletion:.33f,swampSpeed:.68f,
         coldStirArc:.02f,fixedDeltaTime:.005f,useTriggerUpdates:true);
     var sim=new BrewingSimulator(patch,settings,useAtlas:false);
-    Check(sim.SwampSpoonScale(new(4,0),0,1f/30)==1 && sim.SwampSpoonScale(default,0,1f/30)==1 &&
-        sim.SwampSpoonScale(new(2.7f,0),0,1f/240)==1 &&
-        Math.Abs(sim.SwampSpoonScale(new(2.7f,0),0,1f/30)-.15f)<.000001f,
+    Check(sim.SpoonScale(new(4,0),0,1f/30)==1 && sim.SpoonScale(default,0,1f/30)==1 &&
+        sim.SpoonScale(new(2.7f,0),0,1f/240)==1 &&
+        Math.Abs(sim.SpoonScale(new(2.7f,0),0,1f/30)-.15f)<.000001f,
         "only throttle low-frame input near swamp boundaries");
     var stroke=new Polyline(new Point2[]{default,new(7,0)});
     var nominal=sim.StirPhysical(new(-4,0),stroke,0,1);
@@ -284,6 +312,14 @@ var bend = new VortexDefinition("bend", new(-10,-15), new(-10,-15), 2, new(-18,-
     new Polyline(new Point2[] { default, new(-8,-4) }));
 var bendWorld = Make(new[]{east}, new(-20,-19), portals:new[]{bend}).World;
 var bendSim = new BrewingSimulator(bendWorld.Map, bendWorld.Physics, allowVortex:true, useAtlas:false);
+foreach (var rate in new[]{30,60,90,120,144,165,240})
+{
+    int frames=0;
+    var result=bendSim.SimulateVortex(bend,bend.EntryCenter+new Point2(1.96f,0),0,1,.45f,
+        out var spiral,i=>{frames++;return (1+.1f*MathF.Sin(i*1.43f))/rate;});
+    Check(result.Success && frames>rate && spiral>3,"full spiral before flight "+rate);
+}
+
 var arcDrift = 0f;
 foreach (var r in new[]{.6f,1.05f,1.65f,2f})
 foreach (var d in new[]{.18f,.86f,1.54f,3.07f,5.58f})

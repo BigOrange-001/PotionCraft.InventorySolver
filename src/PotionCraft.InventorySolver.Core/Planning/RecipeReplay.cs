@@ -171,7 +171,8 @@ public static class RecipeReplay
             {
                 var vortex = simulator.TouchingVortex(position, angle, extraClearance: 0);
                 if (!request.AllowVortex || vortex == null || "vortex:" + vortex.Id != s.IngredientId) return Fail();
-                var moved = simulator.SimulateVortex(vortex, position, angle, health, s.TargetHeat, out _);
+                var moved = simulator.SimulateVortex(vortex, position, angle, health, s.TargetHeat, out _,
+                    pulseDelta==null ? null : frame=>pulseDelta(index,frame),checkpoint);
                 if (!moved.Success) return Fail(moved.Reason); health = moved.Health; minimum = Math.Min(minimum, moved.Minimum); position = vortex.ExitCenter;
             }
             else if (s.Action == RecipeAction.VortexArc)

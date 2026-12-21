@@ -52,7 +52,7 @@ internal sealed partial class ReachabilitySearch
             var result = RecipeReplay.Run(request, plan, g, simulator:simulator, checkpoint:checkpoint, correctFinalPour:false);
             if (!Safe(result)) return false;
         }
-        var bends = steps.Any(s => s.Action == RecipeAction.VortexArc);
+        var bends = steps.Any(s => s.Action is RecipeAction.VortexArc or RecipeAction.Vortex);
         if (bends)
         {
             foreach (int fps in new[] { 30, 60, 90, 120, 144, 165, 240 })

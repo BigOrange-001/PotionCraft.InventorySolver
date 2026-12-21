@@ -128,7 +128,8 @@ internal sealed partial class ReachabilitySearch
         var start = tail.Cursor;
         var offset = node.Position - path.AtDistance(start);
         var min = Math.Max(start+.01f, path.Length*m.Path.Definition.UngroundFraction);
-        CloseTail(node,tail);
+        if (!CloseTail(node,tail) && (_lane.Count==1 || _lane.Index%3==1) &&
+            _order.TerminalMaterialsSatisfied(node.Used) && DrawToGoal(node,m,tail)) Publish();
         if ((_lane.Index%4==0 || _lane.Count==1 || node.Depth==1) &&
             RayGap(node.Position) <= path.Length-start+11) ClosePair(node,tail);
         Point2 Orient(Point2 v) => Math.Abs(tail.Rotation)<1e-6f ? v : v.Rotate(tail.Rotation);

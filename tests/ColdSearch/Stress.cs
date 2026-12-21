@@ -69,7 +69,7 @@ internal static class Stress
             s.Action,s.ExpectedAngle,Math.Max(0,s.TravelDistance+delta),s.StirToEnd,s.MinimumGrind,
             s.IsTeleportation,s.Amount,s.TargetHeat,s.ExpectedRemainingPathLength,s.GrindInterval,
             s.PositionTolerance,s.AdaptiveStir,s.QueueOnly);
-        if (steps.Any(s => s.Action is RecipeAction.VortexPulse or RecipeAction.VortexArc))
+        if (steps.Any(s => s.Action is RecipeAction.VortexPulse or RecipeAction.VortexArc or RecipeAction.Vortex))
             foreach (int fps in new[]{30,60,90,120,144,165,240})
             {
                 Check("pulse"+fps,plan,fps);
