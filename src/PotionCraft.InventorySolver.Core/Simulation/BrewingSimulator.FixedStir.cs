@@ -7,6 +7,17 @@ namespace PotionCraftInventorySolver.Core.Simulation;
 public sealed partial class BrewingSimulator
 {
     private float _renderHz, _renderPhase;
+    private bool _spoonFrames;
+
+    // Alternate schedule for the real spoon driver. One input is queued
+    // per render frame. Several physics ticks can erase the path before
+    // the next Update moves the indicator to the latest tween target.
+    public BrewingSimulator WithSpoonFrames(float hz,float phase=0)
+    {
+        var other=WithRenderCadence(hz,phase);
+        other._spoonFrames=true;
+        return other;
+    }
 
     // Stress scenario. FixedUpdate advances the path but the health observer
     // can run once for several physics ticks. Keep the normal simulator and
@@ -17,6 +28,32 @@ public sealed partial class BrewingSimulator
             throw new ArgumentOutOfRangeException(nameof(hz));
         return new BrewingSimulator(_map,_settings,_cancellation,_allowVortex,_index,useAtlas:false)
             { _renderHz=hz,_renderPhase=phase };
+    }
+
+    // Keep the frame input close to one native cold tick while crossing
+    // a swamp boundary. Elsewhere the normal spoon speed is unchanged.
+    private const float Approach=.51f;
+    public float SwampSpoonScale(Point2 position,float angle,float dt)
+    {
+        if (_settings.SwampPathDeletion<=0 || dt<=_settings.FixedDeltaTime || _settings.FixedDeltaTime<=0)
+            return 1;
+        var center=position+_settings.Offset.Rotate(angle);
+        _index.Query(Bounds2.Segment(center,center).Expand(_settings.Radius+Approach+_settings.BoxSkin),
+            _nearby,_seen);
+        return NearSwampEdge(center) ? _settings.FixedDeltaTime/dt : 1;
+    }
+
+    private bool NearSwampEdge(Point2 center)
+    {
+        bool near=false;
+        foreach (var zone in _nearby)
+        {
+            if (zone.Kind!=ZoneKind.Swamp) continue;
+            var radius=ContactRadius(zone);
+            if (zone.IntersectsCircle(center,Math.Max(0,radius-Approach))) return false;
+            if (zone.IntersectsCircle(center,radius+Approach)) near=true;
+        }
+        return near;
     }
 
     // One cold stroke. Carry each collider's previous contact geometrically, not
@@ -36,7 +73,8 @@ public sealed partial class BrewingSimulator
         var offset = _settings.Offset.Rotate(angle);
         var deletion = _settings.SwampPathDeletion;
         var ratio = _settings.SwampSpeed / (1 - deletion);
-        var maxStep = tick * Math.Max(1, ratio);
+        var ticksPerFrame=_spoonFrames ? Math.Max(1,1/(_renderHz*dt)) : 1;
+        var maxStep = tick * Math.Max(1, ratio)*MathF.Ceiling(ticksPerFrame)*1.2f;
         var guard = _settings.Radius + _settings.Clearance;
         var reach = _settings.Radius + Math.Max(_settings.Clearance, _settings.BoxSkin);
         var origin = path.Points[0];
@@ -51,7 +89,7 @@ public sealed partial class BrewingSimulator
         var pendingContacts=ActiveZones.None;
         var lastObserved=start;
         var fraction=_renderPhase;
-        bool grouped=_renderHz>0 && _renderHz*dt<1;
+        bool grouped=!_spoonFrames && _renderHz>0 && _renderHz*dt<1;
         while (cursor < path.Length)
         {
             if ((frame++ & 31) == 0)
@@ -63,25 +101,43 @@ public sealed partial class BrewingSimulator
             if (frame == 1 || !cache.Contains(center))
             {
                 cache = Bounds2.Segment(center, center).Expand(.5f);
-                _index.Query(cache.Expand(reach + maxStep), _nearby, _seen);
+                _index.Query(cache.Expand(reach + (_spoonFrames ? Math.Max(Approach,maxStep) : maxStep)), _nearby, _seen);
             }
 
+            int ticks=1;
+            if (_spoonFrames)
+            {
+                fraction+=ticksPerFrame;
+                ticks=(int)fraction;
+                fraction-=ticks;
+            }
             var swamp = false;
             if (deletion > 0 && cursor > 0)
                 foreach (var zone in _nearby)
                 {
                     if (zone.Kind != ZoneKind.Swamp) continue;
                     var radius = ContactRadius(zone);
-                    if (!zone.IntersectsCircle(center, radius) || !zone.IntersectsCircle(priorCenter, radius)) continue;
+                    if (!zone.IntersectsCircle(center, radius) || ticks<2 && !zone.IntersectsCircle(priorCenter, radius)) continue;
                     swamp = true;
                     SwampFrames++;
                     break;
                 }
             var left = path.Length - cursor;
-            queued = Math.Min(left, queued + tick * (swamp ? ratio : 1));
-            // The probe flushes the last <= .001 arc through the original hint handler.
-            var consumed = queued <= .001f ? queued : queued * drain;
-            queued -= consumed;
+            var inputTicks=_spoonFrames && deletion>0 && NearSwampEdge(center) ? 1 : ticksPerFrame;
+            queued = Math.Min(left, queued + tick*inputTicks * (swamp ? ratio : 1));
+            var consumed=0f;
+            for (int k=0;k<ticks && queued>.001f;k++)
+            {
+                var part=queued*drain;
+                consumed+=part;
+                queued-=part;
+            }
+            // The driver flushes the <=.001 residue via the native hint.
+            if (consumed==0 || _spoonFrames && left-consumed<=.00101f && queued<=.001f)
+            {
+                consumed+=queued;
+                queued=0;
+            }
             var stop = consumed >= left ? path.Length : Math.Min(path.Length, cursor + consumed);
             if (!(stop > cursor)) return new StirResult(false, pos, health, minimum, "该帧搅拌无路径进展");
             var next = path.AtDistance(stop);
@@ -109,7 +165,9 @@ public sealed partial class BrewingSimulator
                 var r = hard ? guard : ContactRadius(zone);
                 if (!hard && _settings.UseTriggerUpdates)
                 {
-                    if (zone.IntersectsCircle(center, r) && zone.IntersectsCircle(target, r))
+                    // Two fixed ticks at the same rendered position permit
+                    // both Enter and Stay before health is observed.
+                    if ((ticks>=2 || zone.IntersectsCircle(center, r)) && zone.IntersectsCircle(target, r))
                     {
                         if (zone.Kind == ZoneKind.Strong) contacts |= ActiveZones.Strong;
                         if (zone.Kind == ZoneKind.Weak) contacts |= ActiveZones.Weak;

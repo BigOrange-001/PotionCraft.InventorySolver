@@ -77,7 +77,10 @@ internal static class Stress
             }
         foreach (int hz in new[]{30,60,90,120,144,165})
         foreach (float phase in new[]{0f,.35f,.7f})
+        {
             Check("render"+hz,plan,hz,alternate:simulator.WithRenderCadence(hz,phase));
+            Check("spoon"+hz,plan,hz,alternate:simulator.WithSpoonFrames(hz,phase));
+        }
 
         // Independent random stream and timings, no lane can read the test outcomes.
         for (int j = 0; j < samples; ++j)

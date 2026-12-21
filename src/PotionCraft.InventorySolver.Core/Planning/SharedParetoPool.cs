@@ -11,6 +11,24 @@ public sealed class SharedParetoPool
     internal const int MaxCount = 24;
     internal Action<SearchCandidate>? OnPublish { get; set; }
     private readonly SearchCandidate?[] _best = new SearchCandidate?[MaxCount + 1];
+    // Tier III is maximal. Its verified cost at each count can only fall.
+    // Cache prefix minima on publication instead of scanning 25 volatile
+    // references for every proposed edge. This state belongs to one pool.
+    private readonly double[] _tierThree = new double[MaxCount+1];
+    public SharedParetoPool() => Array.Fill(_tierThree,double.PositiveInfinity);
+
+    private void PublishBound(int count,double cost)
+    {
+        for (int i=count;i<_tierThree.Length;i++)
+        {
+            double old;
+            do
+            {
+                old=Volatile.Read(ref _tierThree[i]);
+                if (!(cost<old)) break;
+            } while (Interlocked.CompareExchange(ref _tierThree[i],cost,old)!=old);
+        }
+    }
     public SearchCandidate? At(int count) => count>=0&&count<_best.Length?Volatile.Read(ref _best[count]):null;
     public bool Publish(SearchRequest request,SearchCandidate candidate)
     {
@@ -36,6 +54,7 @@ public sealed class SharedParetoPool
             old=At(k);if(old!=null&&Compare(candidate,old)>=0)return false;
             if(ReferenceEquals(Interlocked.CompareExchange(ref _best[k],candidate,old),old))
             {
+                if (candidate.Plan.PredictedTier==3) PublishBound(k,candidate.Plan.MaterialCost.Added);
                 OnPublish?.Invoke(candidate);
                 return true;
             }
@@ -49,6 +68,8 @@ public sealed class SharedParetoPool
     }
     public double GoalGold(int grade, int maxIngredients = MaxCount, bool allowVortex = true)
     {
+        if (grade==3 && allowVortex && maxIngredients>=0)
+            return Volatile.Read(ref _tierThree[Math.Min(maxIngredients,MaxCount)]);
         var value=double.PositiveInfinity;
         for(var k=0;k<=Math.Min(maxIngredients,_best.Length-1);k++){var c=At(k);if(c!=null&&c.Plan.PredictedTier==grade&&(allowVortex||!c.Plan.UsesVortex))value=Math.Min(value,c.Plan.MaterialCost?.Added??double.PositiveInfinity);}
         return value;

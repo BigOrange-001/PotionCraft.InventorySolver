@@ -102,6 +102,11 @@ internal sealed partial class ReachabilitySearch
         var scale = (lane % 4) switch { 0 => 2f, 1 => 3.5f, 2 => 5f, _ => 1.4f };
         var share = _options.MemoryMiB * 1048576L / _lane.Count / (_options.EnableHybridAStar ? 2 : 1);
         var capacity = (int)Math.Max(128, share / 320);
+        // Large inventories can crowd the frontier with expensive first
+        // moves. A subset of price workers treats the cheapest available
+        // ingredients as its own portfolio. All other workers stay unrestricted.
+        var frugal=_lane.Count>=8 && _materials.Length>17 && !signatures && lane%6==1;
+        var shortlist=frugal ? _materials.Take(8+lane/6*3).ToArray() : _materials;
         var shortest = (float)_materials.Min(m => m.Price);
         var maxReach = _materials.Max(m => m.Path.Full.Length);
         var mapOrigin = _world.BasePosition;
@@ -276,12 +281,12 @@ internal sealed partial class ReachabilitySearch
             var near = RayGap(p) <= maxReach + .1f;
             // Different heuristics need access to low-cost openings even when
             // they did not own the corresponding initial pair-intersection job.
-            var sharedStart = turns!=null || _lane.Count > 2 && _materials.Length >= 8 &&
+            var sharedStart = frugal || turns!=null || _lane.Count > 2 && _materials.Length >= 8 &&
                 (lane%5==0 || (_target-root.Position).Length<24 && lane%3!=0);
-            foreach (var m in node.Depth == 0 && !sharedStart ? _openings : _materials)
+            foreach (var m in node.Depth == 0 && !sharedStart ? _openings : shortlist)
             {
                 Check();
-                if (sharedStart && node.Depth == 0 && m.Price > shortest * (costLane ? 2.4 : 3.6) &&
+                if (!frugal && sharedStart && node.Depth == 0 && m.Price > shortest * (costLane ? 2.4 : 3.6) &&
                     Array.IndexOf(_openings,m) < 0) continue;
                 if (!Competitive(node.Depth+1,node.Cost+m.Price)) break;
                 if (!CanAdd(node.Used,m,node.Cost)) continue;

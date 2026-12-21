@@ -50,7 +50,7 @@ internal sealed partial class ReachabilitySearch
         internal bool Spare;
         internal List<Prefix>? Nodes;
         internal int Depth, Single, Pair;
-        internal bool PortalsChecked, ControlsChecked;
+        internal bool PortalsChecked, ControlsChecked, PairsRotated;
         internal int Steering, GuidedSteering, Round;
         internal Frontier(Inputs shared, int index, int count)
         { Shared = shared; Index = index; Count = count; }
@@ -291,6 +291,24 @@ internal sealed partial class ReachabilitySearch
                 }
             if (depth == 0)
             {
+                if (!_lane.PairsRotated && _goal==3 && inputs.Pool!=null && cap>=2 &&
+                    _request.AllowRotationSalts && !_order.ForbidsSalts &&
+                    Math.Abs(TierRules.DeltaAngle(root.Angle,_request.Target.Rotation))>=1)
+                {
+                    foreach (var a in _openings)
+                    {
+                        if (!CanAdd(root.Used,a,root.Cost)) continue;
+                        var usedFirst=root.Used.Add(a.Id);
+                        foreach (var b in _materials)
+                        {
+                            Check();
+                            if (!WorthTrying(2,root.Cost+a.Price+b.Price,inputs.Pool)) break;
+                            if (CanAdd(usedFirst,b,root.Cost+a.Price) && _order.TerminalMaterialsSatisfied(usedFirst.Add(b.Id)))
+                                RotatedPairs(root,a,b,true);
+                        }
+                    }
+                    _lane.PairsRotated=true;
+                }
                 lock (inputs.FieldGate)
                 {
                     Check();

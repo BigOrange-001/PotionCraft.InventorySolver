@@ -48,7 +48,7 @@ internal sealed partial class ReachabilitySearch
         }
 
         RecipeStep? turn = null;
-        if (!Fits(angle))
+        if (!Fits(angle) || retry)
         {
             if (_goal != 3 || !_request.AllowRotationSalts || _order.ForbidsSalts ||
                 _world.Tiers.RawPower(distance, 0) < 1) return false;
@@ -70,6 +70,7 @@ internal sealed partial class ReachabilitySearch
                     turns > 1 ? Math.Min(.024f, .0035f + turns*.00105f) :
                     prefix.Length <= 5 ? .00072f : .002f;
                 if (retry) margin=Math.Max(margin+.003f,Math.Min(.047f,.002f+prefix.Length*.00085f));
+                if (retry && _hasSwamp) margin=Math.Max(margin,.019f);
                 bool Stable(float a) => Fits(a) &&
                     _world.Tiers.RawPower(distance + margin, TierRules.DeltaAngle(a, _request.Target.Rotation)) >= 1;
                 var room = Stable(angle + grains * unit);
@@ -113,7 +114,10 @@ internal sealed partial class ReachabilitySearch
             _stats.RejectedIntervals++;
             // A plan at the exact grade boundary can often be rescued by
             // turning a few grains further, without redoing the entire path.
-            return !retry && turn!=null && !_expired() &&
+            // A large in-path turn can nominally meet the grade with no
+            // terminal salt. Give it the same recovery opportunity.
+            return !retry && !_expired() &&
+                (turn!=null || _hasSwamp && Math.Abs(TierRules.DeltaAngle(angle,_request.Target.Rotation))>.2f) &&
                 TryStop(prefix,from,initial,stop,true);
         }
         // Preserve an exact, replayed answer even if the robustness pass hits the deadline.

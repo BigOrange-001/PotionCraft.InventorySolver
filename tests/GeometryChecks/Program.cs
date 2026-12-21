@@ -109,6 +109,28 @@ SearchCandidate? Probe(SearchRequest r, int max = 15, double gold = double.Posit
         "one material may turn halfway and stop with a non-empty tail");
 }
 
+// Independent and common rotations. Test the exact two-variable intersection
+// on arbitrary axes, including a fully constrained first grind.
+{
+    var pairRandom=new Random(3462);
+    for (int k=0;k<160;k++)
+    {
+        var first=IngredientPathProfile.For(Herb("a"+k,4,1,k%7==0 ? 1 : .1f),1);
+        var second=IngredientPathProfile.For(Herb("b"+k,2,6),1);
+        var axis=new Point2(1,0).Rotate(k*19);
+        var x=k*3.2f;
+        var y=k%3==0 ? x : k*.6f;
+        var a=first.Full.Length*(k%7==0 ? 1 : .2f+pairRandom.NextSingle()*.7f);
+        var b=second.Full.Length*(.02f+pairRandom.NextSingle()*.97f);
+        Point2 At(float i,float j) => first.Full.AtDistance(i).Rotate(x)+second.Full.AtDistance(j).Rotate(y);
+        var target=At(a,b);
+        var frame=axis.Rotate(x);
+        var need=new Point2(Point2.Dot(frame,target),Point2.Cross(frame,target));
+        Check(PourRayTrack.Build(first,axis).VisitPoint(PourRayTrack.Build(second,axis,true),need,
+            new Point2(1,0).Rotate(y-x),(i,j)=>At(i,j).DistanceTo(target)<.0001f),"rotated pair "+k);
+    }
+}
+
 // Verify exact ray clips against constructed witnesses, including rotated axes,
 // antiparallel pairs and zero-width end tracks. No timer or solver involved.
 var random = new Random(739);
@@ -185,8 +207,42 @@ Check(Probe(Make(new[]{east}, new(10,0), portals:new[]{portal}), 1)?.Plan.UsesVo
     var ok=sim.StirPhysical(new(-1,0),stroke,0,1);
     var delayed=sim.WithRenderCadence(30).StirPhysical(new(-1,0),stroke,0,1);
     var repeat=sim.StirPhysical(new(-1,0),stroke,0,1);
+    float firstStep=0;
+    var batch=sim.WithSpoonFrames(30).StirPhysical(new(-1,0),stroke,0,1,observe:(d,_,_)=>
+    {
+        if (firstStep==0) firstStep=d;
+    });
+    Check(Math.Abs(firstStep-4f/30*(1-MathF.Pow(.9f,6)))<.00001f,
+        "one spoon input is drained by six fixed ticks before the first render");
+    Check(!batch.Success,"the driver cannot assume a regeneration frame in a narrow gap");
+    foreach (var rate in new[]{30,60,90,120,144,165,200})
+    foreach (var phase in new[]{0f,.35f,.7f})
+    {
+        var clean=sim.WithSpoonFrames(rate,phase).StirPhysical(new(-1,3),stroke,0,1);
+        Check(clean.Success && clean.Health==1 && clean.EndPosition.DistanceTo(new(4,3))<.00001f,
+            "frame aggregation conserves residual stroke length");
+    }
     Check(ok.Success && !delayed.Success && repeat.Success && ok.Minimum==repeat.Minimum,
         "a safe gap shorter than the render batch cannot heal between walls");
+}
+{
+    var patch=new MapGeometry(4,new Bounds2(-10,-10,10,10),new[]{ZoneShape.Circle(ZoneKind.Swamp,new(0,0),2)});
+    var settings=new PhysicsSettings(.74f,default,clearance:0,swampPathDeletion:.33f,swampSpeed:.68f,
+        coldStirArc:.02f,fixedDeltaTime:.005f,useTriggerUpdates:true);
+    var sim=new BrewingSimulator(patch,settings,useAtlas:false);
+    Check(sim.SwampSpoonScale(new(4,0),0,1f/30)==1 && sim.SwampSpoonScale(default,0,1f/30)==1 &&
+        sim.SwampSpoonScale(new(2.7f,0),0,1f/240)==1 &&
+        Math.Abs(sim.SwampSpoonScale(new(2.7f,0),0,1f/30)-.15f)<.000001f,
+        "only throttle low-frame input near swamp boundaries");
+    var stroke=new Polyline(new Point2[]{default,new(7,0)});
+    var nominal=sim.StirPhysical(new(-4,0),stroke,0,1);
+    foreach (int hz in new[]{30,60,90,120,144,165})
+    foreach (var phase in new[]{0f,.35f,.7f})
+    {
+        var alternate=sim.WithSpoonFrames(hz,phase).StirPhysical(new(-4,0),stroke,0,1);
+        Check(alternate.Success && alternate.EndPosition.DistanceTo(nominal.EndPosition)<.02f,
+            "swamp inlet in replay "+hz);
+    }
 }
 var portalRequest = Make(new[]{east}, new(10,0), portals:new[]{portal});
 var bend = new VortexDefinition("bend", new(-10,-15), new(-10,-15), 2, new(-18,-19),
@@ -262,6 +318,10 @@ Check(bridgeAnswer.Candidates.Any(c=>
 var pool = new SharedParetoPool();
 Check(pool.Publish(portalRequest,Probe(portalRequest,1)!) && pool.CoversVortex(3,1,1,0,1),
     "verified solution covers equivalent portal attempts");
+Check(double.IsPositiveInfinity(pool.GoalGold(3,0)) && pool.GoalGold(3,1)==1 &&
+    pool.GoalGold(3,24)==1 && double.IsPositiveInfinity(pool.GoalGold(3,1,false)) &&
+    double.IsPositiveInfinity(new SharedParetoPool().GoalGold(3,1)),
+    "published price bound respects count, vortex policy and request isolation");
 Check(!pool.CoversVortex(3,1,.5,0,1) && !pool.CoversVortex(3,0,1,0,1) && !pool.CoversVortex(2,1,1,0,1),
     "do not prune cheaper, shorter or different tier portal approaches");
 Check(!pool.HasShorterGoal(3,2,false) && pool.HasShorterGoal(3,2,true), "retain the portal-free route");

@@ -28,10 +28,11 @@ internal sealed partial class ReachabilitySearch
             foreach (var phase in new[] {0f,.35f,.7f})
             {
                 if (expired()) return false;
-                var grouped=simulator.WithRenderCadence(hz,phase);
-                var moved=RecipeReplay.Run(request,plan,simulator:grouped,checkpoint:checkpoint,
-                    pulseDelta:(_,_)=>1f/hz,correctFinalPour:false);
-                if (!Safe(moved)) return false;
+                bool TestFrame(BrewingSimulator probe) =>
+                    Safe(RecipeReplay.Run(request,plan,simulator:probe,checkpoint:checkpoint,
+                        pulseDelta:(_,_)=>1f/hz,correctFinalPour:false));
+                if (!TestFrame(simulator.WithRenderCadence(hz,phase)) || expired() ||
+                    !TestFrame(simulator.WithSpoonFrames(hz,phase))) return false;
             }
         }
         var g = new float[steps.Count];
