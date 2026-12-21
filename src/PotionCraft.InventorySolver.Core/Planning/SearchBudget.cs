@@ -7,21 +7,24 @@ public sealed class SearchBudget
 {
     public const int DefaultSeconds = 20, MaxSeconds = 300, DefaultMemoryMiB = 512;
     public const double SegmentSeconds = 5;
-    public SearchBudget(int seconds = DefaultSeconds, bool segmented = true, int memoryMiB = DefaultMemoryMiB)
+    public SearchBudget(int seconds = DefaultSeconds, bool segmented = true, int memoryMiB = DefaultMemoryMiB,
+        bool enableHybridAStar = false)
     {
         Seconds = Math.Clamp(seconds, 1, MaxSeconds);
         Segmented = segmented;
+        EnableHybridAStar = enableHybridAStar;
         MemoryMiB = (Math.Clamp(memoryMiB, 64, 4096) + 32) / 64 * 64;
     }
     public int Seconds { get; }
     public bool Segmented { get; }
+    public bool EnableHybridAStar { get; }
     public int MemoryMiB { get; }
 
     public SearchOptions Options(int round, double elapsed) => new SearchOptions(
         Math.Max(0, Math.Min(Segmented ? SegmentSeconds : Seconds, Seconds - elapsed -
             Math.Min(0.25, (Seconds - elapsed) * 0.12))),
         round <= 0 ? 64 : round == 1 ? 192 : 384, round <= 0 ? 15 : round == 1 ? 18 : 24,
-        memoryMiB: MemoryMiB, checkpoint: Segmented && round > 0);
+        memoryMiB: MemoryMiB, checkpoint: Segmented && round > 0, enableHybridAStar: EnableHybridAStar);
 
     public bool ShouldAdvance(double elapsed, SolverStatus status, bool rejected) => Segmented &&
         Seconds - elapsed >= 0.1 && (rejected || status == SolverStatus.BudgetExhausted ||

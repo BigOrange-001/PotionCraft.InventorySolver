@@ -53,6 +53,7 @@ public sealed class PlanAlternative
             output.Add(option);
         }
         var cheapest = cost.First();
+        if (pool[0].Plan.Optimization == OptimizationMode.CountFirst) Add(count.First(), "少料");
         if (!double.IsInfinity(cheapest.Cost)) Add(cheapest, "省钱");
         Add(count.First(), "少料");
         Add(steps.First(), "少步");

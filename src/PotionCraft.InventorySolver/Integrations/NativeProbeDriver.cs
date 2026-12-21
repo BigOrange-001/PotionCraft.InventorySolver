@@ -30,6 +30,7 @@ internal sealed class NativeProbeDriver
     private Phase _phase;
     private int _step = -1;
     private int _stackId;
+    internal bool IngredientInFlight => _phase == Phase.Dropped;
     internal string PhaseInfo => $"phase={_phase} stack={_stackId} elapsed={Time.unscaledTime - _since:F3}";
     internal string PlayerStatus => _phase switch
     {

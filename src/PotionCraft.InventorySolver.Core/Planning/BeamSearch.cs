@@ -1,7 +1,7 @@
 using System.Threading;
 namespace PotionCraftInventorySolver.Core.Planning;
 
-// Compatibility entry point for existing consumers. All work uses the Hybrid A* kernel.
+// Compatibility entry point. Use the same algorithm selection as the in-game panel.
 public sealed class BeamSearch
 {
     public SearchOutcome Search(SearchRequest request, SearchOptions? options = null, CancellationToken cancellation = default,

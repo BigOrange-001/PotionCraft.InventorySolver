@@ -552,7 +552,9 @@ public sealed partial class HybridAStarSearch
                             else node.Stage=7;
                             break;
                         default:
-                            if (node.Cost >= _options.MaxIngredients)
+                            if (node.Cost >= _options.MaxIngredients ||
+                                _planOptimization == OptimizationMode.CountFirst &&
+                                _options.SharedPool?.HasShorterGoal(_goalTier, node.Cost + 1, _request.AllowVortex) == true)
                             { _frontier.Deferred.Add(node); _frontier.Suspended = null; continue; }
                             if (BoundCost(node) + MinimumActionCost() > BestGoalCost()) { _frontier.Deferred.Add(node); _frontier.Suspended = null; continue; }
                             if (node.Actions == null)

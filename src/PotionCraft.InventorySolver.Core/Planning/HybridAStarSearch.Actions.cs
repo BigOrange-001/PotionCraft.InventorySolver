@@ -129,6 +129,15 @@ public sealed partial class HybridAStarSearch
             // an artificial negative score delayed an already executable low-tier fallback.
             if (near) _actionScratch.Add(new ActionChoice(i, 0, 1, stepCost, bestRemHNorm, bestTieNorm, _prices.Price(profile.Definition.Id)));
         }
+        // Split only the first decision. Every follow-up ingredient remains
+        // available, including a different family after a poor initial turn.
+        if (node.Cost == 0 && _options.OpeningGroups > 1)
+        {
+            var write = 0;
+            for (var i = _options.OpeningIndex; i < _actionScratch.Count; i += _options.OpeningGroups)
+                _actionScratch[write++] = _actionScratch[i];
+            _actionScratch.RemoveRange(write, _actionScratch.Count - write);
+        }
         var w = _weight;
         _actionScratch.Sort((a, b) => CompareActions(a, b, w));
         return _actionScratch.ToArray();

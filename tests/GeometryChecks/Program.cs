@@ -1,0 +1,324 @@
+using System.Diagnostics;
+using System.Text.Json;
+using PotionCraftInventorySolver.Core.Geometry;
+using PotionCraftInventorySolver.Core.Model;
+using PotionCraftInventorySolver.Core.Planning;
+using PotionCraftInventorySolver.Core.Simulation;
+
+// Independent process; no Unity references, save files, deployed DLLs or learned routes.
+var passed = 0;
+void Check(bool ok, string label)
+{
+    if (!ok) throw new Exception(label);
+    passed++;
+}
+
+static IngredientDefinition Herb(string id, float x, float y, float min = .1f, bool crystal = false,
+    Point2[]? native = null)
+{
+    var end = new Point2(x, y);
+    return new IngredientDefinition(id, id, new[] { new CubicSegment(default, end / 3, end * (2f / 3), end) },
+        .08f, min, native ?? new Point2[] { default, end }, isTeleportation: crystal);
+}
+
+static SearchRequest Make(IngredientDefinition[] items, Point2 goal, int stock = 1, ZoneShape[]? walls = null,
+    RequirementSnapshot[]? rules = null, int tier = 3, float rotation = 0, int salt = 0, bool allowSalt = true,
+    Point2 start = default, Point2 origin = default, bool pending = false, VortexDefinition[]? portals = null,
+    bool allowVortex = true)
+{
+    var target = new EffectTarget("Water/Test", "Test", "Test", goal, rotation, EffectDiscovery.Known);
+    var distance = new CurveModel(new[] { new CurveKey(0, .7f), new CurveKey(.015f, .7f), new CurveKey(.4f, 0) });
+    var angle = new CurveModel(new[] { new CurveKey(0, .3f), new CurveKey(.25f, .3f), new CurveKey(5, 0) });
+    var map = new MapGeometry(3, new Bounds2(-60, -60, 60, 60), walls ?? Array.Empty<ZoneShape>(), vortexes: portals);
+    var world = new WorldSnapshot(map, new PhysicsSettings(.04f, default), new TierRules(distance, angle, .62f),
+        items, origin, 0, 5, new RotationSaltSettings("Sun", "Sun", -1, "Moon", "Moon", 1));
+    var inventory = items.Select((m, n) => new InventoryEntry(m.Id, m.Name, "Herb", stock, true, n + 1, priceKnown:true)).ToList();
+    if (salt > 0) inventory.Add(new InventoryEntry("Moon", "Moon", "Salt", salt, false, .1, priceKnown:true));
+    var order = rules == null ? null : new CustomerOrder("q", new[] { "Test" }, rules);
+    var brew = new BrewSnapshot(start, 0, 1, 0, 0, "", 0, "", 0, Array.Empty<InventoryEntry>(), Array.Empty<string>(),
+        new BrewMotion(pending ? .2f : 0));
+    var state = new GameSnapshot(1, SnapshotAvailability.Ready, "", "Water", "Water", order, brew, inventory, new[] { target });
+    return new SearchRequest(world, state, target, .4f,
+        pending ? new Polyline(new Point2[] { default, new(.2f,0) }) : Polyline.Empty, true, order != null, "fixture",
+        allowSalt, allowVortex && portals != null, maxTargetTier: tier);
+}
+
+SearchCandidate? Probe(SearchRequest r, int max = 15, double gold = double.PositiveInfinity, int workers = 1)
+{
+    var search = new SearchOptions(2, 48, max, goldLimit: gold, workers: workers);
+    var stats = new SearchDiagnostics();
+    var watch = Stopwatch.StartNew();
+    var constraints = new OrderConstraints(r.Snapshot.Order, r.RespectOrder);
+    var c = ReachabilitySearch.Find(r, search, stats, TargetTierPolicy.GoalTier(constraints.RequiredTier, r.MaxTargetTier),
+        constraints, () => watch.Elapsed.TotalSeconds >= 2, default);
+    if (c != null)
+    {
+        Check(RecipeReplay.Run(r, c.Plan).Success, "forward replay");
+        Check(c.Plan.Steps.All(s => s.ExpectedPosition.HasValue && (s.Action != RecipeAction.Ingredient ||
+            Math.Abs(GrindExecution.Target(s) - s.GrindFraction) <= .000001f)), "executable anchors");
+        Check(GrindRobustness.VerifyBoundaryProduct(c, r), "joint grind bounds");
+    }
+    return c;
+}
+
+// Verify exact ray clips against constructed witnesses, including rotated axes,
+// antiparallel pairs and zero-width end tracks. No timer or solver involved.
+var random = new Random(739);
+for (var i = 0; i < 512; i++)
+{
+    float Next() => (float)random.NextDouble();
+    var axis = new Point2(1, 0).Rotate(i % 5 == 0 ? 0 : Next() * 360);
+    var p = new Point2(Next() * 4 + .5f, i % 5 == 0 ? 0 : 4 * Next() - 2);
+    var q = i % 7 == 0 ? p * -1 : new Point2(3 * Next() - 1, i % 5 == 0 ? 0 : Next() * 3 - 1);
+    var a = IngredientPathProfile.For(Herb("a", p.X, p.Y, i % 11 == 0 ? 1 : .2f), 1);
+    var b = IngredientPathProfile.For(Herb("b", q.X, q.Y), 1);
+    var target = a.EndAtGrind(Next()) + b.EndAtGrind(Next()) - axis * Next();
+    var ok = PourRayTrack.Build(a, axis).Visit(PourRayTrack.Build(b, axis), Point2.Dot(axis, target),
+        Point2.Cross(axis, target), 0, (s,t) =>
+        {
+            var end = a.Full.AtDistance(s) + b.Full.AtDistance(t);
+            return Point2.Dot(axis, end-target) >= -.0001f && Math.Abs(Point2.Cross(axis, end-target)) < .0001f;
+        }, () => false);
+    Check(ok, "missed constructed ray witness " + i);
+}
+
+var east = Herb("east", 4, 0);
+var up = Herb("up", 0, 4);
+var diagonal = Make(new[] { east, up }, new(2.31f, 2.79f));
+var hit = Probe(diagonal, 2);
+Check(hit != null && hit.Plan.IngredientCount == 2 && hit.Plan.Steps.Any(s=>s.Action==RecipeAction.Pour),
+    "joint interior solution then pour");
+Check(hit!.Plan.Steps.Take(2).All(s => Math.Abs(s.GrindFraction * 4 - Math.Round(s.GrindFraction * 4)) > .002),
+    "two non-template grind values");
+var obstacle = ZoneShape.Circle(ZoneKind.Excluded, new Point2(1.2f, 0), .45f);
+var detour = Make(new[] { east, up }, new(2.31f, 2.79f), walls:new[] { obstacle });
+Check(Probe(detour, 2)?.Plan.Steps[0].IngredientId == "up", "same endpoint, blocked first order");
+var teeth = new[] { 0,2,3,4 }.Select(x=>ZoneShape.Circle(ZoneKind.Excluded,new(x,1),.12f)).ToArray();
+var gap = Probe(Make(new[]{east,up},new(2,2),walls:teeth),2);
+Check(gap != null && gap.Plan.Steps[0].ExpectedPosition!.Value.X is > 2.2f and < 3.8f,
+    "same two herbs, blocked endpoints and midpoint, interior reaches the ray");
+Check(Probe(Make(new[] { east }, new(5, 0))) == null, "target beyond maximum reach");
+Check(Probe(Make(new[] { east }, new(-2, 0))) == null, "negative ray");
+Check(Probe(Make(new[] { east }, new(2, 0), walls: new[] { obstacle })) == null, "wall invalidates geometric hit");
+Check(Probe(Make(new[] { east }, new(1.5f, 0), start: new(3,0), origin:new(-1,0)))?.Plan.IngredientCount==0,
+    "shifted base and zero ingredients");
+Check(Probe(Make(new[] { east }, new(6,0))) == null, "no double spending");
+Check(Probe(Make(new[] { east }, new(6,0), stock:2))?.Plan.IngredientCount==2, "two copies");
+Check(Probe(Make(new[] { east }, new(6,0), stock:2, rules:new[]{
+    new RequirementSnapshot("QuestRequirementNoRepeatIngredients","",true,true,"",0) }))==null, "no repeat order");
+Check(Probe(Make(new[] { east,up }, new(3,3), rules:new[]{
+    new RequirementSnapshot("QuestRequirementMaxIngredients","",true,true,"",1) }))==null, "kind cap");
+Check(Probe(diagonal, 1) == null && Probe(diagonal, gold:2.99) == null, "piece and gold caps");
+Check(Probe(Make(new[] { east },new(2,0), pending:true))==null, "geometry rejects a pending queue");
+Check(Probe(Make(new[] { east },new(2,0),rotation:20,salt:20))?.Plan.SaltGrains == 20,"salt correction");
+Check(Probe(Make(new[] { east },new(2,0),rotation:20,salt:20,allowSalt:false))==null,"salt forbidden");
+Check(Probe(Make(new[] { east },new(2,0),tier:2))?.Plan.PredictedTier==2, "tier two");
+Check(Probe(Make(new[] { east },new(2,0),tier:1))?.Plan.PredictedTier==1, "tier one");
+var crystal = Herb("crystal", 4, 0, crystal:true);
+Check(Probe(Make(new[] { crystal },new(3,0), walls:new[]{obstacle}))?.Plan.Steps[0].IsTeleportation==true, "crystal flight");
+var portal = new VortexDefinition("one", new(2.27f,0), new(2.27f,0), .25f, new(11,0),
+    new Polyline(new Point2[] { default, new(8.73f,0) }));
+Check(Probe(Make(new[]{east}, new(10,0), portals:new[]{portal}), 1)?.Plan.UsesVortex == true,
+    "one-ingredient portal exit and pour");
+var portalRequest = Make(new[]{east}, new(10,0), portals:new[]{portal});
+var pool = new SharedParetoPool();
+Check(pool.Publish(portalRequest,Probe(portalRequest,1)!) && pool.CoversVortex(3,1,1,0,1),
+    "verified solution covers equivalent portal attempts");
+Check(!pool.CoversVortex(3,1,.5,0,1) && !pool.CoversVortex(3,0,1,0,1) && !pool.CoversVortex(2,1,1,0,1),
+    "do not prune cheaper, shorter or different tier portal approaches");
+Check(!pool.HasShorterGoal(3,2,false) && pool.HasShorterGoal(3,2,true), "retain the portal-free route");
+var route = Make(new[] { east,up,Herb("west",-4,0),Herb("south",0,-4) },new(16.25f,9.15f),stock:10,
+    walls:new[]{ZoneShape.Box(ZoneKind.Excluded,new(6,2),new(1,0),new(0,1),new(.8f,4))});
+Check(Probe(route)?.Plan.IngredientCount >= 8, "long route around a wall");
+var engine = new CooperativeSearchEngine();
+var outcome = engine.Search(diagonal, new SearchOptions(.6, maxIngredients:2, workers:2));
+Check(outcome.Diagnostics?.GeometrySolved==true && outcome.Candidates.Any(c=>RecipeReplay.Run(diagonal,c.Plan).Success),
+    "first geometric solution reaches the candidate list");
+Check(outcome.Diagnostics is { HybridLanes:0, GeneratedNodes:0, ImprovementProbes:0 } &&
+    outcome.Diagnostics.GeometryLanes == Math.Min(2,Environment.ProcessorCount), "default uses only disjoint opening groups");
+var around = new CooperativeSearchEngine().Search(detour,new SearchOptions(.45,maxIngredients:2,workers:4));
+Check(around.Candidates.Any(c=>c.Plan.Steps[0].IngredientId=="up" && RecipeReplay.Run(detour,c.Plan).Success),
+    "opening groups retain the only safe ordering");
+var longRoute = new CooperativeSearchEngine().Search(route, new SearchOptions(2, workers:4));
+Check(longRoute.Diagnostics is { HybridLanes:0, GeometryDepth: > 1 } &&
+    longRoute.Candidates.Any(c=>RecipeReplay.Run(route,c.Plan).Success), "long wall route without legacy lanes");
+var continuation = engine.Continue(new SearchOptions(.15,maxIngredients:3,workers:2,checkpoint:true));
+Check(continuation.Candidates.Any(c=>RecipeReplay.Run(diagonal,c.Plan).Success) &&
+    continuation.Diagnostics!.GeometryReplays==0,"do not rerun a solved geometric search");
+var blocked = new CooperativeSearchEngine();
+var missed = blocked.Search(diagonal,new SearchOptions(.15,maxIngredients:1,workers:2));
+Check(missed.Candidates.Count == 0 && missed.Diagnostics is { HybridLanes:0, GeneratedNodes:0 },
+    "no silent fallback when the cap is too low");
+var widened = blocked.Continue(new SearchOptions(.45,maxIngredients:2,workers:2,checkpoint:true));
+Check(widened.Diagnostics!.GeometrySolved && widened.Candidates.Any(c=>RecipeReplay.Run(diagonal,c.Plan).Success),
+    "raise the ingredient cap and retry geometry on a continuation");
+Check(widened.Diagnostics is { CheckpointStates: > 0, HybridLanes: 0 }, "preserve only the geometric frontier");
+var side = new EffectTarget("Water/Side", "Side", "Side", new(3.75f, 2.79f), 0, EffectDiscovery.Known);
+var mixBase = Make(new[] { east,up }, diagonal.Target.Position, stock:4);
+var compound = new SearchRequest(mixBase.World,mixBase.Snapshot,diagonal.Target,.4f,Polyline.Empty,true,false,"mix",
+    compound:new CompoundSpec(new[]{ new EffectGoal(diagonal.Target,3,.4f), new EffectGoal(side,2,.4f) }));
+var multi = new BonusAwareSearch(null).Search(compound, new SearchOptions(.45,workers:2));
+Check(multi.Diagnostics is { GeometryLanes:1, HybridLanes:0, GeometryReplays: > 0 },
+    "compound planner uses geometric segments");
+Check(multi.Candidates.Any(c=>c.Plan.Steps.Count(s=>s.Action==RecipeAction.Collect)==2 &&
+    RecipeReplay.Run(compound,c.Plan).Success), "both effects replay in geometry-only mode");
+using (var session = new SearchSession())
+{
+    session.Start(diagonal, new SearchOptions(.5, maxIngredients:2, workers:2));
+    CompletedSearch? preview = null;
+    Check(SpinWait.SpinUntil(() => (preview=session.PollFirst())!=null, 2000), "first solution notification");
+    Check(RecipeReplay.Run(diagonal, preview!.Outcome.Candidates[0].Plan).Success && session.PollFirst()==null,
+        "immutable first result delivered once");
+    session.Cancel();
+    Check(session.PollFirst()==null, "cancel discards pending answer");
+}
+var firstCount = new RecipePlan(1, "Water/Test", new[] { new RecipeStep("a","",1,"",default(Point2)) },
+    "", materialCost:new MaterialCost(0,8), optimization:OptimizationMode.CountFirst);
+var firstMoney = new RecipePlan(1, "Water/Test", new[] { new RecipeStep("b","",1,"",default(Point2)),
+    new RecipeStep("c","",1,"",default(Point2)) }, "", materialCost:new MaterialCost(0,4), optimization:OptimizationMode.CountFirst);
+Check(PlanAlternative.Select(new[] { new SearchCandidate(firstMoney,default,0,1), new SearchCandidate(firstCount,default,0,1) })
+    .First().Plan == firstCount, "respect count preference for execution");
+var queued = Make(new[]{east},new(5,0), pending:true, stock:2);
+var selector = new CooperativeSearchEngine();
+var noFallback = selector.Search(queued,new SearchOptions(.6,maxIngredients:2,workers:2));
+Check(noFallback.Status==SolverStatus.Unsupported && noFallback.Candidates.Count==0 &&
+    noFallback.Detail.Contains("Hybrid A*") && noFallback.Diagnostics is { SearchLanes:0, HybridLanes:0 },
+    "pending path prompts for permission instead of using the old solver");
+var legacy = new SearchOptions(.6, maxIngredients:2,workers:2,enableHybridAStar:true);
+var fallback = selector.Continue(legacy);
+Check(fallback.Diagnostics is { GeometrySolved:false, HybridLanes: > 0 } && fallback.Candidates.Any(c => c.Plan.PredictedTier == 3),
+    "opt-in hybrid handles existing queue");
+var disabled = selector.Continue(new SearchOptions(.6,maxIngredients:2,workers:2));
+Check(disabled.Candidates.Count==0 && disabled.Diagnostics!.HybridLanes==0, "switch off discards old results");
+var both = new CooperativeSearchEngine().Search(diagonal, legacy);
+Check(both.Diagnostics is { GeometrySolved:true, HybridLanes: > 0 } && both.Candidates.Count>0, "opt-in keeps geometry");
+using (var session = new SearchSession())
+{
+    session.Start(diagonal, new SearchOptions(.5, maxIngredients:2,workers:2));
+    Check(SpinWait.SpinUntil(()=>session.Poll()!=null,2000) && !session.TryContinue(diagonal,legacy),
+        "mode change cannot reuse the previous session");
+}
+using (var cancelled = new CancellationTokenSource())
+{
+    cancelled.Cancel();
+    try { new CooperativeSearchEngine().Search(route,cancellation:cancelled.Token); Check(false,"ignored cancellation"); }
+    catch (OperationCanceledException) { passed++; }
+}
+var library = new RecipeRouteLibrary();
+Check(library.Remember(diagonal,hit), "seed a verified reusable route");
+var cached = new CooperativeSearchEngine(library).Search(diagonal,new SearchOptions(.5,workers:2));
+Check(cached.Diagnostics is { GeometrySolved:true, HybridLanes:0, ImprovementProbes:0 } &&
+    cached.Candidates.Any(c=>RecipeReplay.Run(diagonal,c.Plan).Success), "cache hit keeps geometry and avoids legacy optimizer");
+var checkpoint = new ReachabilitySearch.Frontier(new ReachabilitySearch.Inputs(),0,1);
+var interrupted = new SearchDiagnostics();
+var rules = new OrderConstraints(null,false);
+var interruptedHit = ReachabilitySearch.Find(route,new SearchOptions(),interrupted,3,rules,
+    ()=>interrupted.GeometryDepth >= 2,default,checkpoint);
+Check(interruptedHit==null && interrupted.GeometryTimedOut && checkpoint.Depth==2,
+    "cut a geometric search part way through a route");
+var resumedStats = new SearchDiagnostics();
+var resumedHit = ReachabilitySearch.Find(route,new SearchOptions(),resumedStats,3,rules,
+    ()=>false,default,checkpoint);
+Check(resumedStats.CheckpointStates>0 && resumedHit!=null && RecipeReplay.Run(route,resumedHit.Plan).Success,
+    "resume a timed-out search with a fresh deadline");
+
+if (args.Contains("--bench"))
+{
+    Process.GetCurrentProcess().PriorityClass = ProcessPriorityClass.BelowNormal;
+    foreach (var fixture in new[]{("pair",diagonal),("wall",route)})
+        Bench(fixture.Item1, fixture.Item2);
+}
+
+if (args.Contains("--vortex"))
+{
+    Process.GetCurrentProcess().PriorityClass = ProcessPriorityClass.BelowNormal;
+    var entry = new Point2(3.73f,0);
+    var exit = new Point2(14,8);
+    var shortcut = new VortexDefinition("shortcut",entry,entry,.34f,exit,
+        new Polyline(new Point2[] { default, exit-entry }));
+    var samples = new List<(bool Portals,bool Geometry,double First,double Total,int Pieces,long Sim,long Skipped,long Nodes)>();
+    for (var run=0;run<4;run++)
+    foreach (var on in new[] {false,true})
+    foreach (var geometry in new[]{ run%2==0,run%2!=0 })
+    {
+        var map = Make(new[]{east,up,Herb("south",0,-4),Herb("west",-4,0)}, new(14,8),stock:8,
+            walls:new[]{ZoneShape.Circle(ZoneKind.Excluded,new(7,3),1.5f)},
+            portals:new[]{shortcut}, allowVortex:on);
+        map.World.PrepareStaticGeometry();
+        var first=double.PositiveInfinity;
+        var clock=Stopwatch.StartNew();
+        var solver = new CooperativeSearchEngine { FirstSolution=(_,_)=>first=clock.Elapsed.TotalMilliseconds };
+        var answer=solver.Search(map,new SearchOptions(.35,workers:4,enableReachability:geometry,enableHybridAStar:!geometry));
+        var best=answer.Candidates.FirstOrDefault(c=>c.Plan.PredictedTier==3 && RecipeReplay.Run(map,c.Plan).Success);
+        var d=answer.Diagnostics!;
+        if(run>0) samples.Add((on,geometry,first,answer.Seconds*1000,best?.Plan.IngredientCount ?? -1,d.VortexSimulations,d.VortexPruned,d.GeneratedNodes));
+        Thread.Sleep(80);
+    }
+    foreach(var group in samples.GroupBy(s=>(s.Portals,s.Geometry)))
+    {
+        var s=group.OrderBy(v=>v.First).ElementAt(1);
+        Console.WriteLine($"vortex={s.Portals} geometry={s.Geometry} valid={group.Count(v=>v.Pieces>=0)}/3 medianFirst={s.First:F2}ms total={s.Total:F1}ms pieces={s.Pieces} vortexSim={s.Sim} skipped={s.Skipped} nodes={s.Nodes}");
+    }
+}
+
+// Optional local path export. Only the four herb curves are read. All targets,
+// collision maps, prices and tier rules here are artificial.
+var index = Array.IndexOf(args, "--curves");
+if (index >= 0)
+{
+    using var doc = JsonDocument.Parse(File.ReadAllText(args[index+1]));
+    static Point2 ReadPoint(JsonElement p) => new(p.GetProperty("x").GetSingle(),p.GetProperty("y").GetSingle());
+    var herbs = doc.RootElement.EnumerateArray().Select(row =>
+    {
+        var path = row.GetProperty("path");
+        var name = row.GetProperty("name").GetString()!;
+        var curves = path.GetProperty("path").EnumerateArray().Select(c => new CubicSegment(
+            ReadPoint(c.GetProperty("PFirst")), ReadPoint(c.GetProperty("P1")), ReadPoint(c.GetProperty("P2")),
+            ReadPoint(c.GetProperty("PLast")), c.GetProperty("_length").GetSingle()));
+        return new IngredientDefinition(name, name, curves, .05f, path.GetProperty("grindedPathStartsFrom").GetSingle());
+    }).ToArray();
+    var longTrip = Make(herbs, new(17.3f,-14.1f), stock:10, walls:new[]{
+        ZoneShape.Box(ZoneKind.Excluded,new(7,-4),new(1,0),new(0,1),new(.6f,6)),
+        ZoneShape.Circle(ZoneKind.Excluded,new(13,-10),1.8f)});
+    var sample = Probe(longTrip);
+    Console.WriteLine($"Curves: {herbs.Length} herbs, geometry route={sample?.Plan.IngredientCount}, replay={sample!=null}");
+    var defaultResult = new CooperativeSearchEngine().Search(longTrip, new SearchBudget().Options(0,0));
+    Check(defaultResult.Diagnostics is { HybridLanes:0, GeometrySolved:true } &&
+        defaultResult.Candidates.Any(c=>RecipeReplay.Run(longTrip,c.Plan).Success), "default search on exported curves");
+    Console.WriteLine($"Default: pieces={defaultResult.Candidates[0].Plan.IngredientCount}, " +
+        $"geometry={defaultResult.Diagnostics!.GeometryLanes}, hybrid={defaultResult.Diagnostics.HybridLanes}, " +
+        $"first={defaultResult.Diagnostics.FirstGoalSeconds*1000:F2}ms, total={defaultResult.Seconds*1000:F2}ms");
+    if (args.Contains("--bench")) Bench("curves",longTrip);
+}
+
+Console.WriteLine($"PASS {passed} geometry and search checks.");
+
+void Bench(string label, SearchRequest request)
+{
+    var settings = new List<(int Workers, bool Enabled)> { (4,false),(4,true) };
+    if (args.Contains("--scale") && label != "pair") settings.AddRange(new[]{(8,true),(16,true)});
+    var samples = settings.ToDictionary(k=>k,_=>new List<(double First,double Total,long Nodes,int Peak,bool Ready,bool Geometry,int Pieces)>());
+    // Warm both paths and interleave runs. A timed-out first solution stays
+    // in the median as infinity rather than being silently skipped.
+    for (var round = 0; round < 4; round++)
+    foreach (var (workers,enabled) in round % 2 == 0 ? settings.AsEnumerable() : settings.AsEnumerable().Reverse())
+    {
+        var clock=Stopwatch.StartNew();
+        var first=double.PositiveInfinity;
+        var solver = new CooperativeSearchEngine { FirstSolution = (_, _) => first=clock.Elapsed.TotalMilliseconds };
+        var result=solver.Search(request,new SearchOptions(.35,workers:workers,enableReachability:enabled,enableHybridAStar:!enabled));
+        var d=result.Diagnostics!;
+        var valid=result.Candidates.FirstOrDefault(c=>c.Plan.PredictedTier==3 && RecipeReplay.Run(request,c.Plan).Success);
+        Check(d.PeakWorkers <= workers && d.FrontierBytes <= 512L * 1048576,"CPU or memory budget");
+        if (round != 0) samples[(workers,enabled)].Add((first,result.Seconds * 1000,d.GeneratedNodes,d.PeakWorkers,
+            valid!=null,d.GeometrySolved,valid?.Plan.IngredientCount ?? 0));
+        Thread.Sleep(70);
+    }
+    foreach (var (key,runs) in samples)
+    {
+        var first=runs.OrderBy(r=>r.First).ElementAt(1).First;
+        var total=runs.OrderBy(r=>r.Total).ElementAt(1).Total;
+        var nodes=runs.OrderBy(r=>r.Nodes).ElementAt(1).Nodes;
+        Console.WriteLine($"{label} workers={key.Workers} geometry={key.Enabled} ready={runs.Count(r=>r.Ready)}/3 first={first:F2}ms total={total:F1}ms peak={runs.Max(r=>r.Peak)} nodes={nodes} geometric={runs.Count(r=>r.Geometry)} pieces={string.Join(",",runs.Select(r=>r.Pieces))}");
+    }
+}

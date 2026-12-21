@@ -146,6 +146,7 @@ public sealed partial class HybridAStarSearch
         if (_planOptimization == OptimizationMode.CostFirst) limit = BestGoalGold();
         else
         {
+            if (_options.SharedPool?.HasShorterGoal(_goalTier, ingredientCount, _request.AllowVortex) == true) return true;
             var bestCount = int.MaxValue; limit = double.PositiveInfinity;
             foreach (var c in _candidates)
                 if (c.Plan.MeetsOrder && c.Plan.PredictedTier == _goalTier)

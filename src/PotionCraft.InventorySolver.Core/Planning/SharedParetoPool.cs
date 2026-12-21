@@ -8,7 +8,9 @@ namespace PotionCraftInventorySolver.Core.Planning;
 public sealed class SharedParetoPool
 {
     private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<PotionCraftInventorySolver.Core.Model.GameSnapshot,MaterialCostLedger> Ledgers=new();
-    private readonly SearchCandidate?[] _best = new SearchCandidate?[16];
+    internal const int MaxCount = 24;
+    internal Action<SearchCandidate>? OnPublish { get; set; }
+    private readonly SearchCandidate?[] _best = new SearchCandidate?[MaxCount + 1];
     public SearchCandidate? At(int count) => count>=0&&count<_best.Length?Volatile.Read(ref _best[count]):null;
     public bool Publish(SearchRequest request,SearchCandidate candidate)
     {
@@ -32,7 +34,11 @@ public sealed class SharedParetoPool
         while(true)
         {
             old=At(k);if(old!=null&&Compare(candidate,old)>=0)return false;
-            if(ReferenceEquals(Interlocked.CompareExchange(ref _best[k],candidate,old),old))return true;
+            if(ReferenceEquals(Interlocked.CompareExchange(ref _best[k],candidate,old),old))
+            {
+                OnPublish?.Invoke(candidate);
+                return true;
+            }
         }
     }
     private static int Compare(SearchCandidate a,SearchCandidate b)
@@ -41,11 +47,32 @@ public sealed class SharedParetoPool
         var cost=(a.Plan.MaterialCost?.Added??double.PositiveInfinity).CompareTo(b.Plan.MaterialCost?.Added??double.PositiveInfinity);
         return cost!=0?cost:CandidateVerification.Compare(a,b);
     }
-    public double GoalGold(int grade, int maxIngredients = 15, bool allowVortex = true)
+    public double GoalGold(int grade, int maxIngredients = MaxCount, bool allowVortex = true)
     {
         var value=double.PositiveInfinity;
         for(var k=0;k<=Math.Min(maxIngredients,_best.Length-1);k++){var c=At(k);if(c!=null&&c.Plan.PredictedTier==grade&&(allowVortex||!c.Plan.UsesVortex))value=Math.Min(value,c.Plan.MaterialCost?.Added??double.PositiveInfinity);}
         return value;
+    }
+
+    internal bool HasShorterGoal(int grade, int count, bool allowVortex)
+    {
+        for (var k = 0; k < Math.Min(count, _best.Length); k++)
+        {
+            var c = At(k);
+            if (c != null && c.Plan.PredictedTier == grade && (allowVortex || !c.Plan.UsesVortex)) return true;
+        }
+        return false;
+    }
+
+    internal bool CoversVortex(int grade, int count, double spent, int salt, float minimum)
+    {
+        for (var k = 0; k <= Math.Min(count, MaxCount); k++)
+        {
+            var p = At(k)?.Plan;
+            if (p != null && p.PredictedTier == grade && p.UsesVortex && p.MaterialCost is { Complete: true } cost &&
+                cost.Added <= spent && p.SaltGrains <= salt && p.MinimumHealth >= minimum) return true;
+        }
+        return false;
     }
 }
 

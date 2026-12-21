@@ -6,6 +6,7 @@ using BepInEx;
 using BepInEx.Configuration;
 using PotionCraftInventorySolver.Core.Model;
 using PotionCraftInventorySolver.Core.Presentation;
+using PotionCraftInventorySolver.Core.Planning;
 using PotionCraftInventorySolver.GameAccess;
 using PotionCraftInventorySolver.Snapshotting;
 using PotionCraftInventorySolver.UI;
@@ -24,7 +25,7 @@ public sealed class Plugin : BaseUnityPlugin
 {
     public const string PluginGuid = "dev.potioncraft.inventorysolver";
     public const string PluginName = "Potion Craft Inventory Solver";
-    public const string PluginVersion = "0.8.0";
+    public const string PluginVersion = "0.9.1";
     private readonly NativeAssets _assets = new NativeAssets();
     private readonly RuntimeStartupGate _startup = new RuntimeStartupGate();
     private GameSnapshotReader _reader = null!;
@@ -52,6 +53,8 @@ public sealed class Plugin : BaseUnityPlugin
     private void Awake()
     {
         _shortcut = Config.Bind("Panel", "ToggleKey", Key.F8, "Fold to the top bookmark, or restore the last Full/Compact view.");
+        CooperativeSearchEngine.PreferredWorkers = Config.Bind("Search", "Workers", 0,
+            "搜索并行度。0 自动使用约 80% 逻辑处理器，正数指定上限（最多 32）。").Value;
         _layout = new PanelLayoutSettings(Config);
         _logSnapshots = Config.Bind("Diagnostics", "LogSnapshots", true, "Log customer/inventory changes and a bottle-position sample every two seconds.");
         Logger.LogInfo(PluginName + " " + PluginVersion + ": waiting for Unity PlayerInput and loaded game; native hooks deferred.");

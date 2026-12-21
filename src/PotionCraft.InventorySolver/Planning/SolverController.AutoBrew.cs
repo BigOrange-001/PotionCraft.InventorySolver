@@ -31,7 +31,7 @@ internal sealed partial class SolverController
             var request = _published;
             if (!GameUiState.InAlchemy || !Application.isFocused || Time.timeScale <= 0)
                 throw new InvalidOperationException("请回到炼金室并关闭菜单");
-            if (_session.IsRunning || _probe != null || _pendingProbe != null || AutoProbeActive || _waitingSample != 0)
+            if ((_session.IsRunning && !KeepPreview()) || _probe != null || _pendingProbe != null || AutoProbeActive || _waitingSample != 0)
                 throw new InvalidOperationException("请先等求解或对账结束");
             if (request == null || plan == null || _choice >= _choices.Count || plan != _choices[_choice].Plan ||
                 panel.HasCheckedSteps)
@@ -60,6 +60,9 @@ internal sealed partial class SolverController
                 pulseHz: 0, timing: PulseTiming.WithCooling, beforeAction: BeforeAction);
             _brewIndex = 0;
             _brewStart = Time.unscaledTime;
+            // The first debit retires the search snapshot. From here on check
+            // the actual settled recipe prefix, not the pre-brew revision.
+            _session.Cancel();
             _takeover = new BrewTakeover(Managers.Cursor);
             _brewDriver = driver;
             _brewGuard = guard;
@@ -83,9 +86,11 @@ internal sealed partial class SolverController
             var panel = _panel;
             var request = _published;
             var plan = panel?.Plan;
-            if (panel == null || !panel.Expanded || !panel.IsRenderingReady || request == null || plan == null ||
-                _choice >= _choices.Count || plan != _choices[_choice].Plan || _map.World != request.World)
-                throw new InvalidOperationException("面板、地图或路线已变化");
+            if (panel == null || !panel.IsRenderingReady) throw new InvalidOperationException("面板渲染暂不可用");
+            if (request == null || plan == null || _choice >= _choices.Count || plan != _choices[_choice].Plan)
+                throw new InvalidOperationException("当前路线已被替换");
+            if (_map.World != request.World)
+                throw new InvalidOperationException("地图模型已变化，" + _map.Status);
             if (!Application.isFocused || !GameUiState.InAlchemy || Time.timeScale <= 0)
                 throw new InvalidOperationException("已暂停、离开炼金室或切换窗口");
             if (_takeover == null || _takeover.Taken)
@@ -125,6 +130,6 @@ internal sealed partial class SolverController
         _brewGuard = null;
         _log($"[AutoBrew] completed={_brewIndex} success={success} elapsed={Time.unscaledTime - _brewStart:F2}s {reason}");
         _panel?.SetAutoBrewing(false);
-        _panel?.ShowNotice(success ? reason : $"停止 · {reason}");
+        _panel?.ShowNotice(success ? reason : $"停止 · {reason}", success ? "已收效" : "已停止");
     }
 }

@@ -7,30 +7,71 @@ using System.Threading.Tasks;
 
 namespace PotionCraftInventorySolver.Core.Planning;
 
-// One owner, four independent retained contexts, one bounded global worker budget.
+// Geometric opening groups share the worker budget with any opted-in legacy lanes.
 public sealed class CooperativeSearchEngine
 {
-    public static int WorkerLimit{get;}=Math.Clamp(Environment.ProcessorCount/2,2,4);
+    private static readonly int HardwareLimit = Math.Clamp(Environment.ProcessorCount, 1, 32);
+    public static int PreferredWorkers { get; set; }
+    public static int WorkerLimit => ResolveWorkers(PreferredWorkers);
+    internal static int ResolveWorkers(int workers)
+    {
+        if (workers <= 0) workers = PreferredWorkers;
+        if (workers <= 0) workers = Environment.ProcessorCount * 4 / 5;
+        return Math.Clamp(workers, 1, HardwareLimit);
+    }
     private static int _active,_peak;
     public static int ActiveWorkers=>Volatile.Read(ref _active);
     public static int PeakWorkers=>Volatile.Read(ref _peak);
-    private static readonly SemaphoreSlim Workers=new SemaphoreSlim(WorkerLimit,WorkerLimit);
-    private readonly HybridAStarSearch[] _engines={new(),new(),new(),new()};
-    private readonly SearchOutcome?[] _latest=new SearchOutcome?[4];
-    private readonly SearchRequest?[] _laneRequests=new SearchRequest?[4];
+    private static readonly SemaphoreSlim Workers=new SemaphoreSlim(HardwareLimit,HardwareLimit);
+    private HybridAStarSearch[] _engines = Array.Empty<HybridAStarSearch>();
+    private SearchOutcome?[] _latest = Array.Empty<SearchOutcome?>();
+    private SearchRequest?[] _laneRequests = Array.Empty<SearchRequest?>();
     private SharedParetoPool _pool=new SharedParetoPool();
+    private ReachabilitySearch.Frontier[] _geometry = Array.Empty<ReachabilitySearch.Frontier>();
+    private SearchOptions? _lastOptions;
     private SearchRequest? _request;private OneStepCapture? _capture;
     private readonly RecipeRouteLibrary? _routes;
     private IReadOnlyList<SearchCandidate> _routeCandidates = Array.Empty<SearchCandidate>();
     public CooperativeSearchEngine(RecipeRouteLibrary? routes = null) { _routes = routes; }
     public string? RetainedRevision=>_request?.Revision;
     public SharedParetoPool Pareto=>_pool;
+    internal Action<SearchRequest, SearchCandidate>? FirstSolution { get; set; }
     public SearchOutcome Search(SearchRequest request,SearchOptions? options=null,CancellationToken cancellation=default,
         SearchRevision? revision=null,long expectedRevision=0)
-    {_request=CustomerBonuses.Apply(request);_capture=null;_routeCandidates=Array.Empty<SearchCandidate>();_pool=new SharedParetoPool();for(var i=0;i<4;i++){_engines[i]=new HybridAStarSearch();_latest[i]=null;_laneRequests[i]=null;}return Run(options??new SearchOptions(),false,cancellation,revision,expectedRevision);}
+    {
+        _request = CustomerBonuses.Apply(request); _capture = null;
+        _routeCandidates = Array.Empty<SearchCandidate>(); _pool = new SharedParetoPool();
+        options ??= new SearchOptions();
+        _lastOptions = options;
+        var kinds = request.Snapshot.Inventory.Count(i => i.IsIngredient && i.Count > 0);
+        var cpu = options.EnableHybridAStar ? Math.Max(1, options.Workers / 2) : options.Workers;
+        var groups = options.EnableReachability && request.PendingSegments.Count == 0
+            ? Math.Max(1, Math.Min(Math.Min(cpu, kinds), options.MemoryMiB / 8)) : 0;
+        var inputs = new ReachabilitySearch.Inputs();
+        _geometry = Enumerable.Range(0, groups).Select(i => new ReachabilitySearch.Frontier(inputs, i, groups)).ToArray();
+        var extra = Math.Min(Math.Max(0, options.Workers - 4), Math.Min(kinds * 3, options.MemoryMiB / 24));
+        _engines = options.EnableHybridAStar
+            ? Enumerable.Range(0, 4 + extra).Select(_ => new HybridAStarSearch()).ToArray()
+            : Array.Empty<HybridAStarSearch>();
+        _latest = new SearchOutcome?[_engines.Length];
+        _laneRequests = new SearchRequest?[_engines.Length];
+        return Run(options,false,cancellation,revision,expectedRevision);
+    }
     public SearchOutcome Continue(SearchOptions? options=null,CancellationToken cancellation=default,
         SearchRevision? revision=null,long expectedRevision=0)
-    {if(_request==null)throw new InvalidOperationException("No retained cooperative search.");return Run(options??new SearchOptions(),true,cancellation,revision,expectedRevision);}
+    {
+        if (_request == null || _lastOptions == null) throw new InvalidOperationException("No retained cooperative search.");
+        var prior = _lastOptions;
+        options ??= prior;
+        // A frontier is only meaningful for the same algorithm and opening partition.
+        if (prior.EnableHybridAStar != options.EnableHybridAStar || prior.EnableReachability != options.EnableReachability ||
+            prior.Workers != options.Workers || prior.MemoryMiB != options.MemoryMiB ||
+            prior.IngredientFamily != options.IngredientFamily || prior.GoldLimit != options.GoldLimit ||
+            prior.MaxIngredients > options.MaxIngredients)
+            return Search(_request, options, cancellation, revision, expectedRevision);
+        _lastOptions = options;
+        return Run(options, true, cancellation, revision, expectedRevision);
+    }
     private SearchOutcome Run(SearchOptions options,bool continuing,CancellationToken cancellation,SearchRevision? revision,long expected)
     {
         var request=_request!;
@@ -39,6 +80,20 @@ public sealed class CooperativeSearchEngine
         revision?.Check(expected, cancellation);
         var constraints = new OrderConstraints(request.Snapshot.Order, request.RespectOrder);
         var goal = TargetTierPolicy.GoalTier(constraints.RequiredTier, request.MaxTargetTier);
+        var diagnostics = new SearchDiagnostics { WorkerBudget = options.Workers };
+        if (!options.EnableHybridAStar && ReachabilitySearch.Unavailable(request, constraints, goal) is { } reason)
+            return new SearchOutcome(SolverStatus.Unsupported, reason, Array.Empty<SearchCandidate>(), 0, 0,
+                clock.Elapsed.TotalSeconds, diagnostics);
+        var reported = 0;
+        _pool.OnPublish = candidate =>
+        {
+            if (candidate.Plan.PredictedTier != goal || Interlocked.Exchange(ref reported, 1) != 0) return;
+            var seconds = clock.Elapsed.TotalSeconds;
+            diagnostics.FirstCandidateSeconds = diagnostics.FirstGoalSeconds = seconds;
+            if (FirstSolution == null) return;
+            var rebound = Rebind(candidate, request);
+            FirstSolution(request, candidate.Plan.GrindCertificate == null ? GrindRobustness.Exact(rebound, request) : rebound);
+        };
         if (!continuing && _routes != null && options.BudgetSeconds > 0)
         {
             var lookupBudget = Math.Min(.4, options.BudgetSeconds * .25);
@@ -46,9 +101,29 @@ public sealed class CooperativeSearchEngine
                 () => clock.Elapsed.TotalSeconds >= lookupBudget, cancellation)
                 .Where(c => (c.Plan.MaterialCost?.Added ?? double.PositiveInfinity) <= options.GoldLimit).ToArray();
         }
-        // Keep the verified lookup results even if every probe runs out of time.
-        // A shifted starting state needs the general engine, as does Continue.
-        var improve = !continuing && goal == 3 && RecipeRouteLibrary.IsFreshPot(request) &&
+        var groups = continuing && !double.IsPositiveInfinity(_pool.GoalGold(goal, options.MaxIngredients))
+            ? 0 : _geometry.Length;
+        var geometricStats = Enumerable.Range(0, groups).Select(_ => new SearchDiagnostics()).ToArray();
+        var hits = new SearchCandidate?[groups];
+        var deadline = options.BudgetSeconds - Math.Min(.06, options.BudgetSeconds * .05);
+        // With one worker reserve a slice for the explicitly requested second algorithm.
+        var geometryDeadline = options.EnableHybridAStar && options.Workers == 1
+            ? (clock.Elapsed.TotalSeconds + deadline) * .5 : deadline;
+        void ProbeGeometry(int group)
+        {
+            var start = clock.Elapsed.TotalSeconds;
+            bool ProbeExpired()
+            {
+                cancellation.ThrowIfCancellationRequested();
+                revision?.Check(expected, cancellation);
+                return clock.Elapsed.TotalSeconds >= geometryDeadline;
+            }
+            var stats = geometricStats[group];
+            var hit = ReachabilitySearch.Find(request, options, stats, goal, constraints, ProbeExpired, cancellation, _geometry[group]);
+            if (hit != null && _pool.Publish(request, hit)) hits[group] = hit;
+            stats.GeometryMilliseconds = (clock.Elapsed.TotalSeconds - start) * 1000;
+        }
+        var improve = options.EnableHybridAStar && !continuing && goal == 3 && RecipeRouteLibrary.IsFreshPot(request) &&
             _routeCandidates.Any(c => c.Plan.MeetsOrder && c.Plan.PredictedTier == goal);
         var stopAt = Math.Min(options.BudgetSeconds, clock.Elapsed.TotalSeconds + 1.25);
         bool Expired()
@@ -57,7 +132,7 @@ public sealed class CooperativeSearchEngine
             revision?.Check(expected, cancellation);
             return clock.Elapsed.TotalSeconds >= stopAt;
         }
-        if (improve)
+        if (!continuing && _routeCandidates.Count > 0)
         {
             foreach (var route in _routeCandidates.OrderBy(c => c.Plan.MaterialCost?.Added))
             {
@@ -65,18 +140,27 @@ public sealed class CooperativeSearchEngine
                 if (route.Plan.PredictedTier == goal) _pool.Publish(request, route);
             }
         }
-        else if (clock.Elapsed.TotalSeconds < options.BudgetSeconds) _capture ??= options.Capture ?? new OneStepCapture(request);
+        if (options.EnableHybridAStar && !improve && clock.Elapsed.TotalSeconds < options.BudgetSeconds)
+            _capture ??= options.Capture ?? new OneStepCapture(request);
         var probes = new int[4];
-        var tasks=new Task[4];
-        for(var i=0;i<4;i++)
+        var lanes = improve ? 4 : _engines.Length;
+        diagnostics.GeometryLanes = groups;
+        diagnostics.HybridLanes = improve ? 0 : lanes;
+        diagnostics.SearchLanes = lanes + groups;
+        var activeHere = 0; var peakHere = 0;
+        var parallel = new ParallelOptions { MaxDegreeOfParallelism = options.Workers, CancellationToken = cancellation };
+        try
         {
-            var lane=i;
-            tasks[i]=Task.Run(()=>
+            Parallel.For(0, lanes + groups, parallel, job =>
             {
                 Workers.Wait(cancellation);var active=Interlocked.Increment(ref _active);
                 int peak;while(active>(peak=Volatile.Read(ref _peak))&&Interlocked.CompareExchange(ref _peak,active,peak)!=peak){}
+                var busy = Interlocked.Increment(ref activeHere);
+                while(busy>(peak=Volatile.Read(ref peakHere))&&Interlocked.CompareExchange(ref peakHere,busy,peak)!=peak){}
                 try
                 {
+                    if (job < groups) { ProbeGeometry(job); return; }
+                    var lane = job - groups;
                     if (improve)
                     {
                         if (Expired()) return;
@@ -85,31 +169,45 @@ public sealed class CooperativeSearchEngine
                         probes[lane] = optimizer.Probes;
                         return;
                     }
-                    var seconds=options.BudgetSeconds-clock.Elapsed.TotalSeconds-Math.Min(.06,options.BudgetSeconds*.05);
+                    var seconds=deadline-clock.Elapsed.TotalSeconds;
                     if(seconds<=0)return;
                     var kind=lane switch
                     {
                         0=>SearchLane.Economy, 1=>request.AllowVortex ? SearchLane.Vortex : SearchLane.Clearance,
-                        2=>SearchLane.Rotation, _=>SearchLane.SingleKind
+                        2=>SearchLane.Rotation, 3=>SearchLane.SingleKind, _=>SearchLane.Economy
                     };
                     var r=_laneRequests[lane]??=CloneRequest(request,lane);
                     var cap=lane==1&&request.AllowVortex?Math.Min(4,options.MaxIngredients):options.MaxIngredients;
-                    var laneOptions=new SearchOptions(seconds,options.BeamWidth,cap,lane!=0,kind,_pool,_capture, options.Guidance, options.IngredientFamily, options.GoldLimit,
-                        Math.Max(1, options.MemoryMiB / 4), options.Checkpoint);
+                    // Reserve half for the four broad lanes. Never multiply the
+                    // configured frontier limit by the number of workers.
+                    var divisor = lanes == 4 ? 4 : lane < 4 ? 8 : 2 * (lanes - 4);
+                    var laneOptions=new SearchOptions(seconds,options.BeamWidth,cap,lane!=0 && lane<4,kind,_pool,_capture, options.Guidance, options.IngredientFamily, options.GoldLimit,
+                        Math.Max(1, options.MemoryMiB / (groups > 0 ? 2 : 1) / divisor), options.Checkpoint, enableHybridAStar: true);
+                    if (lane >= 4) { laneOptions.OpeningIndex = lane - 4; laneOptions.OpeningGroups = lanes - 4; }
                     _latest[lane]=continuing&&_engines[lane].RetainedRevision==r.Revision?
                         _engines[lane].Continue(laneOptions,cancellation,revision,expected):
                         _engines[lane].Search(r,laneOptions,cancellation,revision,expected);
                 }
-                finally{Interlocked.Decrement(ref _active);Workers.Release();}
-            },cancellation);
+                finally{Interlocked.Decrement(ref activeHere);Interlocked.Decrement(ref _active);Workers.Release();}
+            });
         }
-        try{Task.WaitAll(tasks);}catch(AggregateException ex)
+        catch(AggregateException ex)
         {var cancelled=true;foreach(var e in ex.Flatten().InnerExceptions)cancelled &= e is OperationCanceledException;if(cancelled)throw new OperationCanceledException(cancellation);throw;}
+        diagnostics.PeakWorkers = peakHere;
         cancellation.ThrowIfCancellationRequested();
         revision?.Check(expected, cancellation);
-        var candidates=new List<SearchCandidate>(_routeCandidates);var diagnostics=new SearchDiagnostics();long expanded=0;var depth=0;
+        foreach (var stats in geometricStats)
+        {
+            diagnostics.AccumulateGeometry(stats);
+            diagnostics.GeometryMilliseconds = Math.Max(diagnostics.GeometryMilliseconds, stats.GeometryMilliseconds);
+            diagnostics.FrontierBytes += stats.FrontierBytes;
+            diagnostics.CheckpointStates += stats.CheckpointStates;
+        }
+        if (hits.Any(c => c != null)) _routeCandidates = _routeCandidates.Concat(hits.OfType<SearchCandidate>()).ToArray();
+        var candidates=new List<SearchCandidate>(_routeCandidates);
+        long expanded=diagnostics.GeometryPrefixes;var depth=diagnostics.GeometryDepth;
         diagnostics.ImprovementProbes = probes.Sum();
-        for(var i=0;i<4;i++)
+        for(var i=0;i<lanes;i++)
         {
             var result=_latest[i];if(result==null)continue;expanded+=result.Expanded;depth=Math.Max(depth,result.Depth);
             foreach(var c in result.Candidates)candidates.Add(Rebind(c,request));
@@ -122,10 +220,19 @@ public sealed class CooperativeSearchEngine
             diagnostics.PotentialMilliseconds=Math.Max(diagnostics.PotentialMilliseconds,d.PotentialMilliseconds);
             diagnostics.PotentialCells=Math.Max(diagnostics.PotentialCells,d.PotentialCells);diagnostics.PotentialSeeds=Math.Max(diagnostics.PotentialSeeds,d.PotentialSeeds);
             diagnostics.PotentialComplete|=d.PotentialComplete;diagnostics.PotentialCacheHit|=d.PotentialCacheHit;
-            diagnostics.FirstGoalSeconds=Min(diagnostics.FirstGoalSeconds,d.FirstGoalSeconds);
+            diagnostics.OpenHighWater = Math.Max(diagnostics.OpenHighWater, d.OpenHighWater);
+            diagnostics.WeightChanges += d.WeightChanges;
+            diagnostics.VortexPathQueries += d.VortexPathQueries;
+            diagnostics.VortexSimulations += d.VortexSimulations;
+            diagnostics.VortexPruned += d.VortexPruned;
+            diagnostics.VortexCacheHits += d.VortexCacheHits;
+            diagnostics.VortexTransitions += d.VortexTransitions;
+            diagnostics.PolishRuns += d.PolishRuns;
+            diagnostics.Templates = Math.Max(diagnostics.Templates, d.Templates);
+            diagnostics.FirstGoalSeconds ??= d.FirstGoalSeconds;
             diagnostics.FirstCandidateSeconds=Min(diagnostics.FirstCandidateSeconds,d.FirstCandidateSeconds);
         }
-        for(var k=0;k<=15;k++){var c=_pool.At(k);if(c!=null&&!_routeCandidates.Contains(c))candidates.Add(GrindRobustness.Exact(Rebind(c,request),request));}
+        for(var k=0;k<=SharedParetoPool.MaxCount;k++){var c=_pool.At(k);if(c!=null&&!_routeCandidates.Contains(c))candidates.Add(GrindRobustness.Exact(Rebind(c,request),request));}
         candidates.Sort(CandidateVerification.Compare);
         if(!improve&&candidates.Count>0&&clock.Elapsed.TotalSeconds<options.BudgetSeconds)
         {
@@ -136,14 +243,15 @@ public sealed class CooperativeSearchEngine
         var success=candidates.Count>0&&candidates[0].Plan.MeetsOrder&&candidates[0].Plan.PredictedTier==goal;
         var status=success?(goal==3?SolverStatus.Tier3PlanReady:SolverStatus.OrderPlanReady):
             candidates.Count>0?SolverStatus.BudgetExhaustedFallback:SolverStatus.BudgetExhausted;
-        var detail=candidates.Count>0?PlanSummary.Describe(candidates[0].Plan):"四泳道本轮预算内尚未找到可执行方案；不能据此判定库存无解。";
-        if(_latest[0]!=null)
+        var detail=candidates.Count>0?PlanSummary.Describe(candidates[0].Plan):"本轮预算内尚未找到可执行方案，不能据此判定库存无解。";
+        if(_latest.Length > 0 && _latest[0]!=null)
         {
-            detail+=" "+_latest[0]!.Detail;
             if(candidates.Count==0)
             {
                 var same=true;foreach(var lane in _latest)if(lane==null||lane.Status!=_latest[0]!.Status)same=false;
                 if(same)status=_latest[0]!.Status;
+                if (!request.AllowVortex || same && status != SolverStatus.BudgetExhausted)
+                    detail += " " + _latest[0]!.Detail;
             }
         }
         return new SearchOutcome(status,detail,candidates,expanded,depth,clock.Elapsed.TotalSeconds,diagnostics);

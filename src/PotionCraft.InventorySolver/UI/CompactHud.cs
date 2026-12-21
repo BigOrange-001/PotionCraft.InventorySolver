@@ -78,7 +78,7 @@ internal sealed class CompactHud
         var brew = snapshot.Brew;
         _grind.gameObject.SetActive(!running && !calculating && grindEnabled && step?.Action == RecipeAction.Ingredient);
         _actions.Render(actions);
-        _forecast.text = calculating ? "正在搜索  ·  " + (target?.Name ?? "当前目标") : plan == null ? "炼药求解器" :
+        _forecast.text = calculating && !actions.CanExecute ? "正在搜索  ·  " + (target?.Name ?? "当前目标") : plan == null ? "炼药求解器" :
             (plan.IsFallback ? "保底 " : running ? "自动 · " : "预计 ") + (target?.Name ?? plan.TargetId) + " " +
             PlanSummary.Grade(plan.PredictedTier) + $"   ·   用料 {plan.IngredientCount} 份   ·   操作 {plan.Steps.Count} 步   ·   " +
             PlanForecast.Cost(plan).Replace("成本：", "").Replace("金币", "金");

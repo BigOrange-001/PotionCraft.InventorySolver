@@ -484,6 +484,12 @@ public sealed partial class HybridAStarSearch
         CheckBudget();
         var vortex = _simulator.TouchingVortex(source.Position, source.Angle, extraClearance: -0.0001f);
         if (vortex == null) return null;
+        // Full suction is expensive. Once a verified vortex recipe is ahead
+        // on every primary objective, keep looking for cheaper/shorter entries
+        // and non-vortex alternatives, not more equal-cost heating positions.
+        if (_options.SharedPool is { } pool && pool.CoversVortex(_goalTier, source.Cost,
+                source.RawCost, source.SaltGrains, source.Minimum))
+        { _diagnostics.VortexPruned++; return null; }
         var targetHeat = _request.World.Physics.Vortex.HeatDependence.Evaluate(0.45f) > 0.05f ? 0.45f : 0.8f;
         var key=(vortex,source.Position,source.Angle,source.Health,targetHeat);
         if(!_vortexPhysics.TryGetValue(key,out var cached))

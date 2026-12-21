@@ -36,7 +36,7 @@ internal sealed class RecipeMapExtractor
     private readonly List<VortexDefinition> _vortexes = new List<VortexDefinition>();
     private readonly List<IngredientDefinition> _ingredients = new List<IngredientDefinition>();
     private readonly List<Ingredient> _materialSources = new List<Ingredient>();
-    private readonly Dictionary<string, ulong> _materialStamps = new Dictionary<string, ulong>(StringComparer.Ordinal);
+    private readonly Dictionary<string, MaterialRevision> _materialStamps = new(StringComparer.Ordinal);
     private readonly Stopwatch _slice = new Stopwatch();
     private Transform? _root;
     private string _baseId = "";
@@ -54,7 +54,7 @@ internal sealed class RecipeMapExtractor
         _materialSources.Clear(); _materialStamps.Clear(); _stampCursor = 0; _failed = false; _version++;
     }
 
-    public void Tick(GameSnapshot snapshot)
+    public void Tick(GameSnapshot snapshot, bool brewing = false)
     {
         if (!snapshot.IsReady || !BeamSearch.IsSupportedBase(snapshot.BaseId))
         {
@@ -83,7 +83,7 @@ internal sealed class RecipeMapExtractor
             if (World != null)
             {
                 if (_sourceCount != Ingredient.allIngredients.Count || _materialSources.Count > 0 &&
-                    MaterialChanged(_materialSources[_stampCursor++ % _materialSources.Count])) BeginMaterialRefresh();
+                    MaterialChanged(_materialSources[_stampCursor++ % _materialSources.Count], brewing)) BeginMaterialRefresh();
                 return;
             }
             _slice.Restart(); var count = 0;
@@ -247,32 +247,35 @@ internal sealed class RecipeMapExtractor
             CurveLength?.GetValue(c) is float length ? length : -1);
 
     private static Point2 ToPoint(Vector3 p) => new Point2(p.x, p.y);
-    private bool MaterialChanged(Ingredient ingredient) => ingredient == null || !_materialStamps.TryGetValue(ingredient.name, out var stamp) || stamp != MaterialStamp(ingredient);
+    private bool MaterialChanged(Ingredient ingredient, bool brewing = false) =>
+        ingredient == null || !_materialStamps.TryGetValue(ingredient.name, out var stamp) ||
+        stamp.RequiresRefresh(MaterialStamp(ingredient), brewing);
     private void BeginMaterialRefresh()
     {
         World = null; _ingredients.Clear(); _materialSources.Clear(); _materialStamps.Clear(); _ingredientIndex = 0; _stampCursor = 0; _version++;
         Status = "原版材料路径/采样缓存已变化，正在分帧刷新；请稍后重新求解。";
     }
-    private static ulong MaterialStamp(Ingredient ingredient)
+    private static MaterialRevision MaterialStamp(Ingredient ingredient)
     {
-        if (ingredient == null || ingredient.path == null) return 0;
+        if (ingredient == null || ingredient.path == null) return default;
         ulong value = 14695981039346656037UL;
         void Hash(int part) { unchecked { value = (value ^ (uint)part) * 1099511628211UL; } }
         void Float(float part) => Hash(part.GetHashCode());
         void Point(Vector3 p) { Float(p.x); Float(p.y); Float(p.z); }
         Float(ingredient.path.grindedPathStartsFrom); Float(ingredient.path.GetSpacingPhysics()); Float(ingredient.path.GetSpacingGraphics());
+        Hash(ingredient.isTeleportationIngredient ? 1 : 0);
         foreach (var curve in ingredient.path.path)
-        {
-            Point(curve.PFirst); Point(curve.P1); Point(curve.P2); Point(curve.PLast);
+        { Point(curve.PFirst); Point(curve.P1); Point(curve.P2); Point(curve.PLast); }
+        var geometry = value;
+        foreach (var curve in ingredient.path.path)
             Float(CurveLength?.GetValue(curve) is float length ? length : -1);
-        }
         var cache = CachedCommonPoints?.GetValue(ingredient.path) as Dictionary<string, EvenlySpacedPoints>;
         if (cache != null) foreach (var pair in cache)
         {
             foreach (var ch in pair.Key) Hash(ch);
             Hash(pair.Value.points.Length); foreach (var p in pair.Value.points) Point(p);
         }
-        return value;
+        return new MaterialRevision(geometry, value);
     }
     private Point2 MapPoint(Transform transform, Vector2 point) => ToPoint(_root!.InverseTransformPoint(transform.TransformPoint(point)));
     private Point2 Scale(Transform transform)
@@ -319,7 +322,7 @@ internal sealed class RecipeMapExtractor
         {
             // Tooltips and other information mods may cause the native length cache to be
             // recomputed after map extraction. Validate all profiles before accepting a job.
-            if (_sourceCount != Ingredient.allIngredients.Count || _materialSources.Any(MaterialChanged))
+            if (_sourceCount != Ingredient.allIngredients.Count || _materialSources.Any(m => MaterialChanged(m)))
             { BeginMaterialRefresh(); reason = Status; return false; }
             var map = Managers.RecipeMap; var indicator = map.indicator;
             if (!BrewStabilityGuard.IsStable(

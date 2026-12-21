@@ -106,13 +106,15 @@ public static class CompoundPlanner
             frontier.Cuts.Clear();
             memory.Reset(share);
         }
-        var stats = new SearchDiagnostics();
+        var stats = new SearchDiagnostics { WorkerBudget = options.Workers };
         var width = Math.Min(12, 2 + round * 2);
         var poolSize = Math.Min(160, 16 + round * 24);
         var firstMs = frontier.FirstMs;
         long expanded = 0;
         SearchOutcome Finish(SolverStatus status, string detail)
         {
+            stats.SearchLanes = stats.GeometryLanes + stats.HybridLanes;
+            stats.PeakWorkers = stats.SearchLanes > 0 ? 1 : 0;
             stats.FrontierBytes += memory.Used;
             stats.MemoryLimited |= memory.Full;
             return new SearchOutcome(status, detail, results, expanded, spec.Goals.Count,
@@ -312,18 +314,38 @@ public static class CompoundPlanner
                     {
                         branch.OnlineRound = round;
                         var budget = Math.Min(Left() / (path.Length - i), .055 + .055 * round);
-                        var online = new HybridAStarSearch().Search(segment, new SearchOptions(budget,
+                        var startTime = clock.Elapsed.TotalSeconds;
+                        SearchOptions ForSegment(double seconds) => new SearchOptions(seconds,
                             options.BeamWidth + 32 * Math.Min(12, round), Math.Min(36, options.MaxIngredients + 2 * round),
-                            memoryMiB: share), token, revision, expected);
-                        if (online.Diagnostics is { } sub)
+                            memoryMiB: share, workers: 1, enableHybridAStar: options.EnableHybridAStar);
+                        if (options.EnableReachability && pending.Length == 0)
                         {
-                            stats.FrontierBytes = Math.Max(stats.FrontierBytes, sub.FrontierBytes);
-                            stats.MemoryLimited |= sub.MemoryLimited;
+                            var until = startTime + (options.EnableHybridAStar ? budget * .5 : budget);
+                            var geometry = new SearchDiagnostics();
+                            var hit = ReachabilitySearch.Find(segment, ForSegment(budget), geometry, goal.Tier,
+                                new OrderConstraints(order, true), () => Stop() || clock.Elapsed.TotalSeconds >= until, token);
+                            stats.GeometryLanes = 1;
+                            stats.AccumulateGeometry(geometry);
+                            stats.GeometryMilliseconds += (clock.Elapsed.TotalSeconds - startTime) * 1000;
+                            stats.FrontierBytes = Math.Max(stats.FrontierBytes, geometry.FrontierBytes);
+                            expanded += geometry.GeometryPrefixes;
+                            if (hit != null) Accept(hit.Plan.Steps);
                         }
-                        expanded += online.Expanded;
-                        foreach (var hit in online.Candidates.Where(c => c.Plan.PredictedTier == goal.Tier)
-                            .OrderBy(c => c.Plan.MaterialCost?.Added).Take(width))
-                            Accept(hit.Plan.Steps);
+                        var left = startTime + budget - clock.Elapsed.TotalSeconds;
+                        if (options.EnableHybridAStar && left > 0 && !Stop())
+                        {
+                            stats.HybridLanes = 1;
+                            var online = new HybridAStarSearch().Search(segment, ForSegment(left), token, revision, expected);
+                            if (online.Diagnostics is { } sub)
+                            {
+                                stats.FrontierBytes = Math.Max(stats.FrontierBytes, sub.FrontierBytes);
+                                stats.MemoryLimited |= sub.MemoryLimited;
+                            }
+                            expanded += online.Expanded;
+                            foreach (var hit in online.Candidates.Where(c => c.Plan.PredictedTier == goal.Tier)
+                                .OrderBy(c => c.Plan.MaterialCost?.Added).Take(width))
+                                Accept(hit.Plan.Steps);
+                        }
                     }
                     next.AddRange(branch.Children);
                     if (quick && results.Count != 0) return;

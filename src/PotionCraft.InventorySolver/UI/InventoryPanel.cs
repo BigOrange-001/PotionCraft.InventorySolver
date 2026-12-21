@@ -29,6 +29,7 @@ internal sealed partial class InventoryPanel : IDisposable
     private readonly MapWaypointOverlay _waypoints;
     private readonly MapAidOverlay _aids;
     private readonly RectTransform _settings;
+    private readonly Toggle _hybrid;
     private WorldSnapshot? _mapWorld;
     private readonly PanelLayoutSettings _layout;
     private readonly PanelModeState _mode;
@@ -58,7 +59,7 @@ internal sealed partial class InventoryPanel : IDisposable
     private readonly SolverActions _actions;
     private readonly Button _continueButton;
     private readonly Button _bookmarkExecute;
-    private readonly TMP_Text _bookmarkLabel;
+    private readonly TMP_Text _bookmarkLabel, _bookmarkExecuteLabel;
     private readonly TMP_Text _activeLabel;
     private bool _autoBrewing;
     private string _brewPhase = "";
@@ -85,6 +86,7 @@ internal sealed partial class InventoryPanel : IDisposable
     private string _solverDetail = "";
     private string _solverTechDetail = "";
     private string _notice = "";
+    private string _bookmarkNotice = "";
     private float _noticeUntil;
     private string _selectedId = "";
     private string _targetKey = "";
@@ -208,7 +210,7 @@ internal sealed partial class InventoryPanel : IDisposable
             _targetLabel = _ui.Label(target, "TargetDetail", "", 14, 34);
             UguiControls.FitText(_targetLabel, 12, 14);
             _targetLabel.color = RuntimeSkin.Muted;
-            _settings = BuildSettings(target);
+            _settings = BuildSettings(target, out _hybrid);
 
             var steps = UguiControls.Rect("Recipe", body);
             UguiControls.Size(steps, PanelDocking.BodyHeight, PanelDocking.ColumnWidth(false));
@@ -279,6 +281,7 @@ internal sealed partial class InventoryPanel : IDisposable
             var open = _ui.Button(_bookmark, "Open", "炼药求解器", () => SetMode(_mode.LastExpanded), height: 36);
             _bookmarkLabel = open.GetComponentInChildren<TMP_Text>(true);
             _bookmarkExecute = _ui.Button(_bookmark, "AutoBrew", "自动执行", ExecuteOrStop, 114, 36, 16, true);
+            _bookmarkExecuteLabel = _bookmarkExecute.GetComponentInChildren<TMP_Text>(true);
             AttachDrag(_bookmark, _bookmark, PanelMode.Bookmark);
 
             foreach (var mode in new[] { PanelMode.Full, PanelMode.Compact, PanelMode.Bookmark })
@@ -299,7 +302,6 @@ internal sealed partial class InventoryPanel : IDisposable
         }
     }
 
-    public bool Expanded => _mode.Mode != PanelMode.Bookmark;
     public bool IsRenderingReady => _sceneVisible && _renderBinding.IsReady;
     public void SuspendInteraction()
     { _interaction.interactable = false; _interaction.blocksRaycasts = false; }
@@ -425,14 +427,17 @@ internal sealed partial class InventoryPanel : IDisposable
         var calculating = _solverStatus == SolverStatus.Calculating;
         var active = _progress.ActiveIndex;
         var ready = _snapshot.IsReady && BeamSearch.IsSupportedBase(_snapshot.BaseId) && SelectedTarget != null;
-        var actions = new SolverActionState(ready, calculating, _autoBrewing, _plan != null, active >= 0, HasCheckedSteps);
+        var actions = new SolverActionState(ready, calculating, _autoBrewing, _plan != null, active >= 0, HasCheckedSteps,
+            _verifiedPreview);
         _actions.Render(actions);
-        _bookmarkExecute.gameObject.SetActive(actions.CanExecute && !_autoBrewing);
-        _bookmarkLabel.text = _bookmarkExecute.gameObject.activeSelf ? "展开" : calculating ? "搜索中 · 展开" : "炼药求解器";
-        _activeLabel.text = calculating ? "正在搜索" : _plan == null ? "" : active < 0 ? "已完成" :
+        _bookmarkExecute.gameObject.SetActive(actions.CanExecute);
+        _bookmarkExecuteLabel.text = actions.ExecuteTitle;
+        _bookmarkLabel.text = actions.BookmarkTitle(active, _progress.Count, Time.unscaledTime < _noticeUntil ? _bookmarkNotice : "");
+        _activeLabel.text = calculating && !_verifiedPreview ? "正在搜索" : _plan == null ? "" : active < 0 ? "已完成" :
             $"第 {active + 1} / {_plan.Steps.Count} 步\n{_plan.Steps[active].Name}";
         _timeProgress.parent.gameObject.SetActive(calculating);
         _timeSlider.SetEnabled(!calculating); _memorySlider.SetEnabled(!calculating); _segmented.interactable = !calculating;
+        _hybrid.interactable = !calculating;
         _continueButton.interactable = !_autoBrewing && PlanSummary.CanContinue(_solverStatus);
         _hud.Render(_snapshot, SelectedTarget, _plan, _progress, _automatic.IsManualPending(_progress.ActiveIndex),
             _layout.EnableExactGrindAssist, _brewPhase, actions, calculating, Time.unscaledTime < _noticeUntil ? _notice : "");
@@ -468,20 +473,25 @@ internal sealed partial class InventoryPanel : IDisposable
         if (_sceneVisible && _layout.EnableExactGrindAssist && _plan != null && active >= 0 && active < _plan.Steps.Count &&
             _plan.Steps[active].Action == RecipeAction.Ingredient) ExactGrindRequested?.Invoke(_plan.Steps[active]);
     }
-    public void ShowNotice(string message)
-    { _notice = message; _noticeUntil = Time.unscaledTime + 6; RenderSolverStatus(); RefreshCompact(); }
+    public void ShowNotice(string message) => ShowNotice(message, "");
+    internal void ShowNotice(string message, string bookmark)
+    {
+        _notice = message; _bookmarkNotice = bookmark; _noticeUntil = Time.unscaledTime + 6;
+        RenderSolverStatus(); RefreshCompact();
+    }
 
     private void SyncWaypoints() => _waypoints.Sync(_snapshot, _plan, _progress, ShowMapMarkers && _sceneVisible && GameUiState.InAlchemy);
     public void SetMapWorld(WorldSnapshot? world) { _mapWorld = world; }
 
-    private RectTransform BuildSettings(Transform parent)
+    private RectTransform BuildSettings(Transform parent, out Toggle hybrid)
     {
         var rect = UguiControls.Rect("SettingsDrawer", parent); UguiControls.Stretch(rect, 2);
         rect.gameObject.AddComponent<LayoutElement>().ignoreLayout = true;
         SolverChrome.Draw(rect, SolverChrome.Face.Panel); UguiControls.Vertical(rect, 12, 4);
         rect.gameObject.AddComponent<RectMask2D>();
-        _ui.Label(rect, "SettingsTitle", "地图辅助 / 设置", 15, 22, _skin.TitleFont);
+        _ui.Label(rect, "SettingsTitle", "求解与辅助设置", 15, 22, _skin.TitleFont);
         var list = _ui.Scroll(rect, "SettingsList");
+        hybrid = AddSetting(list, "同时启用原版 Hybrid A*", Budget.EnableHybridAStar, _layout.SetHybrid);
         AddSetting(list, "倒基底对齐线", _layout.PourRay, value => _layout.PourRay = value);
         AddSetting(list, "漩涡 / 骨头 / 沼泽边界", _layout.CollisionEdges, value => _layout.CollisionEdges = value);
         AddSetting(list, "瓶心与遮挡路径", _layout.BottlePeek, value => _layout.BottlePeek = value);
@@ -490,7 +500,7 @@ internal sealed partial class InventoryPanel : IDisposable
         AddSetting(list, "自动讨价还价", _layout.AutoHaggle, value => _layout.AutoHaggle = value);
         AddSetting(list, "按步骤精确研磨", _layout.EnableExactGrindAssist, value =>
         { _layout.EnableExactGrindAssist = value; RefreshProgress(); RefreshCompact(); });
-        _ui.Label(list, "BudgetHelp", "分段搜索每 5 秒保留一批候选落点，直到找到目标或达到总时限。内存仅估算搜索状态，不含地图和游戏本体。", 13);
+        _ui.Label(list, "BudgetHelp", "默认使用几何搜索。分段搜索每 5 秒一轮，共用总时限。内存仅估算搜索状态，不含地图和游戏本体。", 13);
         _ui.Button(rect, "CloseSettings", "返回目标", ToggleSettings, height: 28, fontSize: 14);
         rect.gameObject.SetActive(false); return rect;
     }
@@ -862,8 +872,10 @@ internal sealed partial class InventoryPanel : IDisposable
         _plan = null; HideAlternatives(); _automatic.Clear(); _progress.Reset(0); RenderSteps(); SyncWaypoints();
     }
 
-    public void SetSolverStatus(SolverStatus status, string detail, string techDetail = "")
+    private bool _verifiedPreview;
+    public void SetSolverStatus(SolverStatus status, string detail, string techDetail = "", bool verifiedPreview = false)
     {
+        _verifiedPreview = verifiedPreview;
         if (status != _solverStatus)
         {
             var content = (RectTransform)_statusLabel.transform.parent;

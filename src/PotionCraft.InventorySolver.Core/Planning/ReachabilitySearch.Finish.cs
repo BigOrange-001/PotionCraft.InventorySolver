@@ -1,0 +1,113 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using PotionCraftInventorySolver.Core.Model;
+using PotionCraftInventorySolver.Core.Simulation;
+
+namespace PotionCraftInventorySolver.Core.Planning;
+
+internal sealed partial class ReachabilitySearch
+{
+    private bool Finish(RecipeStep[] steps, Point2 from, float angle)
+    {
+        var delta = _world.BasePosition - from;
+        var length = delta.Length;
+        var radius = _request.ContactRadius;
+        if (RayGap(from) > radius + _world.Physics.Offset.Length + .0001f) return false;
+        if (TryStop(steps, from, angle, from)) return true;
+        if (length < .0001f) return false;
+        var direction = delta / length;
+        var best = Point2.Dot(_target - from, direction);
+        if (best > 0 && TryStop(steps, from, angle, from + direction * Math.Min(length, best))) return true;
+        if (_goal == 3) return false;
+
+        // Lower-grade orders require a deliberate offset. Restrict the probes
+        // to the portion of the actual pour segment that can touch the effect.
+        radius += _world.Physics.Offset.Length;
+        var lateral = Point2.Cross(direction, _target - from);
+        var half = MathF.Sqrt(Math.Max(0, radius * radius - lateral * lateral));
+        var lo = Math.Max(0, best - half); var hi = Math.Min(length, best + half);
+        for (var i = 1; i < 16 && hi > lo; i++)
+            if (TryStop(steps, from, angle, from + direction * (lo + (hi - lo) * i / 16))) return true;
+        return false;
+    }
+
+    private bool TryStop(RecipeStep[] prefix, Point2 from, float angle, Point2 stop)
+    {
+        Check();
+        var distance = stop.DistanceTo(_target);
+        var pour = stop.DistanceTo(from);
+        if (pour > 0)
+            angle += BrewingSimulator.PourRotation(from, stop, _world.BasePosition, angle, _world.BaseAngle, _world.PourDegreesPerUnit);
+        bool Fits(float a)
+        {
+            var contact = (stop + _world.Physics.Offset.Rotate(a)).DistanceTo(_target);
+            return contact <= _request.ContactRadius &&
+                _world.Tiers.Tier(distance, TierRules.DeltaAngle(a, _request.Target.Rotation), float.PositiveInfinity) == _goal;
+        }
+
+        RecipeStep? turn = null;
+        if (!Fits(angle))
+        {
+            if (_goal != 3 || !_request.AllowRotationSalts || _order.ForbidsSalts ||
+                _world.Tiers.RawPower(distance, 0) < 1) return false;
+            var salts = _world.Salts;
+            var bestCost = double.PositiveInfinity;
+            foreach (var item in _request.Snapshot.Inventory)
+            {
+                var unit = item.Id == salts.SunId ? salts.SunDeltaDegrees : item.Id == salts.MoonId ? salts.MoonDeltaDegrees : 0;
+                if (Math.Abs(unit) < .00001f || item.Count <= 0) continue;
+                var degrees = TierRules.DeltaAngle(angle, _request.Target.Rotation);
+                if (unit * degrees < 0) degrees += Math.Sign(unit) * 360;
+                var grains = Math.Min(item.Count, (int)Math.Round(degrees / unit));
+                if (grains <= 0 || !Fits(angle + grains * unit)) continue;
+                var lo = 0;
+                while (grains > lo + 1)
+                {
+                    var mid = (grains + lo) / 2;
+                    if (Fits(angle + mid * unit)) grains = mid; else lo = mid;
+                }
+                if (grains * item.BasePrice >= bestCost) continue;
+                bestCost = grains * item.BasePrice;
+                turn = new RecipeStep(item.Id, item.Name, 0, "按粒数加入旋转盐", stop,
+                    RecipeAction.Salt, angle + grains * unit, amount: grains);
+            }
+            if (turn == null) return false;
+        }
+
+        var actions = new List<RecipeStep>(prefix);
+        if (pour > 0)
+            actions.Add(new RecipeStep("base:" + _request.Snapshot.BaseId, "倒基底", 0, "缓慢倒到标记处停手",
+                stop, RecipeAction.Pour, angle, travelDistance: pour));
+        if (turn != null) actions.Add(turn);
+        actions.Add(new RecipeStep("effect:" + _request.Target.EffectId, "收集 " + PlanSummary.Grade(_goal),
+            0, "确认等级后拉风箱收集", stop, RecipeAction.Collect, turn?.ExpectedAngle ?? angle));
+        var cost = _prices.Estimate(actions);
+        if (cost.Added > _options.GoldLimit || !_order.Accepts(_request, actions, _goal)) return false;
+        var result = Replay(actions);
+        if (!result.Success || result.Tier != _goal) return false;
+        var plan = new RecipePlan(_request.Snapshot.Sequence, _request.Target.Id, _trace, PlanSummary.Consumption(_trace),
+            _goal, result.MinimumHealth, saltGrains: turn?.Amount ?? 0,
+            usesVortex: _trace.Any(s => s.Action == RecipeAction.Vortex), goalTier: _goal,
+            mandatoryTier: _order.MandatoryTier, materialCost: cost,
+            optimization: _order.PrefersCount ? OptimizationMode.CountFirst : _request.Optimization);
+        var power = _world.Tiers.RawPower(result.Position.DistanceTo(_target),
+            TierRules.DeltaAngle(result.Angle, _request.Target.Rotation));
+        var candidate = new SearchCandidate(plan, result.Position, result.Angle, power);
+        // Preserve an exact, replayed answer even if the robustness pass hits the deadline.
+        _hit = GrindRobustness.Exact(candidate, _request);
+        var profiles = _materials.ToDictionary(m => m.Id, m => m.Path, StringComparer.Ordinal);
+        try
+        {
+            var certified = GrindRobustness.Certify(candidate, _request, Check, profiles);
+            if (GrindRobustness.VerifyBoundaryProduct(certified, _request, Check, profiles, _world.SpatialIndex))
+                _hit = GrindRobustness.NormalizeExecution(certified, _request, profiles);
+        }
+        catch (InvalidOperationException)
+        {
+            // A failed interval proof must not discard the exact replay above.
+            _stats.RejectedIntervals++;
+        }
+        return true;
+    }
+}

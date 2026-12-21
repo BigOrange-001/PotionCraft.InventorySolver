@@ -8,6 +8,7 @@ using PotionCraftInventorySolver.Core.Simulation;
 using PotionCraftInventorySolver.Core.Planning;
 using PotionCraftInventorySolver.Integrations;
 using PotionCraftInventorySolver.Planning;
+using PotionCraftInventorySolver.Snapshotting;
 
 // Synthetic checkpoint fixtures only. No game process, save or Unity assemblies.
 var passed = 0;
@@ -103,6 +104,25 @@ Check(ProbeInput.PourInput(.001f, f => .01f + f) == 0, "ladle minimum would over
 Check(!ProbeInput.NeedsSalt(2,2,2,2), "stop after last grain");
 Reject(() => ProbeInput.NeedsSalt(2,1,2,1), "salt stock mismatch");
 
+var exactStock = State(Pot(), 4, 3);
+var opening = State(Pot(), 3, 3);
+Check(PlanExecutionGuard.IsConsistent(opening, exactStock, plan, "WildGrowth", false, out var duringThrow, 0) &&
+    duringThrow == "", "one debit in flight before cauldron receipt");
+Check(PlanExecutionGuard.IsConsistent(opening, exactStock, plan, "WildGrowth", false, out var missing) &&
+    missing.Length > 0, "no credit without native throw");
+Check(PlanExecutionGuard.IsConsistent(State(Pot(1), 3, 3), exactStock, plan, "WildGrowth", false,
+    out var received, 0) && received == "", "normal usage after receipt");
+Check(PlanExecutionGuard.IsConsistent(State(Pot(1), 2, 3), exactStock, plan, "WildGrowth", false,
+    out var doubleDebit, 0) && doubleDebit.Length > 0, "receipt cannot double-credit an extra missing copy");
+Check(PlanExecutionGuard.IsConsistent(State(Pot(1,1), 3, 1), exactStock, plan, "WildGrowth", false,
+    out var repeated, 2) && repeated == "", "second identical ingredient in flight");
+Check(PlanExecutionGuard.IsConsistent(State(Pot(), 3, 2), exactStock, plan, "WildGrowth", false,
+    out var otherLoss, 0) && otherLoss.Length > 0, "unrelated missing item still reported");
+var stamp = new MaterialRevision(17, 4);
+Check(!stamp.RequiresRefresh(new MaterialRevision(17, 5), true), "lazy sampling cache while throwing");
+Check(stamp.RequiresRefresh(new MaterialRevision(17, 5), false), "cache refresh before next brew");
+Check(stamp.RequiresRefresh(new MaterialRevision(18, 5), true), "real trajectory change during throw");
+
 // Immediate crystal, queued crystal and resuming an existing pair of crystals.
 var crystalsBefore = passed;
 var origin = new Point2(0,0);
@@ -161,6 +181,10 @@ var commands = new SolverActionState(true, false, false, false, false, false);
 Check(commands.CanSolve && !commands.CanExecute && commands.SolveTitle == "一键求解", "solve before a plan");
 commands = new SolverActionState(true, true, false, true, true, false);
 Check(commands.CanSolve && !commands.CanExecute && commands.SolveTitle == "取消求解", "cancel instead of executing during search");
+Check(new SolverActionState(true, true, false, true, true, false, verifiedPreview: true).CanExecute,
+    "verified first solution can be locked during improvement");
+Check(!new SolverActionState(true, true, false, true, true, true, verifiedPreview: true).CanExecute,
+    "no automatic takeover of already started preview");
 commands = new SolverActionState(true, false, false, true, true, false);
 var modes = new PanelModeState(PanelMode.Full);
 modes.Show(PanelMode.Compact);
@@ -175,6 +199,24 @@ Check(!new SolverActionState(true, false, false, true, true, true).CanExecute, "
 Check(!new SolverActionState(true, false, false, true, false, true).CanExecute, "finished plan cannot be replayed");
 commands = new SolverActionState(false, false, true, true, true, true);
 Check(!commands.CanSolve && commands.CanExecute && commands.ExecuteTitle == "停止 F10", "stop remains available while executing");
+foreach (var view in new[] { PanelMode.Full, PanelMode.Compact })
+{
+    modes.Show(view);
+    modes.ToggleBookmark();
+    Check(modes.Mode == PanelMode.Bookmark && commands.CanExecute && commands.ExecuteTitle == "停止 F10" &&
+        commands.BookmarkTitle(1, 9) == "2/9", "fold with progress and a working stop action");
+    modes.ToggleBookmark();
+    Check(modes.Mode == view && commands.CanExecute && commands.BookmarkTitle(2, 9) == "3/9",
+        "unfold after automatic progress");
+}
+var finished = new SolverActionState(true, false, false, true, false, true);
+Check(!finished.CanExecute && finished.BookmarkTitle(-1, 9, "已收效") == "已收效 · 展开", "folded completion");
+var readyToBrew = new SolverActionState(true, false, false, true, true, false);
+Check(readyToBrew.CanExecute && readyToBrew.BookmarkTitle(0, 9) == "展开" &&
+    readyToBrew.ExecuteTitle == "自动执行", "start without opening the panel");
+Check(!new SearchBudget().Options(0, 0).EnableHybridAStar && !new SearchBudget().Options(1, 5).EnableHybridAStar,
+    "original search is off by default on every segment");
+Check(new SearchBudget(enableHybridAStar:true).Options(1, 5).EnableHybridAStar, "retain explicit opt-in across segments");
 var maximum = new SearchBudget(999, true, 9999);
 Check(maximum.Seconds == 300 && maximum.MemoryMiB == 4096, "five minute ceiling");
 var minimum = new SearchBudget(-1, false, 0);

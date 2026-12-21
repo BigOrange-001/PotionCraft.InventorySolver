@@ -6,6 +6,8 @@
 
 - 选择药效或采用顾客订单。支持水、油、酒和多效配方。
 - 比较路线的用料、成本和步骤，支持晶体传送。
+- 默认使用几何搜索。需要旧算法时，在设置里勾选「同时启用原版 Hybrid A*」。
+- 首个方案通过游戏复核后就能执行，也可以继续等更省的方案。
 - 拖动滑条设置求解时间和搜索状态的估算内存预算。单次最多 5 分钟，分段搜索共用这段时间。
 
 ## 安装和使用
@@ -14,9 +16,11 @@
 
 在炼金室按 **F8** 收起或展开面板。清空研钵，等锅冷却，选好目标后点「一键求解」。完整和精简面板右上角都能求解、取消和执行。超时可点「继续」。
 
-点「自动执行」才会消耗材料。拖动地图和普通点击不打断执行。手动接管炼药、收起面板、按 **F10** 或 **Esc** 会停止后续操作。已触发的传送仍会完成。收效后自行装瓶。
+点「自动执行」才会消耗材料。收起面板后仍能启动、看进度和停止。拖动地图和普通点击不打断执行。手动接管炼药、按 **F10** 或 **Esc** 会停止后续操作。已触发的传送仍会完成。收效后自行装瓶。
 
 自动议价和本地诊断日志默认开启，可在 `BepInEx/config/dev.potioncraft.inventorysolver.cfg` 关闭 `AutoHaggle` 和 `LogSnapshots`。
+
+同一文件的 `[Search]` 下，`Workers = 0` 自动使用约 80% 的逻辑处理器。正数指定并行上限，最多 32。游戏掉帧时可以调低。
 
 ## 从源码构建
 
@@ -25,6 +29,7 @@
 ```powershell
 dotnet build src/PotionCraft.InventorySolver/PotionCraft.InventorySolver.csproj -c Release -p:DeployToGame=false
 dotnet run --project tests/AutoBrewChecks -c Release
+dotnet run --project tests/GeometryChecks -c Release
 ```
 
 ## 原作与许可
