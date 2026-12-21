@@ -14,8 +14,12 @@ internal sealed partial class ReachabilitySearch
         internal readonly Material Material;
         internal readonly int Start;
         internal readonly float Cursor;
-        internal Remainder(Material material, int start, float cursor)
-        { Material = material; Start = start; Cursor = cursor; }
+        internal readonly float Rotation;
+        private Polyline? _oriented;
+        internal Polyline Oriented => _oriented ??= Math.Abs(Rotation)<1e-6f ?
+            Material.Path.Full : Material.Path.Full.Rotate(Rotation);
+        internal Remainder(Material material, int start, float cursor,float rotation=0)
+        { Material = material; Start = start; Cursor = cursor; Rotation=rotation; }
     }
 
     private Prefix? AdvanceTail(Edge edge)
@@ -30,6 +34,7 @@ internal sealed partial class ReachabilitySearch
         if (cut < cursor+.001f || cut > path.Length+.0001f ||
             !edge.KeepTail && cut < path.Length*m.Path.Definition.UngroundFraction-.0001f) return null;
         var part = first ? path.Prefix(cut) : path.TailRelative(cursor).Prefix(cut-cursor);
+        if (tail!=null && Math.Abs(tail.Rotation)>1e-6f) part=part.Rotate(tail.Rotation);
         var stroke = RecipeReplay.Stir(_world.Physics,_sim,source.Position,part,source.Angle,source.Health,Check);
         if (!stroke.Success || !_sim.InitialPositionAllowed(stroke.EndPosition)) return null;
         var step = new RecipeStep(m.Id,m.Path.Definition.Name,first ? 1 : 0,"搅至标记处",stroke.EndPosition,
@@ -47,13 +52,13 @@ internal sealed partial class ReachabilitySearch
         }
         return new Prefix(stroke.EndPosition,steps,first ? source.Used.Add(m.Id) : source.Used,
             source.Cost+(first ? m.Price : 0),stroke.Health,source.Angle,source.Depth+(first ? 1 : 0),
-            edge.KeepTail ? new Remainder(m,index,cut) : null);
+            edge.KeepTail ? new Remainder(m,index,cut,tail?.Rotation ?? 0) : null);
     }
 
     private bool CloseTail(Prefix node, Remainder tail)
     {
         var m=tail.Material;
-        var path=m.Path.Full;
+        var path=tail.Oriented;
         var start=tail.Cursor;
         var offset=node.Position-path.AtDistance(start);
         if (_order.TerminalMaterialsSatisfied(node.Used) && RayGap(node.Position) <= path.Length-start+.06f)
@@ -76,15 +81,16 @@ internal sealed partial class ReachabilitySearch
     private void ContinueTail(Prefix node, Remainder tail, Point2 aim, Action<float,Point2,bool> offer)
     {
         var m = tail.Material;
-        var path = m.Path.Full;
+        var path = tail.Oriented;
         var start = tail.Cursor;
         var offset = node.Position - path.AtDistance(start);
         var min = Math.Max(start+.01f, path.Length*m.Path.Definition.UngroundFraction);
         CloseTail(node,tail);
+        Point2 Orient(Point2 v) => Math.Abs(tail.Rotation)<1e-6f ? v : v.Rotate(tail.Rotation);
         foreach (var t in m.Path.Templates)
-            if (t.Path.Length >= min) offer(t.Path.Length,offset+t.Path.End,false);
-        var projected = m.Path.AtGrind(Project(m.Path,aim-offset));
-        if (projected.Length >= min) offer(projected.Length,offset+projected.End,false);
+            if (t.Path.Length >= min) offer(t.Path.Length,offset+Orient(t.Path.End),false);
+        var projected = m.Path.AtGrind(Project(m.Path,(aim-offset).Rotate(-tail.Rotation)));
+        if (projected.Length >= min) offer(projected.Length,offset+Orient(projected.End),false);
         // Event points are inexpensive. A stroke which reaches another vortex
         // may stop again; the new state retains all remaining motion.
         var next = start+.28f;

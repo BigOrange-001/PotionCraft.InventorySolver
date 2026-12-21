@@ -131,6 +131,12 @@ Check(hit != null && hit.Plan.IngredientCount == 2 && hit.Plan.Steps.Any(s=>s.Ac
 Check(hit!.Plan.Steps.Take(2).All(s => Math.Abs(s.GrindFraction * 4 - Math.Round(s.GrindFraction * 4)) > .002),
     "two non-template grind values");
 var obstacle = ZoneShape.Circle(ZoneKind.Excluded, new Point2(1.2f, 0), .45f);
+var cornerSpin=Make(new[]{Herb("rail",3,0)},new(3,3),2,walls:new[]{obstacle},rotation:90,salt:90);
+var steeredAround=new CooperativeSearchEngine().Search(cornerSpin,new SearchOptions(1,maxIngredients:3,
+    workers:1,enableReachability:true,enableHybridAStar:false));
+Check(steeredAround.Candidates.Any(c=>c.Plan.IngredientCount==2 && c.Plan.SaltGrains==90 &&
+    c.Plan.Steps[0].QueueOnly && c.Plan.Steps[1].Action==RecipeAction.Salt &&
+    RecipeReplay.Run(cornerSpin,c.Plan).Success), "pay target salt on first material to turn a corner");
 var detour = Make(new[] { east, up }, new(2.31f, 2.79f), walls:new[] { obstacle });
 Check(Probe(detour, 2)?.Plan.Steps[0].IngredientId == "up", "same endpoint, blocked first order");
 var teeth = new[] { 0,2,3,4 }.Select(x=>ZoneShape.Circle(ZoneKind.Excluded,new(x,1),.12f)).ToArray();

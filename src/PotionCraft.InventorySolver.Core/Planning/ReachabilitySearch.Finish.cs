@@ -32,9 +32,10 @@ internal sealed partial class ReachabilitySearch
         return false;
     }
 
-    private bool TryStop(RecipeStep[] prefix, Point2 from, float angle, Point2 stop)
+    private bool TryStop(RecipeStep[] prefix, Point2 from, float angle, Point2 stop, bool retry=false)
     {
         Check();
+        var initial=angle;
         var distance = stop.DistanceTo(_target);
         var pour = stop.DistanceTo(from);
         if (pour > 0)
@@ -68,6 +69,7 @@ internal sealed partial class ReachabilitySearch
                 var margin = turnsInFlow > 0 ? Math.Min(.034f, .006f + turnsInFlow*.003f) :
                     turns > 1 ? Math.Min(.024f, .0035f + turns*.00105f) :
                     prefix.Length <= 5 ? .00072f : .002f;
+                if (retry) margin=Math.Max(margin+.003f,Math.Min(.047f,.002f+prefix.Length*.00085f));
                 bool Stable(float a) => Fits(a) &&
                     _world.Tiers.RawPower(distance + margin, TierRules.DeltaAngle(a, _request.Target.Rotation)) >= 1;
                 var room = Stable(angle + grains * unit);
@@ -107,7 +109,13 @@ internal sealed partial class ReachabilitySearch
             TierRules.DeltaAngle(result.Angle, _request.Target.Rotation));
         var candidate = new SearchCandidate(plan, result.Position, result.Angle, power);
         if (_lane.Shared.Pool != null && _goal == 3 && !ToleratesDrift(_request, plan, _expired, _sim, Check))
-        { _stats.RejectedIntervals++; return false; }
+        {
+            _stats.RejectedIntervals++;
+            // A plan at the exact grade boundary can often be rescued by
+            // turning a few grains further, without redoing the entire path.
+            return !retry && turn!=null && !_expired() &&
+                TryStop(prefix,from,initial,stop,true);
+        }
         // Preserve an exact, replayed answer even if the robustness pass hits the deadline.
         _hit = GrindRobustness.Exact(candidate, _request);
         if (_lane.Work != null || _refitting) return true;
@@ -116,7 +124,11 @@ internal sealed partial class ReachabilitySearch
         {
             var certified = GrindRobustness.Certify(candidate, _request, Check, profiles);
             if (GrindRobustness.VerifyBoundaryProduct(certified, _request, Check, profiles, _world.SpatialIndex))
-                _hit = GrindRobustness.NormalizeExecution(certified, _request, profiles);
+            {
+                var normalized=GrindRobustness.NormalizeExecution(certified, _request, profiles);
+                if (ReferenceEquals(normalized,certified) || _lane.Shared.Pool==null || _goal!=3 ||
+                    ToleratesDrift(_request, normalized.Plan, _expired, _sim, Check)) _hit=normalized;
+            }
         }
         catch (InvalidOperationException)
         {

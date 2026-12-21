@@ -16,10 +16,11 @@ internal sealed partial class ReachabilitySearch
         internal readonly Material? Ingredient;
         internal readonly Point2 End;
         internal readonly bool KeepTail;
+        internal readonly Turn Spin;
         internal readonly float Grind, Cut, Sweep;
         internal readonly VortexDefinition? Portal;
-        internal Edge(Prefix source, Material? ingredient, float grind, Point2 end, VortexDefinition? portal, float cut, float sweep, bool keepTail)
-        { KeepTail = keepTail; Cut = cut; Sweep = sweep; Source = source; Ingredient = ingredient; Grind = grind; End = end; Portal = portal; }
+        internal Edge(Prefix source, Material? ingredient, float grind, Point2 end, VortexDefinition? portal, float cut, float sweep, bool keepTail, Turn spin=default)
+        { Spin=spin; KeepTail = keepTail; Cut = cut; Sweep = sweep; Source = source; Ingredient = ingredient; Grind = grind; End = end; Portal = portal; }
     }
 
     internal sealed class Wave
@@ -47,7 +48,10 @@ internal sealed partial class ReachabilitySearch
         if (!result.Success) return null;
         var step = new RecipeStep("base:" + _request.Snapshot.BaseId, "倒基底", 0, "倒到标记处停手",
             end, RecipeAction.Pour, angle, distance);
-        return new Prefix(end, Append(parent.Steps, step), parent.Used, parent.Cost, result.Health, angle, parent.Depth,parent.Tail);
+        var tail=parent.Tail;
+        if (tail!=null && _request.RotatePathOnPour && Math.Abs(angle-parent.Angle)>1e-6f)
+            tail=new Remainder(tail.Material,tail.Start,tail.Cursor,tail.Rotation+angle-parent.Angle);
+        return new Prefix(end, Append(parent.Steps, step), parent.Used, parent.Cost, result.Health, angle, parent.Depth,tail);
     }
 
     private void Publish()
@@ -79,8 +83,19 @@ internal sealed partial class ReachabilitySearch
         var controls = _request.AllowVortex && _world.Map.Vortexes.Count > 0 &&
             Math.Abs(TierRules.DeltaAngle(root.Angle,_world.BaseAngle)) < .00001f &&
             (_lane.Count == 1 || lane % 5 != 3);
+        TurnChoices? turns=null;
+        if ((_lane.Count==1 || costLane && lane%5!=0) && _request.AllowRotationSalts && !_order.ForbidsSalts &&
+            Math.Abs(TierRules.DeltaAngle(root.Angle,_request.Target.Rotation))>3)
+        {
+            var choices=new TurnChoices(_request);
+            if (choices.Available) turns=choices;
+        }
         var signatures = _order.MaxIngredientTypes.HasValue || _order.RequiredIngredients.Any() ||
             _request.RespectOrder && _request.Snapshot.Order != null;
+        // Preserve distinct scarce inventories on selected lanes. Exhausting
+        // a unique ingredient can close the next turn even at the same point.
+        var scarce=lane%4==0 ? _materials.Where(m=>m.Limit<=Math.Min(6,cap)).ToArray() : Array.Empty<Material>();
+        if (scarce.Length>0) signatures=true;
         var scale = (lane % 4) switch { 0 => 2f, 1 => 3.5f, 2 => 5f, _ => 1.4f };
         var share = _options.MemoryMiB * 1048576L / _lane.Count / (_options.EnableHybridAStar ? 2 : 1);
         var capacity = (int)Math.Max(128, share / 320);
@@ -110,26 +125,40 @@ internal sealed partial class ReachabilitySearch
             if (lane % 6 == 0) return gap * .96f + Math.Min(5, d) * .04f;
             return d + gap * (lane % 3 == 2 ? .08f : .006f);
         }
-        (int,int,int,int) Cell(Point2 point, float health, IngredientUsage used, Remainder? tail = null)
+        (int,int,int,int) Cell(Point2 point, float health, IngredientUsage used, Remainder? tail = null, float angle = 0)
         {
             int family = signatures ? StringComparer.Ordinal.GetHashCode(_order.StateSignature(used)) : 0;
-            if (tail != null) family ^= HashCode.Combine(tail.Material.Id, (int)(tail.Cursor*1.8f));
+            foreach (var scarceItem in scarce)
+            {
+                used.TryGetValue(scarceItem.Id,out var taken);
+                family=unchecked(family*31+taken);
+            }
+            if (turns!=null) family=HashCode.Combine(family,(int)Math.Round(TierRules.DeltaAngle(angle,_request.Target.Rotation)/7));
+            if (tail != null) family ^= HashCode.Combine(tail.Material.Id,(int)(tail.Cursor*1.8f),(int)Math.Round(tail.Rotation/4));
             return ((int)MathF.Floor(point.X * scale), (int)MathF.Floor(point.Y * scale),
                 (int)(health * 3), family);
         }
-        void Offer(Prefix node, Material? m, float grind, Point2 end, VortexDefinition? portal = null, float cut = 0, float sweep = 0, bool keep = false)
+        void Offer(Prefix node, Material? m, float grind, Point2 end, VortexDefinition? portal = null, float cut = 0, float sweep = 0, bool keep = false, Turn spin=default)
         {
             var depth = node.Depth + (m == null ? 0 : 1);
-            var paid = node.Cost + (m?.Price ?? 0);
+            var paid = node.Cost + (m?.Price ?? 0) + spin.Price;
+            var angle=node.Angle+spin.Degrees;
+            if (turns!=null && m==null && cut==0 && portal==null)
+            {
+                angle+=BrewingSimulator.PourRotation(node.Position,end,_world.BasePosition,angle,
+                    _world.BaseAngle,_world.PourDegreesPerUnit);
+            }
             if (!WorthTrying(depth, paid, pool)) return;
-            var spent = Spent(paid, depth);
-            if (!keep && node.Tail == null && !signatures && !_hasSwamp && wave.Seen.TryGetValue(Cell(end, 1, node.Used), out var old) && old <= spent) return;
+            var spent = Spent(paid, depth) + (turns?.Due(angle) ?? 0)*priceWeight;
+            if (!keep && node.Tail == null && !signatures && !_hasSwamp && wave.Seen.TryGetValue(Cell(end, 1, node.Used,angle:angle), out var old) && old <= spent) return;
             var score = spent + Guide(end) + (sweep > 0 ? .04f + sweep * .012f : 0);
             if ((keep || node.Tail != null && cut <= 0) && (m ?? node.Tail?.Material) is { } pending)
             {
                 var path = pending.Path.Full;
                 var cursor = cut > 0 ? cut : node.Tail!.Cursor;
-                var predicted = end + path.End - path.AtDistance(cursor);
+                var residual = path.End - path.AtDistance(cursor);
+                var turn=(node.Tail?.Rotation ?? 0)+(_request.RotatePathOnPour ? angle-node.Angle : 0);
+                var predicted=end+(Math.Abs(turn)<1e-6f ? residual : residual.Rotate(turn));
                 // The unused tail has already been paid for. Estimate its most
                 // useful displacement without treating that estimate as a hit.
                 score = Math.Min(score, spent + Guide(predicted) + .22f);
@@ -144,13 +173,13 @@ internal sealed partial class ReachabilitySearch
                 wave.Open.KeepBest(capacity*2/3);
                 Check();
             }
-            wave.Open.Push(new Edge(node, m, grind, end, portal, cut, sweep,keep), score, paid);
+            wave.Open.Push(new Edge(node, m, grind, end, portal, cut, sweep,keep,spin), score, paid);
         }
         void Expand(Prefix node)
         {
             var p = node.Position;
-            var spent = Spent(node.Cost, node.Depth);
-            var key = Cell(p, node.Health, node.Used, node.Tail);
+            var spent = Spent(node.Cost, node.Depth) + (turns?.Due(node.Angle) ?? 0)*priceWeight;
+            var key = Cell(p, node.Health, node.Used, node.Tail,node.Angle);
             if (wave.Seen.TryGetValue(key, out var prior) && prior <= spent + .0001f) return;
             if (!wave.Seen.ContainsKey(key))
             {
@@ -225,7 +254,7 @@ internal sealed partial class ReachabilitySearch
             var near = RayGap(p) <= maxReach + .1f;
             // Different heuristics need access to low-cost openings even when
             // they did not own the corresponding initial pair-intersection job.
-            var sharedStart = _lane.Count > 2 && _materials.Length >= 8 &&
+            var sharedStart = turns!=null || _lane.Count > 2 && _materials.Length >= 8 &&
                 (lane%5==0 || (_target-root.Position).Length<24 && lane%3!=0);
             foreach (var m in node.Depth == 0 && !sharedStart ? _openings : _materials)
             {
@@ -241,6 +270,11 @@ internal sealed partial class ReachabilitySearch
                 if (near && node.Depth > 0 && node.Depth <= 3 && lane % 4 == 2 &&
                     m.Price <= shortest*2.3 && (node.Position-_target).Length < 10)
                     TurnInPlace(node,m,false);
+                if (turns!=null && (node.Depth==0 || m.Price<shortest*3.4 || m.Path.Definition.IsTeleportation))
+                {
+                    var heading=lane%2==1 ? aim : _target;
+                    turns.Suggest(node,m,heading,lane%4!=2,(grind,stop,spin)=>Offer(node,m,grind,stop,spin:spin));
+                }
                 foreach (var template in m.Path.Templates)
                     Offer(node, m, template.Grind, p + template.Path.End);
                 var g = Project(m.Path, aim - p);
@@ -293,11 +327,12 @@ internal sealed partial class ReachabilitySearch
             stats.FrontierBytes = Math.Max(stats.FrontierBytes, wave.Open.Count * 200L + wave.Seen.Count * 96L);
             var src = edge.Source;
             var depth = src.Depth + (edge.Ingredient == null ? 0 : 1);
-            var paid = src.Cost + (edge.Ingredient?.Price ?? 0);
+            var paid = src.Cost + (edge.Ingredient?.Price ?? 0)+edge.Spin.Price;
             if (WorthTrying(depth, paid, pool) &&
-                (edge.KeepTail || src.Tail != null || signatures || _hasSwamp || !wave.Seen.TryGetValue(Cell(edge.End,1,src.Used), out var old) || old > Spent(paid,depth)))
+                (turns!=null || edge.KeepTail || src.Tail != null || signatures || _hasSwamp || !wave.Seen.TryGetValue(Cell(edge.End,1,src.Used), out var old) || old > Spent(paid,depth)))
             {
-                var child = edge.Portal != null ? Bend(edge, edge.Portal) :
+                var child = edge.Spin.Salt!=null ? TurnAndAdvance(edge) :
+                    edge.Portal != null ? Bend(edge, edge.Portal) :
                     edge.Cut > 0 ? AdvanceTail(edge) :
                     edge.Ingredient != null ? Advance(src, edge.Ingredient, edge.Grind) : Pull(src, edge.End);
                 wave.Open.TryPop(out _, out _);

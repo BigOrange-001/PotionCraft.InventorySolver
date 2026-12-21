@@ -14,7 +14,7 @@ internal sealed partial class ReachabilitySearch
         var pool=_lane.Shared.Pool!;
         if (!WorthTrying(node.Depth,node.Cost,pool) || !_order.TerminalMaterialsSatisfied(node.Used)) return;
         var tail=node.Tail;
-        var path=tail?.Material.Path.Full;
+        var path=tail?.Oriented;
         var cursor=tail?.Cursor ?? 0;
         var center=vortex.EntryCenter;
         var radius=node.Position.DistanceTo(center);

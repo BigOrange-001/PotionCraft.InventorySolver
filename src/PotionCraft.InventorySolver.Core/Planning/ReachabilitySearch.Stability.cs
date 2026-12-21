@@ -1,6 +1,7 @@
 using System;
 using System.Linq;
 using PotionCraftInventorySolver.Core.Simulation;
+using PotionCraftInventorySolver.Core.Model;
 
 namespace PotionCraftInventorySolver.Core.Planning;
 
@@ -90,6 +91,62 @@ internal sealed partial class ReachabilitySearch
                     }
                     altered[i] = steps[i];
                 }
+            }
+        }
+        // Opposite local errors can cancel in the all-positive test. Near
+        // a grade boundary, measure the response of each input in isolation,
+        // then align the errors along several axes and replay those corners.
+        var end = steps[^1];
+        if (end.ExpectedPosition is { } center && plan.PredictedTier==3 &&
+            request.World.Tiers.RawPower(center.DistanceTo(request.Target.Position)+.016f,
+                TierRules.DeltaAngle(end.ExpectedAngle,request.Target.Rotation))<1)
+        {
+            var changes=new Point2[steps.Count];
+            var distances=new Point2[steps.Count];
+            var altered=steps.ToArray();
+            var variant=new RecipePlan(plan.SnapshotSequence,plan.TargetId,altered,plan.Consumption,plan.PredictedTier);
+            for (int i=0;i<steps.Count;i++) g[i]=steps[i].GrindFraction;
+            RecipeReplayResult Run(bool modify) => RecipeReplay.Run(request,modify ?
+                    new RecipePlan(plan.SnapshotSequence,plan.TargetId,altered,plan.Consumption,plan.PredictedTier) : variant,
+                    g,simulator:simulator,checkpoint:checkpoint,correctFinalPour:false);
+            var nominal=Run(false);
+            if (!Safe(nominal)) return false;
+            int start=steps.Count-1;
+            while (start>0 && steps[start-1].Action!=RecipeAction.Vortex) start--;
+            for (int i=start;i<steps.Count;i++)
+            {
+                if (expired()) return false;
+                var step=steps[i];
+                if (step.Action==RecipeAction.Ingredient)
+                {
+                    var sign=step.GrindFraction>=.5f ? -1 : 1;
+                    g[i]=step.GrindFraction+sign*.0001f;
+                    var shifted=Run(false);
+                    g[i]=step.GrindFraction;
+                    if (!Safe(shifted)) return false;
+                    changes[i]=(shifted.Position-nominal.Position)*sign;
+                }
+                if (Sensitive(step))
+                {
+                    altered[i]=Shift(step,.0005f);
+                    var shifted=Run(true);
+                    altered[i]=step;
+                    if (!Safe(shifted)) return false;
+                    distances[i]=shifted.Position-nominal.Position;
+                }
+            }
+            for (int k=0;k<8;k++)
+            {
+                if (expired()) return false;
+                var d=new Point2(1,0).Rotate(k*45);
+                for (int i=start;i<steps.Count;i++)
+                {
+                    if (steps[i].Action==RecipeAction.Ingredient)
+                        g[i]=Math.Clamp(steps[i].GrindFraction+Math.Sign(Point2.Dot(d,changes[i]))*.0001f,0,1);
+                    if (Sensitive(steps[i]))
+                        altered[i]=Shift(steps[i],Math.Sign(Point2.Dot(d,distances[i]))*.0005f);
+                }
+                if (!Safe(Run(true))) return false;
             }
         }
         return true;
