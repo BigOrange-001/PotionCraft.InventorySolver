@@ -1,0 +1,117 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using PotionCraftInventorySolver.Core.Model;
+
+namespace PotionCraftInventorySolver.Core.Geometry;
+
+public readonly struct CubicSegment
+{
+    public CubicSegment(Point2 p0, Point2 p1, Point2 p2, Point2 p3, float samplingLength = -1)
+    { P0 = p0; P1 = p1; P2 = p2; P3 = p3; SamplingLength = samplingLength; }
+    public Point2 P0 { get; }
+    public Point2 P1 { get; }
+    public Point2 P2 { get; }
+    public Point2 P3 { get; }
+    // Native assets can contain a serialized length cache. It controls sampling subdivisions,
+    // even when it differs from a new 200-sample geometric estimate.
+    public float SamplingLength { get; }
+    public Point2 At(float t)
+    {
+        t = Math.Max(0, Math.Min(1, t)); var s = 1 - t;
+        return P0 * (s * s * s) + P1 * (3 * t * s * s) + P2 * (3 * t * t * s) + P3 * (t * t * t);
+    }
+    public float EstimateLength()
+    {
+        float length = 0; var previous = P0;
+        for (var i = 1; i <= 200; i++) { var p = At(i / 200f); length += p.DistanceTo(previous); previous = p; }
+        return length;
+    }
+}
+
+public sealed class Polyline
+{
+    private readonly Point2[] _points;
+    private readonly float[] _arc;
+    public Polyline(IEnumerable<Point2> points)
+    {
+        _points = points.ToArray(); if (_points.Length == 0) _points = new[] { new Point2(0, 0) };
+        _arc = new float[_points.Length];
+        for (var i = 1; i < _points.Length; i++) _arc[i] = _arc[i - 1] + _points[i].DistanceTo(_points[i - 1]);
+        Points = Array.AsReadOnly(_points);
+        Bounds = Bounds2.Points(_points);
+        ulong hash = 14695981039346656037UL;
+        foreach (var point in _points)
+        {
+            hash = (hash ^ unchecked((ulong)(long)Math.Round(point.X * 10000))) * 1099511628211UL;
+            hash = (hash ^ unchecked((ulong)(long)Math.Round(point.Y * 10000))) * 1099511628211UL;
+        }
+        Signature = hash;
+    }
+    public IReadOnlyList<Point2> Points { get; }
+    public float Length => _arc[_arc.Length - 1];
+    public Bounds2 Bounds { get; }
+    public ulong Signature { get; }
+    public Point2 End => _points[_points.Length - 1];
+    public float ArcAt(int index) => _arc[index];
+    public Point2 AtDistance(float distance)
+    {
+        distance = Math.Max(0, Math.Min(Length, distance));
+        if (_points.Length < 2 || distance >= Length) return End;
+        var lo = 1; var hi = _arc.Length - 1;
+        while (lo < hi) { var mid = (lo + hi) / 2; if (_arc[mid] < distance) lo = mid + 1; else hi = mid; }
+        var span = _arc[lo] - _arc[lo - 1];
+        return span > 0 ? _points[lo - 1] + (_points[lo] - _points[lo - 1]) * ((distance - _arc[lo - 1]) / span) : _points[lo];
+    }
+    public Polyline Prefix(float distance)
+    {
+        distance = Math.Max(0, Math.Min(Length, distance)); var points = new List<Point2> { _points[0] };
+        for (var i = 1; i < _points.Length && _arc[i] < distance; i++) points.Add(_points[i]);
+        var end = AtDistance(distance); if (points[points.Count - 1].DistanceTo(end) > 1e-7f) points.Add(end);
+        return new Polyline(points);
+    }
+    public Polyline TailRelative(float distance)
+    {
+        var origin = AtDistance(distance); var points = new List<Point2> { new Point2(0, 0) };
+        for (var i = 1; i < _points.Length; i++) if (_arc[i] > distance + 1e-6f) points.Add(_points[i] - origin);
+        return new Polyline(points);
+    }
+    public Polyline Rotate(float degrees) => new Polyline(_points.Select(p => p.Rotate(degrees)));
+    public Polyline Append(Polyline next)
+    {
+        return new Polyline(_points.Concat(next._points.Skip(1).Select(p => End + p)));
+    }
+    public static Polyline Empty { get; } = new Polyline(new[] { new Point2(0, 0) });
+}
+
+public static class PathGeometry
+{
+    // Independently implemented sampling contract: 200 subdivisions for each curve's length,
+    // then ceil(length*10) curve samples and a carried equal-spacing accumulator across curves.
+    public static Polyline Reconstruct(IReadOnlyList<CubicSegment> curves, float spacing)
+    {
+        if (curves.Count == 0 || spacing <= 0) throw new ArgumentException("A non-empty path and positive spacing are required.");
+        var points = new List<Point2> { curves[0].P0 }; var previous = points[0]; float carried = 0;
+        foreach (var curve in curves)
+        {
+            var divisions = Math.Max(1, (int)Math.Ceiling((curve.SamplingLength >= 0 ? curve.SamplingLength : curve.EstimateLength()) * 10));
+            for (var i = 0; i <= divisions; i++)
+            {
+                var p = curve.At((float)i / divisions); carried += p.DistanceTo(previous);
+                while (carried >= spacing)
+                {
+                    carried -= spacing; var delta = previous - p; var length = delta.Length;
+                    var sample = length > 0 ? p + delta * (carried / length) : p;
+                    points.Add(sample); previous = sample;
+                }
+                previous = p;
+            }
+        }
+        var end = curves[curves.Count - 1].P3;
+        if (points[points.Count - 1].DistanceTo(end) > 1e-7f) points.Add(end);
+        return new Polyline(points);
+    }
+
+    public static float GrindPrefix(float start, float grind) => Math.Max(0, Math.Min(1, start + Math.Max(0, Math.Min(1, grind)) * (1 - start)));
+    public static Polyline Grind(Polyline complete, float start, float grind) => complete.Prefix(complete.Length * GrindPrefix(start, grind));
+}

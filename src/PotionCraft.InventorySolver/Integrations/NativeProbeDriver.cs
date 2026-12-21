@@ -1,0 +1,532 @@
+using System;
+using System.Linq;
+using System.Reflection;
+using PotionCraft.ManagersSystem;
+using PotionCraft.ManagersSystem.Potion;
+using PotionCraft.ManagersSystem.RecipeMap;
+using PotionCraft.ObjectBased.Bellows;
+using PotionCraft.ObjectBased.InteractiveItem.InventoryObject;
+using PotionCraft.ObjectBased.RecipeMap;
+using PotionCraft.ObjectBased.RecipeMap.Path;
+using PotionCraft.ObjectBased.Stack;
+using PotionCraft.ObjectBased.RecipeMap.RecipeMapItem.Zones;
+using PotionCraft.ScriptableObjects.Salts;
+using PotionCraft.ScriptableObjects.Ingredient;
+using PotionCraft.Settings;
+using PotionCraftInventorySolver.Core.Planning;
+using PotionCraftInventorySolver.Core.Simulation;
+using PotionCraftInventorySolver.GameAccess;
+using PotionCraftInventorySolver.Snapshotting;
+using UnityEngine;
+
+namespace PotionCraftInventorySolver.Integrations;
+
+// Restricted to explicit diagnostic hotkeys. Only the timed experiment overrides the clock.
+// Every action is a native game input. Bottle, path geometry, HP and effects are observations.
+internal sealed class NativeProbeDriver
+{
+    private enum Phase { Start, Mortar, Ground, Dropped, Salting, Stir, Vortex, BellowsInput, Cooling, Pour, Collecting, Settling, Done }
+    private Phase _phase;
+    private int _step = -1;
+    private int _stackId;
+    internal string PhaseInfo => $"phase={_phase} stack={_stackId} elapsed={Time.unscaledTime - _since:F3}";
+    private float _since, _readySince = -1, _tail, _startRadius;
+    private readonly SearchRequest _request;
+    private readonly Action<string> _log;
+    private readonly ExactGrindAssist _grind;
+    private readonly BellowsCoals _coals;
+    private readonly RecipeMapManager _map;
+    private readonly FieldInfo _previous;
+    private readonly MethodInfo _heat, _collect;
+    private Stack? _stack;
+    private int _count;
+    private float _beforeDrop, _stirStart;
+    private bool _swamp;
+    private Salt? _salt;
+    private int _saltStock, _saltUsed, _delivered;
+
+    private readonly int _pulseHz;
+    private readonly PulseTiming _timing;
+    private float? _restorePrevious;
+    private float _firstHeat;
+    private int _oldCap, _oldSync, _clockStarted, _timedFrames;
+    private float _oldDelta;
+    private bool _ownsClock;
+    private readonly System.Diagnostics.Stopwatch _elapsed = new System.Diagnostics.Stopwatch();
+
+    // Only the optional two-rate experiment owns the clock, only during its pulse.
+    // The wall-clock limiter and the actual Unity simulation step are distinct.
+    private bool PrepareClock()
+    {
+        if (_pulseHz == 0) return true;
+        if (!_ownsClock)
+        {
+            if (Time.timeScale != 1 || Time.captureDeltaTime != 0)
+                throw new InvalidOperationException("请先恢复正常游戏速度并停止录制定步");
+            _oldCap = Application.targetFrameRate;
+            _oldSync = QualitySettings.vSyncCount;
+            _oldDelta = Time.captureDeltaTime;
+            _clockStarted = Time.frameCount;
+            _ownsClock = true;
+            QualitySettings.vSyncCount = 0;
+            Application.targetFrameRate = _pulseHz;
+            Time.captureDeltaTime = 1f / _pulseHz;
+            return false;
+        }
+        if (Time.frameCount - _clockStarted < 12) return false;
+        _elapsed.Restart();
+        return true;
+    }
+
+    internal void RestoreClock()
+    {
+        if (!_ownsClock) return;
+        _elapsed.Stop();
+        Time.captureDeltaTime = _oldDelta;
+        Application.targetFrameRate = _oldCap;
+        QualitySettings.vSyncCount = _oldSync;
+        _ownsClock = false;
+        if (_restorePrevious.HasValue && _coals != null)
+        {
+            _previous.SetValue(_coals, _restorePrevious.Value);
+            _restorePrevious = null;
+        }
+        var seconds = _elapsed.Elapsed.TotalSeconds;
+        var fps = seconds > 0 ? _timedFrames / seconds : 0;
+        _log(FormattableString.Invariant($"[PhysicsClock] requestedHz={_pulseHz} elapsed={seconds:F6} frames={_timedFrames} wallFps={fps:F3} restored=true"));
+    }
+
+    internal NativeProbeDriver(SearchRequest request, RecipePlan plan, ExactGrindAssist grind, Action<string> log, bool resumeHalf, int pulseHz, PulseTiming timing)
+    {
+        if ((!RecipeRouteLibrary.IsFreshPot(request) && !resumeHalf) ||
+            request.Snapshot.BaseId != "Water" && request.Snapshot.BaseId != "Oil" ||
+            plan.Steps.Count == 0 || plan.Steps[plan.Steps.Count - 1].Action != RecipeAction.Collect ||
+            plan.Steps.Any(s => s.Action == RecipeAction.Teleport ||
+                s.Action == RecipeAction.Ingredient && (s.IsTeleportation || s.Amount != 1)))
+            throw new InvalidOperationException("当前锅或动作不适合自动对账");
+        _pulseHz = pulseHz;
+        _timing = timing;
+        _map = Managers.RecipeMap;
+        _coals = Managers.Ingredient.coals;
+        _request = request; _log = log; _grind = grind;
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public;
+        _previous = typeof(BellowsCoals).GetField("previousAngle", flags) ?? throw new MissingFieldException("previousAngle");
+        _heat = typeof(BellowsCoals).GetMethod("Heat_Update", flags) ?? throw new MissingMethodException("Heat_Update");
+        _collect = typeof(RecipeMapManager).GetMethod("UpdatePotionEffectsCollecting", flags) ?? throw new MissingMethodException("UpdatePotionEffectsCollecting");
+        if (_coals == null || _coals.top == null || _coals.heatIncreasingSpeed == null ||
+            _coals.disableCoolingDown || Managers.Tutorial.IsTutorialActive() || Managers.Room.CameraMover.IsMoving())
+            throw new InvalidOperationException("请在非教程炼金室等待风箱及镜头就绪。");
+        foreach (var s in plan.Steps)
+            if (s.Action == RecipeAction.VortexPulse || s.Action == RecipeAction.Vortex) BellowsAngle(s.TargetHeat);
+    }
+
+    internal static void SelectBase(SearchRequest current, string target)
+    {
+        if (!RuntimeReadiness.InputReady || !GameUiState.InAlchemy || !Application.isFocused ||
+            !RecipeRouteLibrary.IsFreshPot(current) || Managers.Tutorial.IsTutorialActive() ||
+            Managers.Room.CameraMover.IsMoving() || Managers.Cursor.grabbedInteractiveItem != null ||
+            MapStatesManager.MapChangeLock || Managers.Potion.potionStartedAt != null)
+            throw new InvalidOperationException("自动切换基底需要空冷锅与解锁的地图书签");
+        var map = Managers.RecipeMap;
+        var view = map.recipeMapObject;
+        var tabs = view.bookmarksController;
+        var bases = tabs.solventBookmarksContent;
+        var index = bases.FindIndex(b => b != null && b.name == target);
+        if (index < 0 || !map.potionBaseSubManager.IsBaseUnlocked(bases[index]) ||
+            !MapStatesManager.MapStates.Any(m => m != null && m.potionBase == bases[index]) ||
+            tabs.bookmarkControllersGroupController.GetAllBookmarksList().Count <= index)
+            throw new InvalidOperationException("测试存档缺少已解锁的基底书签 " + target);
+        view.SelectPotionBase(bases[index]);
+        if (map.currentMap.potionBase != bases[index]) throw new InvalidOperationException("原版拒绝切换基底");
+    }
+
+    private void Enter(Phase phase)
+    {
+        _phase = phase; _since = Time.unscaledTime; _readySince = -1;
+    }
+
+    private bool Stable(bool ready, float seconds)
+    {
+        if (!ready) { _readySince = -1; return false; }
+        if (_readySince < 0) _readySince = Time.unscaledTime;
+        return Time.unscaledTime - _readySince >= seconds;
+    }
+
+    private bool Still()
+    {
+        var indicator = _map.indicator;
+        return !indicator.IsIndicatorTeleporting() && indicator.lengthToDeleteFromPath <= .001f &&
+            ((Vector2)_map.recipeMapObject.indicatorContainer.localPosition - indicator.TargetPosition).sqrMagnitude < .00000025f &&
+            Mathf.Abs(Mathf.DeltaAngle(_map.indicatorRotation.Value, _map.indicatorRotation.VisualValue)) < .01f;
+    }
+
+    internal bool Tick(int index, RecipeStep s)
+    {
+        if (!RuntimeReadiness.InputReady || !GameUiState.InAlchemy || !Application.isFocused)
+            throw new InvalidOperationException("已离开炼金室或窗口失焦");
+        if (_map != Managers.RecipeMap || _map.currentMap.potionBase.name != _request.Snapshot.BaseId)
+            throw new InvalidOperationException("炼金地图或基底已改变");
+        if (_coals != Managers.Ingredient.coals) throw new InvalidOperationException("风箱已重新载入");
+        var held = Managers.Cursor.grabbedInteractiveItem;
+        if (held != null) throw new InvalidOperationException("检测到手持物品 " + held.name);
+        if (_ownsClock)
+        {
+            if (Math.Abs(Time.deltaTime - 1f / _pulseHz) > .000001f || Time.timeScale != 1)
+                throw new InvalidOperationException("原版帧间隔与实验设置不符，已中止");
+            if (_elapsed.IsRunning) _timedFrames++;
+        }
+        if (Time.deltaTime <= 0) return false;
+        if (index != _step)
+        {
+            _step = index; Enter(Phase.Start);
+            _log($"[PhysicsAuto] step={index+1} action={s.Action} frame={Time.frameCount}");
+        }
+        if (Time.unscaledTime - _since > (_phase == Phase.Stir ? 60f : 18f)) throw new TimeoutException($"步骤 {index+1} 等待超时 {_phase}");
+        var manager = Managers.Ingredient;
+        if (Math.Abs(manager.cauldron.StirringValue) > .0001f || manager.ladle.waterStream.Pouring > .0001f)
+            throw new InvalidOperationException("检测到手动搅拌或倒液");
+        switch (_phase)
+        {
+            case Phase.Start:
+                if (!Stable(Still() && _coals.Heat <= 0f, .12f)) break;
+                switch (s.Action)
+                {
+                    case RecipeAction.Ingredient: Take(s); break;
+                    case RecipeAction.Stir: StartStir(s); break;
+                    case RecipeAction.Salt: StartSalt(s); break;
+                    case RecipeAction.Vortex:
+                        CheckVortex(s);
+                        Heat(s.TargetHeat);
+                        Enter(Phase.Vortex);
+                        break;
+                    case RecipeAction.Pour:
+                        _startRadius = Radius();
+                        if (s.TravelDistance > _startRadius + .0001f) throw new InvalidOperationException("倒液量超出可执行距离");
+                        Enter(Phase.Pour);
+                        break;
+                    case RecipeAction.VortexPulse:
+                        if (_map.CurrentVortexMapItem == null) throw new InvalidOperationException("未进入漩涡，停止加热");
+                        if (!PrepareClock()) break;
+                        if (_timing == PulseTiming.WithCooling)
+                        {
+                            // Supply one angle delta for the NEXT native Coals.Update.
+                            // Its own Heat_Update consumes and resets previousAngle.
+                            var angle = s.TargetHeat / VortexPulsePhysics.BellowsHeatPerDegree;
+                            var input = _coals.heatIncreasingSpeed.Evaluate(angle);
+                            var loss = _coals.heatDecreasingSpeed.Evaluate(_coals.Heat) * Time.deltaTime;
+                            _firstHeat = Mathf.Clamp01(_coals.Heat + input - loss);
+                            _log(FormattableString.Invariant($"[PhysicsInput] frame={Time.frameCount} angle={angle:R} curveInput={input:R} cooling={loss:R} expectedFirstHeat={_firstHeat:R}"));
+                            _restorePrevious = (float)_previous.GetValue(_coals);
+                            _previous.SetValue(_coals, _coals.top.rotation.eulerAngles.z - angle);
+                            Enter(Phase.BellowsInput);
+                        }
+                        else
+                        {
+                            Heat(s.TargetHeat);
+                            Enter(Phase.Cooling);
+                        }
+                        break;
+                    case RecipeAction.Collect:
+                        if (_map.CurrentVortexMapItem != null || !_map.CanEffectBeCollected() ||
+                            _map.currentPotionEffectMapItem.Effect.name != _request.Target.EffectId)
+                            throw new InvalidOperationException("未接触指定药效，停止收效");
+                        Heat(1);
+                        // Do the game's own collection check before the next frame starts cooling.
+                        _collect.Invoke(_map, null);
+                        Enter(Phase.Collecting);
+                        break;
+                    default: throw new InvalidOperationException("未知自动对账动作");
+                }
+                break;
+            case Phase.Mortar:
+                var stack = manager.mortar.ContainedStack;
+                if (stack == null || stack != _stack || stack.Ingredient.name != s.IngredientId ||
+                    !ReferenceEquals(stack.currentlyInteractingWith, manager.mortar))
+                    throw new InvalidOperationException("本次投放的材料已离开研钵，停止以免重复取料");
+                if (!Stable(true, .65f)) break;
+                var response = _grind.Execute(true, s, _request.World, _request);
+                var actual = stack.overallGrindStatus;
+                _log(FormattableString.Invariant($"[PhysicsGrind] id={s.IngredientId} target={s.GrindFraction:R} actual={actual:R} result={response}"));
+                if (!(Math.Abs(actual - s.GrindFraction) <= .00002f)) throw new InvalidOperationException(response);
+                Enter(Phase.Ground);
+                break;
+            case Phase.Ground:
+                if (!Stable(true, .25f)) break;
+                if (_stack == null || _stack != manager.mortar.ContainedStack ||
+                    !(Math.Abs(_stack.overallGrindStatus - s.GrindFraction) <= .00002f))
+                    throw new InvalidOperationException("下锅前研磨值或材料已改变");
+                if (!StackThrower.TryThrowToCauldron(_stack, manager.mortar.transform.position, _stack.Ingredient, Managers.Player.InventoryPanel))
+                    throw new InvalidOperationException("原版拒绝向锅中投料");
+                _log($"[PhysicsStack] to=cauldron id={s.IngredientId} stack={_stackId} usedBefore={_count}");
+                Enter(Phase.Dropped);
+                break;
+            case Phase.Dropped:
+                var used = Managers.Potion.PotionUsedComponents.GetSummaryComponents()
+                    .Where(c => c.Component is Ingredient item && item.name == s.IngredientId).Sum(c => c.Amount);
+                if (used > _count + 1) throw new InvalidOperationException("锅内材料数量异常");
+                if (Stable(used == _count + 1 && manager.mortar.ContainedStack == null && Still() &&
+                    GameSnapshotReader.ReadMotion().RemainingPathLength > _beforeDrop, .3f))
+                {
+                    _log($"[PhysicsStack] accepted id={s.IngredientId} stack={_stackId} used={used} queueOnly={s.QueueOnly}");
+                    _stack = null;
+                    if (s.QueueOnly) Enter(Phase.Settling);
+                    else StartStir(s);
+                }
+                break;
+            case Phase.Salting: SaltTick(s); break;
+            case Phase.Stir: Stir(); break;
+            case Phase.Vortex:
+                // The native vortex drives attraction, fade-out, flight and fade-in.
+                // Stop pumping as soon as the game starts the transfer.
+                if (_map.indicator.IsIndicatorTeleporting())
+                {
+                    _log($"[PhysicsVortex] flight started id={s.IngredientId} frame={Time.frameCount}");
+                    Enter(Phase.Cooling);
+                    break;
+                }
+                CheckVortex(s);
+                if (_coals.Heat < s.TargetHeat - .00001f) Heat(s.TargetHeat, true);
+                break;
+            case Phase.Pour: Pour(s.TravelDistance); break;
+            case Phase.BellowsInput:
+                _log(FormattableString.Invariant($"[PhysicsHeat] frame={Time.frameCount} expected={_firstHeat:R} actual={_coals.Heat:R} nativeUpdate=true"));
+                if (Math.Abs(_firstHeat - _coals.Heat) > .00001f)
+                    throw new InvalidOperationException("原版风箱首帧读数不符，已停止");
+                _restorePrevious = null;
+                Enter(Phase.Cooling);
+                break;
+            case Phase.Cooling:
+                if (_coals.Heat <= 0 && !_map.indicator.IsIndicatorTeleporting())
+                {
+                    RestoreClock();
+                    Enter(Phase.Settling);
+                }
+                break;
+            case Phase.Collecting:
+                if (Managers.Potion.collectedPotionEffects.Any(e => e != null && e.name == _request.Target.EffectId)) Enter(Phase.Settling);
+                break;
+            case Phase.Settling:
+                if (Stable(Still() && !_map.isMovingByLadleStarted, .18f)) Enter(Phase.Done);
+                break;
+        }
+        return _phase == Phase.Done;
+    }
+
+    private void Take(RecipeStep step)
+    {
+        _beforeDrop = GameSnapshotReader.ReadMotion().RemainingPathLength;
+        var player = Managers.Player;
+        var inventory = player.Inventory;
+        var panel = player.InventoryPanel;
+        var item = inventory.items.Keys.OfType<Ingredient>().FirstOrDefault(i => i != null && i.name == step.IngredientId);
+        if (item == null || inventory.GetItemCount(item) < 1 || panel == null || panel.Inventory != inventory ||
+            Managers.Ingredient.mortar.ContainedStack != null || !item.RemoveFromInventoryOnTake(panel, false))
+            throw new InvalidOperationException("请确认背包有材料，研钵为空");
+        _count = Managers.Potion.PotionUsedComponents.GetSummaryComponents()
+            .Where(c => c.Component is Ingredient part && part.name == step.IngredientId).Sum(c => c.Amount);
+        var stock = inventory.GetItemCount(item);
+        var mortar = Managers.Ingredient.mortar;
+        if (mortar.LockedByTutorial || mortar.VacuumingStack != null || _stack != null)
+            throw new InvalidOperationException("研钵有未完成的投料");
+        // Spawn exactly one native stack at the mortar's instant-transfer offset.
+        // InMortar performs the native disassembly and ownership handoff. A
+        // successful ballistic throw alone does not guarantee either of these.
+        var spawn = (Vector2)mortar.transform.position + mortar.instantTransferOffset;
+        var stack = Stack.SpawnNewItemStack(spawn, item, panel);
+        if (stack == null) throw new InvalidOperationException("原版未生成材料");
+        _stackId = stack.GetInstanceID();
+        try
+        {
+            stack.state.TryToSet(StateMachine.State.InHand);
+            stack.appearState = 1;
+            stack.UpdateAppearState();
+            stack.state.TryToSet(StateMachine.State.InMortar);
+            if (stack.state.Get() != StateMachine.State.InMortar || mortar.ContainedStack != stack ||
+                !ReferenceEquals(stack.currentlyInteractingWith, mortar) || stack.Ingredient != item)
+                throw new InvalidOperationException("原版未接收该材料，未扣库存");
+        }
+        catch
+        {
+            // Only this new, not-yet-debited stack belongs to this failed transfer.
+            if (stack != null) stack.DestroyItem();
+            throw;
+        }
+        _stack = stack;
+        item.RemoveFromInventory(panel, 1, false);
+        InventoryObject.onTakeFromInventory?.Invoke(panel.GetOwner());
+        if (inventory.GetItemCount(item) != stock - 1) throw new InvalidOperationException("库存变化异常，禁止重复取料");
+        _log($"[PhysicsStack] to=mortar id={item.name} stack={_stackId} stock={stock-1} state={stack.state.Get()}");
+        Enter(Phase.Mortar);
+    }
+
+    private void CheckVortex(RecipeStep s)
+    {
+        var v = _map.CurrentVortexMapItem;
+        if (v == null || "vortex:" + v.name + "#" + v.GetInstanceID() != s.IngredientId)
+            throw new InvalidOperationException("实际接触的漩涡与预检入口不符，已停止加热");
+    }
+
+    private static int SaltInPot(Salt salt) => Managers.Potion.PotionUsedComponents.GetSummaryComponents()
+        .Where(c => c.Component is Salt part && part == salt).Sum(c => c.Amount);
+
+    private void StartSalt(RecipeStep s)
+    {
+        var inventory = Managers.Player.Inventory;
+        var salt = inventory.items.Keys.OfType<Salt>().SingleOrDefault(i => i != null && i.name == s.IngredientId);
+        if (!(salt is SaltSun || salt is SaltMoon) || s.Amount <= 0 || inventory.GetItemCount(salt) < s.Amount)
+            throw new InvalidOperationException("旋转盐种类或库存不符");
+        _salt = salt;
+        _saltStock = inventory.GetItemCount(salt);
+        _saltUsed = SaltInPot(salt);
+        _delivered = 0;
+        Enter(Phase.Salting);
+    }
+
+    private void SaltTick(RecipeStep s)
+    {
+        var salt = _salt;
+        if (salt == null) throw new InvalidOperationException("旋转盐已失效");
+        var inventory = Managers.Player.Inventory;
+        bool More() => ProbeInput.NeedsSalt(s.Amount, _delivered,
+            _saltStock - inventory.GetItemCount(salt), SaltInPot(salt) - _saltUsed);
+        if (!Still()) return;
+        if (!More())
+        {
+            _log(FormattableString.Invariant($"[PhysicsSalt] id={salt.name} grains={_delivered} stock={inventory.GetItemCount(salt)} angle={_map.indicatorRotation.Value:R}"));
+            _salt = null;
+            Enter(Phase.Settling);
+            return;
+        }
+        // SaltItem.UpdateCount debits inventory. The native dissolution callback
+        // records one salt mark, updates used components and rotates all hints.
+        inventory.RemoveItem(salt, 1, true);
+        if (inventory.GetItemCount(salt) != _saltStock - _delivered - 1)
+            throw new InvalidOperationException("原版扣盐异常，禁止重复投入");
+        salt.OnCauldronDissolve();
+        _delivered++;
+        More();
+    }
+
+    private void StartStir(RecipeStep s)
+    {
+        var start = GameSnapshotReader.ReadMotion().RemainingPathLength;
+        _stirStart = start;
+        // The raw & token specifies travel, independent of any queue-length residual.
+        _tail = s.StirToEnd ? 0 : _pulseHz != 0 ? start - s.TravelDistance :
+            s.ExpectedRemainingPathLength ?? (start - s.TravelDistance);
+        if (_tail < 0 || start <= _tail) throw new InvalidOperationException("余路不足");
+        _log(FormattableString.Invariant($"[PhysicsStir] before={start:R} targetTail={_tail:R} plannedTravel={s.TravelDistance:R}"));
+        Enter(Phase.Stir);
+    }
+
+    private void Stir()
+    {
+        var indicator = _map.indicator;
+        var path = _map.path;
+        var scale = _map.currentMap.referencesContainer.transform.InverseTransformVector(
+            path.thisTransform.TransformVector(Vector3.right)).magnitude;
+        if (!(scale > 0)) throw new InvalidOperationException("路径比例异常");
+        var hints = path.fixedPathHints;
+        var tail = GameSnapshotReader.ReadMotion().RemainingPathLength;
+        var left = (tail - _tail) / scale;
+        var queued = indicator.lengthToDeleteFromPath;
+        if (ProbeInput.PathConsumed(hints.Count,
+            hints.Count == 1 ? hints[0].evenlySpacedPointsFixedPhysics?.points?.Length ?? 0 : 0,
+            hints.Count == 1 && hints[0] is TeleportationFixedHint))
+        {
+            if (_tail > 0) throw new InvalidOperationException("原版已无可搅路径，未保留计划余路");
+            if (queued > .001f) return;
+            _log(FormattableString.Invariant($"[PhysicsEnd] hints={hints.Count} cachedTail={tail:R} queued={queued:R}"));
+            Enter(Phase.Settling);
+            return;
+        }
+        if (left <= .00002f && queued <= .001f) { Enter(Phase.Settling); return; }
+        var gap = left - queued;
+        if (gap > .000005f)
+        {
+            var settings = Settings<RecipeMapManagerIndicatorSettings>.Asset;
+            var cauldron = Managers.Ingredient.cauldron;
+            var previous = cauldron.StirringValue;
+            try
+            {
+                var cap = Mathf.Clamp01(settings.indicatorSpeedCoalsHeatDependence.Evaluate(_coals.Heat));
+                var swamp = ZonePart.GetZonesActivePartsCount(typeof(SwampZonePart)) > 0;
+                var speed = ProbeInput.StirSpeed(settings.indicatorSpeed, swamp,
+                    settings.indicatorInSwampSpeed, settings.indicatorInSwampPathDeletion);
+                if (_swamp != swamp)
+                {
+                    _swamp = swamp;
+                    var pos = _map.recipeMapObject.indicatorContainer.localPosition;
+                    var target = indicator.TargetPosition;
+                    _log(FormattableString.Invariant($"[PhysicsSwamp] active={swamp} frame={Time.frameCount} speed={speed:R} left={left:R} queued={queued:R} arc={_stirStart-tail:R} xy={pos.x:R},{pos.y:R} target={target.x:R},{target.y:R} dt={Time.deltaTime:R} fixedDt={Time.fixedDeltaTime:R}"));
+                }
+                cauldron.StirringValue = ProbeInput.StirInput(left, queued, speed, Time.deltaTime, cap);
+                indicator.MoveUsingSpoonStirring();
+            }
+            finally { cauldron.StirringValue = previous; }
+        }
+        // FixedUpdate stops consuming at 0.001. Finish only its real, already queued
+        // residual through the same hint + recipe mark handlers as FixedUpdate.
+        queued = indicator.lengthToDeleteFromPath;
+        if (queued > 0 && queued <= .001f && left > 0 && left <= .00101f && path.fixedPathHints.Count > 0 &&
+            path.fixedPathHints[0] is NonTeleportationFixedHint hint)
+        {
+            var amount = Mathf.Min(queued, left);
+            var marks = Managers.Potion.recipeMarks;
+            PotionManager.RecipeMarksSubManager.AddSpoonMark(marks.GetMarksList(), amount);
+            hint.RunAlongPath(amount);
+        }
+    }
+
+    private float Radius()
+    {
+        var p = _map.recipeMapObject.indicatorContainer.localPosition;
+        var center = _map.currentMap.referencesContainer.potionBaseMapItem.transform.localPosition;
+        return Vector2.Distance(p, center);
+    }
+
+    private void Pour(float travel)
+    {
+        var remaining = travel - (_startRadius - Radius());
+        var input = ProbeInput.PourInput(remaining, _map.GetSpeedOfMovingTowardsBase);
+        if (input == 0)
+        {
+            _log(FormattableString.Invariant($"[PhysicsPour] requested={travel:R} actual={travel-remaining:R} residual={remaining:R} minStep={_map.GetSpeedOfMovingTowardsBase(.00001f):R}"));
+            Enter(Phase.Settling);
+            return;
+        }
+        _map.MoveIndicatorByLadle(input);
+    }
+
+    private float BellowsAngle(float requested)
+    {
+        var curve = _coals.heatIncreasingSpeed;
+        var angle = ProbeInput.Invert(requested, curve.Evaluate, 50);
+        if (Math.Abs(curve.Evaluate(angle) - requested) > .00001f)
+            throw new InvalidOperationException("热量超出风箱输入范围");
+        return angle;
+    }
+
+    private void Heat(float requested, bool sustain = false)
+    {
+        if ((!sustain && _coals.Heat > 0) || _coals.disableCoolingDown) throw new InvalidOperationException("锅未冷却或处于禁止冷却状态");
+        var degrees = BellowsAngle(requested - _coals.Heat);
+        var previous = _previous.GetValue(_coals);
+        var priorCooling = _coals.disableCoolingDown;
+        try
+        {
+            // Extra zero-duration bellows input in LateUpdate. The regular Update already
+            // paid this frame's cooling. Let native Heat_Update consume the angle once.
+            _previous.SetValue(_coals, _coals.top.rotation.eulerAngles.z - degrees);
+            _coals.disableCoolingDown = true;
+            _heat.Invoke(_coals, null);
+        }
+        finally
+        {
+            _coals.disableCoolingDown = priorCooling;
+            _previous.SetValue(_coals, previous);
+        }
+        if (!sustain) _log(FormattableString.Invariant($"[PhysicsHeat] target={requested:R} actual={_coals.Heat:R} angle={degrees:R} vortex={_map.CurrentVortexMapItem != null}"));
+        if (!(Math.Abs(_coals.Heat - requested) <= .00001f)) throw new InvalidOperationException("原版风箱热量未达到请求值");
+    }
+}

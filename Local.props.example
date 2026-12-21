@@ -1,0 +1,8 @@
+<Project>
+  <PropertyGroup>
+    <GameDirectory>D:\Games\Potion Craft</GameDirectory>
+    <!-- An existing BepInEx 5 Mono x64 core folder; it may be outside the game. -->
+    <BepInExCoreDirectory>D:\Modding\BepInEx5\BepInEx\core</BepInExCoreDirectory>
+    <DeployToGame>false</DeployToGame>
+  </PropertyGroup>
+</Project>

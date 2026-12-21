@@ -1,0 +1,8 @@
+Local.props
+**/bin/
+**/obj/
+.vs/
+*.user
+*.log
+*.routes
+*.zip

@@ -1,0 +1,242 @@
+using System;
+using System.Collections.Generic;
+using PotionCraftInventorySolver.Core.Geometry;
+using PotionCraftInventorySolver.Core.Model;
+using PotionCraftInventorySolver.Core.Simulation;
+
+namespace PotionCraftInventorySolver.Core.Planning;
+
+public readonly struct RecipeReplayResult
+{
+    public RecipeReplayResult(bool success, Point2 position, float angle, float minimumHealth, int tier, string failure = "")
+    { Failure = failure; Success = success; Position = position; Angle = angle; MinimumHealth = minimumHealth; Tier = tier; }
+    public string Failure { get; }
+    public bool Success { get; }
+    public Point2 Position { get; }
+    public float Angle { get; }
+    public float MinimumHealth { get; }
+    public int Tier { get; }
+}
+
+// Full forward execution with caller-chosen grinding. It is also used by joint boundary
+// checks, so inventory, real leftover paths and special actions cannot disappear in a proof.
+public static class RecipeReplay
+{
+    public static RecipeReplayResult Run(SearchRequest request, RecipePlan plan, IReadOnlyList<float>? grinds = null,
+        IReadOnlyDictionary<string, IngredientPathProfile>? capturedProfiles = null, BrewingSimulator? simulator = null,
+        IList<RecipeStep>? trace = null, Action? checkpoint = null, Point2? nominalStart = null,
+        Action<int, Point2, float, float, float>? observe = null,
+        Func<int, int, float>? pulseDelta = null, PulseTiming pulseTiming = PulseTiming.WithCooling,
+        Action<float, PendingSegment[]>? onCollect = null)
+    {
+        var profiles = capturedProfiles ?? MakeProfiles(request);
+        request = CustomerBonuses.Apply(request);
+        var brew = request.Snapshot.Brew!; var position = brew.Position; var angle = brew.Angle; var health = brew.Health; var minimum = health;
+        var pending = new List<PendingSegment>(request.PendingSegments); var stock = new Dictionary<string, int>(StringComparer.Ordinal);
+        var used = new Dictionary<string, int>(StringComparer.Ordinal);
+        foreach (var i in request.Snapshot.Inventory) stock[i.Id] = i.Count;
+        foreach (var i in brew.UsedComponents) if (i.IsIngredient) used[i.Id] = i.Count;
+        var constraints = new OrderConstraints(request.Snapshot.Order, request.RespectOrder);
+        simulator ??= new BrewingSimulator(request.World.Map, request.World.Physics, allowVortex: request.AllowVortex,useAtlas:false);
+        var nominalPosition = nominalStart ?? position;
+        RecipeReplayResult Fail(string reason = "Action") => new RecipeReplayResult(false, position, angle, minimum, 0, reason);
+        if (constraints.UnsupportedReason != null || !constraints.TierSatisfiesMandatory(plan.PredictedTier) ||
+            constraints.InitialViolation(request.Snapshot, request.Target, request.RespectOrder) != null) return Fail("Order");
+        var compound = request.Compound;
+        if ((compound != null || constraints.RequiresExtra) && !constraints.Accepts(request, plan.Steps, plan.PredictedTier)) return Fail("Goals");
+        var target = request.Target;
+        var radius = request.ContactRadius;
+        var nextCollect = -1;
+        for (var index = 0; index < plan.Steps.Count; index++)
+        {
+            checkpoint?.Invoke();
+            if (compound != null && index > nextCollect)
+            {
+                nextCollect = index;
+                while (nextCollect < plan.Steps.Count && plan.Steps[nextCollect].Action != RecipeAction.Collect) nextCollect++;
+                if (nextCollect >= plan.Steps.Count) return Fail("Missing collect");
+                var goal = compound.Find(plan.Steps[nextCollect].IngredientId);
+                if (goal == null) return Fail("Unknown effect");
+                target = goal.Target;
+                radius = goal.Radius;
+            }
+            var s = plan.Steps[index];
+            var travel = s.TravelDistance;
+            var from = position;
+            if (s.Action == RecipeAction.Ingredient)
+            {
+                if (!stock.TryGetValue(s.IngredientId, out var count) || count <= 0 || !constraints.MayAdd(used, s.IngredientId) ||
+                    !profiles.TryGetValue(s.IngredientId, out var profile) || profile.Definition.IsTeleportation != s.IsTeleportation) return Fail();
+                stock[s.IngredientId] = count - 1; used.TryGetValue(s.IngredientId, out count); used[s.IngredientId] = count + 1;
+                var grind = grinds == null ? s.GrindFraction : grinds[index];
+                var path = profile.AtGrind(grind);
+                if (s.QueueOnly)
+                {
+                    if (!s.IsTeleportation && pending.Count > 0 && !pending[pending.Count - 1].IsTeleportation)
+                        pending[pending.Count - 1] = new PendingSegment(pending[pending.Count - 1].Path.Append(path), false);
+                    else pending.Add(new PendingSegment(path, s.IsTeleportation));
+                }
+                else if (s.IsTeleportation)
+                {
+                    if (pending.Count > 0) return Fail();
+                    var flight = simulator.Teleport(position, path, angle, health);
+                    if (!flight.Success) return Fail(flight.Reason); minimum = Math.Min(minimum, flight.Minimum); health = flight.Health; position += path.End;
+                    if (!simulator.InitialPositionAllowed(position)) return Fail();
+                }
+                else
+                {
+                    if (pending.Count > 0)
+                    {
+                        if (pending.Count != 1 || pending[0].IsTeleportation) return Fail("Queue");
+                        pending[0] = new PendingSegment(pending[0].Path.Append(path), false);
+                    }
+                    else pending.Add(new PendingSegment(path, false));
+                }
+            }
+            if (s.Action == RecipeAction.Stir || s.Action == RecipeAction.Teleport || s.Action == RecipeAction.Ingredient && !s.IsTeleportation && !s.QueueOnly)
+            {
+                if (pending.Count == 0) return Fail();
+                var segment = pending[0]; pending.RemoveAt(0);
+                if (segment.IsTeleportation)
+                {
+                    var moved = simulator.Teleport(position, segment.Path, angle, health);
+                    if (!moved.Success) return Fail(moved.Reason); health = moved.Health; minimum = Math.Min(minimum, moved.Minimum); position += segment.Path.End;
+                    if (!simulator.InitialPositionAllowed(position)) return Fail();
+                }
+                else
+                {
+                    var distance = s.StirToEnd ? segment.Path.Length : s.TravelDistance;
+                    if (s.AdaptiveStir)
+                    {
+                        var direction = segment.Path.End / Math.Max(0.00001f, segment.Path.End.Length);
+                        distance = Math.Max(0, Point2.Dot(s.ExpectedPosition!.Value - position, direction));
+                    }
+                    if (distance > segment.Path.Length + 0.0001f) return Fail();
+                    var prefix = s.StirToEnd ? segment.Path : segment.Path.Prefix(distance);
+                    travel = prefix.Length;
+                    if (simulator.IsContactFree(position, prefix.Bounds, angle))
+                    {
+                        var moved = simulator.MoveContactFree(prefix.Length, health);
+                        if (!moved.Success) return Fail(moved.Reason); position += prefix.End; health = moved.Health; minimum = Math.Min(minimum, moved.Minimum);
+                    }
+                    else if (request.World.Physics.ColdStirArc > 0 || request.World.Physics.SwampPathDeletion > 0)
+                    {
+                        // Sample the trigger before a frame and delete the lost arc only once.
+                        var moved = simulator.StirPhysical(position, prefix, angle, health, checkpoint);
+                        minimum = Math.Min(minimum, moved.Minimum);
+                        position = moved.EndPosition;
+                        health = moved.Health;
+                        if (!moved.Success) return Fail(moved.Reason);
+                    }
+                    else for (var i = 1; i < prefix.Points.Count; i++)
+                    {
+                        if ((i & 31) == 0) checkpoint?.Invoke();
+                        var moved = simulator.StirSegment(position, prefix.Points[i] - prefix.Points[i - 1], angle, health);
+                        if (!moved.Success) return Fail(moved.Reason); position = moved.EndPosition; health = moved.Health; minimum = Math.Min(minimum, moved.Minimum);
+                    }
+                    var tail = s.StirToEnd ? Polyline.Empty : segment.Path.TailRelative(distance);
+                    if (tail.Length > 0.0001f) pending.Insert(0, new PendingSegment(tail, false));
+                }
+            }
+            else if (s.Action == RecipeAction.Pour)
+            {
+                var basePosition = request.World.BasePosition; var nominalEnd = s.ExpectedPosition!.Value;
+                var total = nominalPosition.DistanceTo(basePosition); var actualTotal = position.DistanceTo(basePosition);
+                var fraction = total > 1e-6f ? nominalPosition.DistanceTo(nominalEnd) / total : 1;
+                // A recorded non-terminal pour is a commanded distance. When a swamp
+                // shifted its start, replay that input instead of scaling it by the old radius.
+                if (s.TravelDistance > 0 && actualTotal > 0 && nominalEnd.DistanceTo(basePosition) > 1e-6f)
+                    fraction = Math.Min(1, s.TravelDistance / actualTotal);
+                var end = position + (basePosition - position) * fraction;
+                var last = index + 1 == (compound == null ? plan.Steps.Count - 1 : nextCollect) && plan.Steps[index + 1].Action == RecipeAction.Collect;
+                if (last && total > 1e-6f && actualTotal > 1e-6f && Math.Abs(TierRules.DeltaAngle(angle, request.World.BaseAngle)) < 0.00001f)
+                {
+                    var delta = basePosition - nominalPosition;
+                    var f = Math.Max(0, Math.Min(1, Point2.Dot(target.Position - nominalPosition, delta) / Point2.Dot(delta, delta)));
+                    var nearest = nominalPosition + delta * f;
+                    if (nearest.DistanceTo(nominalEnd) < 0.025f)
+                    {
+                        var actualDelta = basePosition - position;
+                        f = Math.Max(0, Math.Min(1, Point2.Dot(target.Position - position, actualDelta) / Point2.Dot(actualDelta, actualDelta)));
+                        end = position + actualDelta * f + (nominalEnd - nearest);
+                    }
+                }
+                var speed = request.World.PourDegreesPerUnit;
+                // Pouring may continue rotating at the origin after the translation is finished.
+                var extra = end.DistanceTo(basePosition) < 1e-6f && speed > 0
+                    ? Math.Max(0, Math.Abs(TierRules.DeltaAngle(angle, s.ExpectedAngle)) / speed - actualTotal) : 0;
+                var rotation = BrewingSimulator.PourRotation(position, end, basePosition, angle, request.World.BaseAngle, speed, extra);
+                var moved = simulator.Pour(position, end, basePosition, angle, request.World.BaseAngle, speed, health, out var finalAngle, extra);
+                if (!moved.Success) return Fail(moved.Reason); health = moved.Health; minimum = Math.Min(minimum, moved.Minimum); position = end; angle = finalAngle;
+                if (request.RotatePathOnPour) for (var i = 0; i < pending.Count; i++) pending[i] = new PendingSegment(pending[i].Path.Rotate(rotation), pending[i].IsTeleportation);
+            }
+            else if (s.Action == RecipeAction.Salt)
+            {
+                var salts = request.World.Salts;
+                if (!request.AllowRotationSalts || constraints.ForbidsSalts || s.Amount <= 0 ||
+                    s.IngredientId != salts.SunId && s.IngredientId != salts.MoonId ||
+                    !stock.TryGetValue(s.IngredientId, out var count) || count < s.Amount) return Fail();
+                stock[s.IngredientId] = count - s.Amount;
+                var delta = s.Amount * (s.IngredientId == request.World.Salts.SunId ? request.World.Salts.SunDeltaDegrees : request.World.Salts.MoonDeltaDegrees);
+                var moved = simulator.RotateInPlace(position, angle, delta, health);
+                if (!moved.Success) return Fail(moved.Reason); health = moved.Health; minimum = Math.Min(minimum, moved.Minimum); angle += delta;
+                for (var i = 0; i < pending.Count; i++) pending[i] = new PendingSegment(pending[i].Path.Rotate(delta), pending[i].IsTeleportation);
+            }
+            else if (s.Action == RecipeAction.Vortex)
+            {
+                var vortex = simulator.TouchingVortex(position, angle, extraClearance: 0);
+                if (!request.AllowVortex || vortex == null || "vortex:" + vortex.Id != s.IngredientId) return Fail();
+                var moved = simulator.SimulateVortex(vortex, position, angle, health, s.TargetHeat, out _);
+                if (!moved.Success) return Fail(moved.Reason); health = moved.Health; minimum = Math.Min(minimum, moved.Minimum); position = vortex.ExitCenter;
+            }
+            else if (s.Action == RecipeAction.VortexPulse)
+            {
+                if(!request.AllowVortex)return Fail();
+                var pulse=simulator.SimulateHeatPulse(position,angle,health,s.TargetHeat,
+                    renderDelta: pulseDelta == null ? null : frame => pulseDelta(index, frame), timing:pulseTiming);
+                if(!pulse.Travel.Success)return Fail(pulse.Travel.Reason);
+                position=pulse.Position;health=pulse.Travel.Health;minimum=Math.Min(minimum,pulse.Travel.Minimum);
+            }
+            else if (s.Action == RecipeAction.Collect)
+            {
+                var contact = (position + request.World.Physics.Offset.Rotate(angle)).DistanceTo(target.Position);
+                var tier = request.World.Tiers.Tier(position.DistanceTo(target.Position), Math.Abs(TierRules.DeltaAngle(angle, target.Rotation)),
+                    contact <= radius ? float.PositiveInfinity : -1);
+                Record();
+                if (tier != (compound == null ? plan.PredictedTier : s.Amount) ||
+                    !simulator.Move(position, position, angle, health).Success || simulator.TouchingVortex(position, angle) != null)
+                    return Fail("Collect");
+                onCollect?.Invoke(health, pending.ToArray());
+                if (index == plan.Steps.Count - 1)
+                    return new RecipeReplayResult(constraints.TerminalMaterialsSatisfied(used), position, angle, minimum, plan.PredictedTier);
+                if (compound == null) return Fail("Unexpected collect");
+                nominalPosition = s.ExpectedPosition ?? position;
+                continue;
+            }
+            if (s.Action == RecipeAction.Pour) travel = from.DistanceTo(position);
+            Record();
+            // An unbound search prefix has no saved stop to scale from. Its
+            // actual endpoint anchors the following radial pull.
+            nominalPosition = s.ExpectedPosition ?? position;
+            void Record()
+            {
+                if (trace == null && observe == null) return;
+                var remaining = 0f; foreach (var part in pending) remaining += part.Path.Length;
+                observe?.Invoke(index, position, angle, health, remaining);
+                trace?.Add(new RecipeStep(s.IngredientId, s.Name, grinds == null ? s.GrindFraction : grinds[index],
+                    s.Instruction, position, s.Action, angle, travel, s.StirToEnd, s.MinimumGrind,
+                    s.IsTeleportation, s.Amount, s.TargetHeat, remaining, s.GrindInterval, s.PositionTolerance, s.AdaptiveStir, s.QueueOnly));
+            }
+        }
+        return Fail();
+    }
+
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<WorldSnapshot,Dictionary<string,IngredientPathProfile>> ProfileMaps=new();
+    private static Dictionary<string,IngredientPathProfile> MakeProfiles(SearchRequest request)=>ProfileMaps.GetValue(request.World,BuildProfiles);
+    private static Dictionary<string, IngredientPathProfile> BuildProfiles(WorldSnapshot world)
+    {
+        var result = new Dictionary<string, IngredientPathProfile>(StringComparer.Ordinal);
+        foreach (var ingredient in world.Ingredients) result[ingredient.Id] = IngredientPathProfile.For(ingredient, 0);
+        return result;
+    }
+}

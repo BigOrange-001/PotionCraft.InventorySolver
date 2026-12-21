@@ -1,0 +1,38 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <AssemblyName>PotionCraft.InventorySolver</AssemblyName>
+    <RootNamespace>PotionCraftInventorySolver</RootNamespace>
+    <Description>Inventory-constrained multi-base potion solver (Water/Oil/Wine, rotation salts, crystals, vortex) with read-only game snapshots and native UGUI guidance.</Description>
+    <GameManagedDirectory>$(GameDirectory)\Potion Craft_Data\Managed</GameManagedDirectory>
+    <PluginDeployDirectory>$(GameDirectory)\BepInEx\plugins\PotionCraft.InventorySolver</PluginDeployDirectory>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\PotionCraft.InventorySolver.Core\PotionCraft.InventorySolver.Core.csproj" />
+    <Reference Include="BepInEx" HintPath="$(BepInExCoreDirectory)\BepInEx.dll" Private="false" />
+    <Reference Include="0Harmony" HintPath="$(BepInExCoreDirectory)\0Harmony.dll" Private="false" />
+    <Reference Include="PotionCraft.Scripts" HintPath="$(GameManagedDirectory)\PotionCraft.Scripts.dll" Private="false" />
+    <Reference Include="PotionCraft.Core" HintPath="$(GameManagedDirectory)\PotionCraft.Core.dll" Private="false" />
+    <Reference Include="PotionCraft.Settings" HintPath="$(GameManagedDirectory)\PotionCraft.Settings.dll" Private="false" />
+    <Reference Include="PotionCraft.SceneLoader" HintPath="$(GameManagedDirectory)\PotionCraft.SceneLoader.dll" Private="false" />
+    <Reference Include="PotionCraft.ManagerSystem" HintPath="$(GameManagedDirectory)\PotionCraft.ManagerSystem.dll" Private="false" />
+    <Reference Include="PotionCraft.InputSystem" HintPath="$(GameManagedDirectory)\PotionCraft.InputSystem.dll" Private="false" />
+    <Reference Include="UnityEngine" HintPath="$(GameManagedDirectory)\UnityEngine.dll" Private="false" />
+    <Reference Include="UnityEngine.CoreModule" HintPath="$(GameManagedDirectory)\UnityEngine.CoreModule.dll" Private="false" />
+    <Reference Include="UnityEngine.UIModule" HintPath="$(GameManagedDirectory)\UnityEngine.UIModule.dll" Private="false" />
+    <Reference Include="UnityEngine.TextRenderingModule" HintPath="$(GameManagedDirectory)\UnityEngine.TextRenderingModule.dll" Private="false" />
+    <Reference Include="UnityEngine.Physics2DModule" HintPath="$(GameManagedDirectory)\UnityEngine.Physics2DModule.dll" Private="false" />
+    <Reference Include="UnityEngine.InputLegacyModule" HintPath="$(GameManagedDirectory)\UnityEngine.InputLegacyModule.dll" Private="false" />
+    <Reference Include="UnityEngine.UI" HintPath="$(GameManagedDirectory)\UnityEngine.UI.dll" Private="false" />
+    <Reference Include="Unity.TextMeshPro" HintPath="$(GameManagedDirectory)\Unity.TextMeshPro.dll" Private="false" />
+    <Reference Include="Unity.InputSystem" HintPath="$(GameManagedDirectory)\Unity.InputSystem.dll" Private="false" />
+  </ItemGroup>
+  <Target Name="ValidateLocalReferences" BeforeTargets="ResolveReferences">
+    <Error Condition="!Exists('$(GameManagedDirectory)\PotionCraft.Scripts.dll')" Text="Set GameDirectory in the ignored Local.props file (see Local.props.example). Original PotionCraft.Scripts.dll is required." />
+    <Error Condition="!Exists('$(BepInExCoreDirectory)\BepInEx.dll')" Text="Set BepInExCoreDirectory to an existing BepInEx 5 Mono x64 core folder. Build never installs BepInEx." />
+  </Target>
+  <Target Name="DeployPlugin" AfterTargets="Build" Condition="'$(DeployToGame)' == 'true'">
+    <Error Condition="!Exists('$(GameDirectory)\BepInEx\core\BepInEx.dll')" Text="Deployment requires an already installed BepInEx 5 loader. No game files were copied." />
+    <MakeDir Directories="$(PluginDeployDirectory)" />
+    <Copy SourceFiles="$(TargetPath);$(TargetDir)PotionCraft.InventorySolver.Core.dll" DestinationFolder="$(PluginDeployDirectory)" SkipUnchangedFiles="true" />
+  </Target>
+</Project>

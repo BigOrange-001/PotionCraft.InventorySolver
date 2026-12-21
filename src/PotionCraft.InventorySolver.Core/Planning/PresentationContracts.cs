@@ -1,0 +1,83 @@
+using System;
+using System.Collections.Generic;
+using PotionCraftInventorySolver.Core.Model;
+
+namespace PotionCraftInventorySolver.Core.Planning;
+
+public enum SolverStatus
+{
+    NotStarted, Calculating, Tier3PlanReady, OrderPlanReady, Tier3Reached, BudgetExhaustedFallback, BudgetExhausted,
+    KnownImpossible, Unsupported, Cancelled, Unavailable, Stale
+}
+
+public enum RecipeAction { Ingredient, Stir, Pour, Collect, Teleport, Salt, Vortex, VortexPulse }
+
+public sealed class RecipeStep
+{
+    public RecipeStep(string ingredientId, string name, float grindFraction, string instruction, Point2? expectedPosition,
+        RecipeAction action = RecipeAction.Ingredient, float expectedAngle = 0, float travelDistance = 0, bool stirToEnd = true,
+        bool minimumGrind = false, bool isTeleportation = false, int amount = 1, float targetHeat = 0,
+        float? expectedRemainingPathLength = null, GrindInterval? grindInterval = null, float positionTolerance = 0.02f, bool adaptiveStir = false,
+        bool queueOnly = false)
+    {
+        IngredientId = ingredientId; Name = name; GrindFraction = grindFraction;
+        Instruction = instruction; ExpectedPosition = expectedPosition;
+        Action = action; ExpectedAngle = expectedAngle; TravelDistance = travelDistance; StirToEnd = stirToEnd;
+        MinimumGrind = minimumGrind; IsTeleportation = isTeleportation; Amount = amount; TargetHeat = targetHeat;
+        ExpectedRemainingPathLength = expectedRemainingPathLength;
+        GrindInterval = grindInterval; PositionTolerance = Math.Max(0.02f, positionTolerance);
+        AdaptiveStir = adaptiveStir;
+        QueueOnly = queueOnly;
+    }
+    public string IngredientId { get; }
+    public string Name { get; }
+    public float GrindFraction { get; }
+    public string Instruction { get; }
+    public Point2? ExpectedPosition { get; }
+    public RecipeAction Action { get; }
+    public float ExpectedAngle { get; }
+    public float TravelDistance { get; }
+    public bool StirToEnd { get; }
+    public bool MinimumGrind { get; }
+    public bool IsTeleportation { get; }
+    public int Amount { get; }
+    public float TargetHeat { get; }
+    public float? ExpectedRemainingPathLength { get; }
+    public GrindInterval? GrindInterval { get; }
+    public float PositionTolerance { get; }
+    public bool AdaptiveStir { get; }
+    public bool QueueOnly { get; }
+}
+
+public sealed class RecipePlan
+{
+    public RecipePlan(long snapshotSequence, string targetId, IEnumerable<RecipeStep> steps, string consumption, int predictedTier = 3,
+        float minimumHealth = 1, bool meetsOrder = true, int saltGrains = 0, bool usesVortex = false,
+        int goalTier = 3, int? mandatoryTier = null, GrindCertificate? grindCertificate = null,
+        MaterialCost? materialCost = null, OptimizationMode optimization = OptimizationMode.CostFirst)
+    {
+        SnapshotSequence = snapshotSequence; TargetId = targetId; Steps = Frozen.Copy(steps); Consumption = consumption;
+        PredictedTier = predictedTier; MinimumHealth = minimumHealth; MeetsOrder = meetsOrder;
+        SaltGrains = saltGrains; UsesVortex = usesVortex;
+        GoalTier = goalTier; MandatoryTier = mandatoryTier;
+        GrindCertificate = grindCertificate?.ForSteps(Steps); MaterialCost = materialCost; Optimization = optimization;
+        foreach (var step in Steps) { if (step.Action == RecipeAction.Ingredient) IngredientCount++; TravelDistance += step.TravelDistance; }
+    }
+    public long SnapshotSequence { get; }
+    public string TargetId { get; }
+    public IReadOnlyList<RecipeStep> Steps { get; }
+    public string Consumption { get; }
+    public int PredictedTier { get; }
+    public float MinimumHealth { get; }
+    public bool MeetsOrder { get; }
+    public int SaltGrains { get; }
+    public bool UsesVortex { get; }
+    public int GoalTier { get; }
+    public int? MandatoryTier { get; }
+    public bool IsFallback => PredictedTier != GoalTier;
+    public int IngredientCount { get; }
+    public float TravelDistance { get; }
+    public GrindCertificate? GrindCertificate { get; }
+    public MaterialCost? MaterialCost { get; }
+    public OptimizationMode Optimization { get; }
+}

@@ -1,0 +1,89 @@
+using System;
+using System.Threading;
+using System.Threading.Tasks;
+
+namespace PotionCraftInventorySolver.Core.Planning;
+
+public sealed class CompletedSearch
+{
+    public CompletedSearch(SearchRequest request, SearchOutcome outcome) { Request = request; Outcome = outcome; }
+    public SearchRequest Request { get; }
+    public SearchOutcome Outcome { get; }
+}
+
+// Driven from one owning thread. Replacement jobs wait for cancellation of the previous worker.
+public sealed class SearchSession : IDisposable
+{
+    private readonly RecipeRouteLibrary? _routes;
+    private readonly SearchRevision _revision = new SearchRevision();
+    private Task<CompletedSearch>? _task;
+    private CancellationTokenSource? _cancellation;
+    private SearchRequest? _queued, _running;
+    private SearchOptions? _options;
+    private BonusAwareSearch? _engine;
+    private SearchRequest? _retained;
+    private bool _queuedContinue;
+    private long _workerVersion;
+    private bool _disposed;
+    public SearchSession(RecipeRouteLibrary? routes = null) { _routes = routes; }
+    public bool IsRunning => _task != null || _queued != null;
+    public SearchRequest? ActiveRequest => _queued ?? (_workerVersion == _revision.Current ? _running : null);
+    public SearchRequest? RetainedRequest => _retained;
+
+    public bool TryContinue(SearchRequest request, SearchOptions options)
+    {
+        if (_disposed) throw new ObjectDisposedException(nameof(SearchSession));
+        if (IsRunning || _retained?.Revision != request.Revision || _engine?.RetainedRevision != request.Revision) return false;
+        _queued = _retained; _options = options; _queuedContinue = true; StartQueued(); return true;
+    }
+
+    public void Start(SearchRequest request, SearchOptions options)
+    {
+        if (_disposed) throw new ObjectDisposedException(nameof(SearchSession));
+        Cancel(); _queued = request; _options = options; StartQueued();
+    }
+    public void Cancel()
+    { _revision.Advance(); _queued = null; _options = null; _queuedContinue = false; _retained = null; _engine = null; _cancellation?.Cancel(); }
+    public void Stop()
+    {
+        if (_disposed) return;
+        _queued = null; _options = null; _queuedContinue = false; _cancellation?.Cancel();
+    }
+
+    public CompletedSearch? Poll()
+    {
+        if (_task == null) { StartQueued(); return null; }
+        if (!_task.IsCompleted) return null;
+        CompletedSearch? completed = null;
+        try { var value = _task.GetAwaiter().GetResult(); if (_workerVersion == _revision.Current) { completed = value; _retained = value.Request; } }
+        catch (OperationCanceledException)
+        {
+            if (_workerVersion == _revision.Current && _running != null && _engine?.RetainedRevision == _running.Revision) _retained = _running;
+        }
+        finally { _task = null; _running = null; _cancellation?.Dispose(); _cancellation = null; }
+        StartQueued(); return completed;
+    }
+    private void StartQueued()
+    {
+        if (_task != null || _queued == null || _disposed) return;
+        var request = _queued; var options = _options!; var expected = _revision.Current;
+        var continuing = _queuedContinue; var engine = continuing ? _engine! : new BonusAwareSearch(_routes);
+        _engine = engine; _queuedContinue = false;
+        _queued = null; _running = request; _cancellation = new CancellationTokenSource();
+        var cancellation = _cancellation.Token; _workerVersion = expected;
+        _task = Task.Run(() => new CompletedSearch(request, continuing ? engine.Continue(options, cancellation, _revision, expected) :
+            engine.Search(request, options, cancellation, _revision, expected)), cancellation);
+    }
+    public void Dispose()
+    {
+        if (_disposed) return;
+        Cancel(); _disposed = true;
+        if (_task == null) _cancellation?.Dispose();
+        else
+        {
+            var cancellation = _cancellation;
+            // Observe errors even if a scene is torn down before the next Poll.
+            _ = _task.ContinueWith(t => { _ = t.Exception; cancellation?.Dispose(); }, TaskScheduler.Default);
+        }
+    }
+}

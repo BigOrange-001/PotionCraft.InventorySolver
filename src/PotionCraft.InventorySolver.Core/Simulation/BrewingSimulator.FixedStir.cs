@@ -1,0 +1,146 @@
+using System;
+using PotionCraftInventorySolver.Core.Model;
+using PotionCraftInventorySolver.Core.Geometry;
+
+namespace PotionCraftInventorySolver.Core.Simulation;
+
+public sealed partial class BrewingSimulator
+{
+    // One cold stroke. Carry each collider's previous contact geometrically, not
+    // by zone type: leaving one patch and entering another is not a Stay event.
+    public StirResult StirPhysical(Point2 start, Polyline path, float angle, float health,
+        Action? checkpoint = null, Action<float, Point2, float>? observe = null, float? arcPerTick = null, float? fixedDeltaTime = null)
+    {
+        var tick = arcPerTick ?? (_settings.ColdStirArc > 0 ? _settings.ColdStirArc : ReferenceStirArc);
+        if (!float.IsFinite(tick) || tick < .0001f) throw new ArgumentOutOfRangeException(nameof(arcPerTick));
+        if (health <= 0) return new StirResult(false, start, health, health, "生命值已耗尽");
+        // MoveUsingSpoonStirring enqueues input. DeleteSegmentsFromPath consumes
+        // a fraction of that queue each FixedUpdate, including the coast after release.
+        var dt = fixedDeltaTime ?? _settings.FixedDeltaTime;
+        if (!float.IsFinite(dt) || dt <= 0) throw new ArgumentOutOfRangeException(nameof(fixedDeltaTime));
+        var drain = Math.Min(1, dt / .05f);
+        var queued = 0f;
+        var offset = _settings.Offset.Rotate(angle);
+        var deletion = _settings.SwampPathDeletion;
+        var ratio = _settings.SwampSpeed / (1 - deletion);
+        var maxStep = tick * Math.Max(1, ratio);
+        var guard = _settings.Radius + _settings.Clearance;
+        var reach = _settings.Radius + Math.Max(_settings.Clearance, _settings.BoxSkin);
+        var origin = path.Points[0];
+        var pos = start;
+        var priorCenter = pos + offset;
+        var lost = default(Point2);
+        var cursor = 0f;
+        var minimum = health;
+        var cache = default(Bounds2);
+        var frame = 0;
+        var active = ActiveZones.None;
+        while (cursor < path.Length)
+        {
+            if ((frame++ & 31) == 0)
+            {
+                _cancellation.ThrowIfCancellationRequested();
+                checkpoint?.Invoke();
+            }
+            var center = pos + offset;
+            if (frame == 1 || !cache.Contains(center))
+            {
+                cache = Bounds2.Segment(center, center).Expand(.5f);
+                _index.Query(cache.Expand(reach + maxStep), _nearby, _seen);
+            }
+
+            var swamp = false;
+            if (deletion > 0 && cursor > 0)
+                foreach (var zone in _nearby)
+                {
+                    if (zone.Kind != ZoneKind.Swamp) continue;
+                    var radius = ContactRadius(zone);
+                    if (!zone.IntersectsCircle(center, radius) || !zone.IntersectsCircle(priorCenter, radius)) continue;
+                    swamp = true;
+                    SwampFrames++;
+                    break;
+                }
+            var left = path.Length - cursor;
+            queued = Math.Min(left, queued + tick * (swamp ? ratio : 1));
+            // The probe flushes the last <= .001 arc through the original hint handler.
+            var consumed = queued <= .001f ? queued : queued * drain;
+            queued -= consumed;
+            var stop = consumed >= left ? path.Length : Math.Min(path.Length, cursor + consumed);
+            if (!(stop > cursor)) return new StirResult(false, pos, health, minimum, "该帧搅拌无路径进展");
+            var next = path.AtDistance(stop);
+            // Use the absolute path point outside swamps to avoid accumulating
+            // rounding errors across thousands of additions.
+            var rawTarget = start + (next - origin) - lost;
+            var end = _settings.UseTriggerUpdates
+                ? IndicatorUpdate.StirPosition(pos, rawTarget, swamp, deletion)
+                : swamp ? pos + (rawTarget - pos) * (1 - deletion) : rawTarget;
+            if (swamp) lost += rawTarget - end;
+            var target = end + offset;
+            if (!_map.Bounds.Contains(center, guard) || !_map.Bounds.Contains(target, guard))
+                return new StirResult(false, pos, health, minimum, "地图边界");
+
+            // With one fixed sample per Update, the next UpdateHealth sees the
+            // displacement just committed here. Stay registers immediately. Exit
+            // queues removal; the general collection can still see it this Update.
+            var contacts = ActiveZones.None;
+            _hits.Clear();
+            var swept = Bounds2.Segment(center, target);
+            foreach (var zone in _nearby)
+            {
+                if (zone.Kind == ZoneKind.Swamp) continue;
+                var hard = zone.Kind == ZoneKind.ForcefieldEdge || zone.Kind == ZoneKind.Excluded;
+                var r = hard ? guard : ContactRadius(zone);
+                if (!hard && _settings.UseTriggerUpdates)
+                {
+                    if (zone.IntersectsCircle(center, r) && zone.IntersectsCircle(target, r))
+                    {
+                        if (zone.Kind == ZoneKind.Strong) contacts |= ActiveZones.Strong;
+                        if (zone.Kind == ZoneKind.Weak) contacts |= ActiveZones.Weak;
+                        if (zone.Kind == ZoneKind.Heal) contacts |= ActiveZones.Heal;
+                    }
+                    continue;
+                }
+                if (swept.Expand(r).Overlaps(zone.Bounds)) zone.Intersections(center, target, r, _hits);
+            }
+            var distance = pos.DistanceTo(end);
+            var depletedAt = 1f;
+            TravelResult motion;
+            if (_settings.UseTriggerUpdates && _hits.Count == 0)
+            {
+                var flags = active | contacts;
+                active = contacts;
+                if ((flags & ActiveZones.Strong) != 0) StrongIntervals++;
+                var hp = IndicatorUpdate.Health(_settings, health, distance, flags);
+                motion = new TravelResult(hp > 0, hp, Math.Min(health, hp),
+                    hp > 0 ? "" : "\u5371\u9669\u533a\u751f\u547d\u503c\u4e0d\u8db3");
+            }
+            else if (_hits.Count == 0) motion = MoveContactFree(distance, health);
+            else
+            {
+                _cuts.Clear();
+                _cuts.Add(0);
+                _cuts.Add(1);
+                motion = IntegrateHits(health, distance, out depletedAt);
+            }
+            // Stop at the first zero crossing within a subinterval. Do not
+            // attribute the rest of this tick to a bottle that already died.
+            if (!motion.Success && motion.Health <= 0)
+            {
+                end = pos + (end - pos) * depletedAt;
+                observe?.Invoke(cursor + (stop - cursor) * depletedAt, end, 0);
+                return new StirResult(false, end, 0, 0, motion.Reason);
+            }
+            minimum = Math.Min(minimum, motion.Minimum);
+            health = motion.Health;
+            observe?.Invoke(stop, end, health);
+            if (!motion.Success) return new StirResult(false, end, health, minimum, motion.Reason);
+            priorCenter = center;
+            pos = end;
+            cursor = stop;
+        }
+        return new StirResult(true, pos, health, minimum);
+    }
+
+    private float ContactRadius(ZoneShape zone) => _settings.Radius +
+        (zone.Shape == 1 && zone.Radius == 0 ? _settings.BoxSkin : 0);
+}

@@ -1,0 +1,7 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <AssemblyName>PotionCraft.InventorySolver.Core</AssemblyName>
+    <RootNamespace>PotionCraftInventorySolver.Core</RootNamespace>
+    <Description>Game-independent snapshots and presentation contracts for Inventory Solver.</Description>
+  </PropertyGroup>
+</Project>

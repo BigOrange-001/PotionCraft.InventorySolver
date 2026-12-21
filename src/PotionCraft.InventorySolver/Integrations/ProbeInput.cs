@@ -1,0 +1,87 @@
+using System;
+using System.Collections.Generic;
+using PotionCraftInventorySolver.Core.Model;
+using PotionCraftInventorySolver.Core.Simulation;
+
+namespace PotionCraftInventorySolver.Integrations;
+
+internal static class ProbeInput
+{
+    // Stored vortex names include a Unity instance id. Only a unique physical
+    // contact with the recorded destination can be rebound to a new scene.
+    internal static string ResolveVortex(IEnumerable<VortexDefinition> vortexes, Point2 center, float radius, Point2 exit)
+    {
+        string? id = null;
+        foreach (var v in vortexes)
+        {
+            if (!(center.DistanceTo(v.ColliderCenter) <= radius + v.ColliderRadius &&
+                  exit.DistanceTo(v.ExitCenter) <= .025f)) continue;
+            if (id != null) throw new InvalidOperationException("漩涡入口与出口匹配不唯一");
+            id = "vortex:" + v.Id;
+        }
+        return id ?? throw new InvalidOperationException("当前地图上没有匹配的漩涡入口与出口");
+    }
+
+    // DeleteSegmentsFromPath_FixedUpdate stops when the only normal
+    // hint has no segment. Its cached Length may still have roundoff.
+    internal static bool PathConsumed(int hints, int points, bool teleport) =>
+        hints == 0 || (hints == 1 && !teleport && points <= 1);
+
+    internal static float StirSpeed(float normal, bool swamp, float multiplier, float deletion)
+    {
+        if (!swamp) return normal;
+        if (!(multiplier > 0 && deletion >= 0 && deletion < 1))
+            throw new InvalidOperationException("原版沼泽参数异常");
+        return normal * (multiplier / (1 - deletion));
+    }
+
+    internal static bool NeedsSalt(int requested, int delivered, int stockDelta, int usedDelta)
+    {
+        if (requested <= 0 || delivered < 0 || delivered > requested ||
+            delivered != stockDelta || delivered != usedDelta)
+            throw new InvalidOperationException("盐库存与锅内用量不一致，已停止加盐");
+        return delivered < requested;
+    }
+
+    internal static float StirInput(float left, float queued, float speed, float dt, float cap)
+    {
+        if (!(speed > 0 && dt > 0 && cap > 0) || !float.IsFinite(left + queued + speed + dt + cap))
+            throw new InvalidOperationException("搅拌输入不可用");
+        return Math.Min(cap, Math.Max(0, left - queued) / (speed * dt));
+    }
+
+    // The vanilla ladle can have a nonzero floor even at nearly zero input.
+    // Choose between stopping and one last native tick by absolute residual.
+    internal static float PourInput(float remaining, Func<float, float> arc)
+    {
+        if (!float.IsFinite(remaining)) throw new InvalidOperationException("倒液余量异常");
+        if (remaining <= .00002f) return 0;
+        var input = Invert(remaining, arc, .7f);
+        if (input > 0) return input;
+        const float smallest = .00001f;
+        var unit = arc(smallest);
+        if (!float.IsFinite(unit) || unit <= 0) throw new InvalidOperationException("倒液曲线无有效步长");
+        return Math.Abs(unit - remaining) < remaining ? smallest : 0;
+    }
+
+    // Invert a monotonic native input curve, bounded by the largest legal single input.
+    internal static float Invert(float desired, Func<float, float> output, float cap)
+    {
+        if (!float.IsFinite(desired) || desired < 0 || !(cap > 0)) throw new ArgumentOutOfRangeException(nameof(desired));
+        if (desired == 0) return 0;
+        var ceiling = output(cap);
+        if (!float.IsFinite(ceiling) || ceiling <= 0) throw new InvalidOperationException("原版输入曲线不可用");
+        if (desired >= ceiling) return cap;
+        var lo = 0f;
+        var hi = cap;
+        for (var i = 0; i < 24; i++)
+        {
+            var mid = (lo + hi) * .5f;
+            var value = output(mid);
+            if (!float.IsFinite(value)) throw new InvalidOperationException("原版输入曲线读数无效");
+            if (value > desired) hi = mid;
+            else lo = mid;
+        }
+        return lo;
+    }
+}

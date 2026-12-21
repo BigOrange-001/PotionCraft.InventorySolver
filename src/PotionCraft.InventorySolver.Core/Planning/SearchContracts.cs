@@ -1,0 +1,221 @@
+using System;
+using System.Collections.Generic;
+using System.Threading;
+using PotionCraftInventorySolver.Core.Geometry;
+using PotionCraftInventorySolver.Core.Model;
+using PotionCraftInventorySolver.Core.Simulation;
+
+namespace PotionCraftInventorySolver.Core.Planning;
+
+public sealed class PathSamplingCache
+{
+    public PathSamplingCache(int prefixKey, IEnumerable<Point2> points) { PrefixKey = prefixKey; Path = new Polyline(points); }
+    public int PrefixKey { get; }
+    public Polyline Path { get; }
+}
+
+public sealed class RotationSaltSettings
+{
+    public static readonly RotationSaltSettings None = new RotationSaltSettings("", "", 0, "", "", 0);
+    public RotationSaltSettings(string sunId, string sunName, float sunDeltaDegrees, string moonId, string moonName, float moonDeltaDegrees)
+    {
+        SunId = sunId; SunName = sunName; SunDeltaDegrees = sunDeltaDegrees;
+        MoonId = moonId; MoonName = moonName; MoonDeltaDegrees = moonDeltaDegrees;
+    }
+    public string SunId { get; }
+    public string SunName { get; }
+    public float SunDeltaDegrees { get; }
+    public string MoonId { get; }
+    public string MoonName { get; }
+    public float MoonDeltaDegrees { get; }
+}
+
+public sealed class PendingSegment
+{
+    public PendingSegment(Polyline path, bool isTeleportation)
+    {
+        Path = path; IsTeleportation = isTeleportation;
+    }
+    public Polyline Path { get; }
+    public bool IsTeleportation { get; }
+}
+
+public sealed class IngredientDefinition
+{
+    public IngredientDefinition(string id, string name, IEnumerable<CubicSegment> curves, float spacing, float ungroundFraction,
+        IEnumerable<Point2>? nativePoints = null, Point2? axisX = null, Point2? axisY = null, IEnumerable<PathSamplingCache>? caches = null,
+        bool isTeleportation = false)
+    { Id = id; Name = name; Curves = Frozen.Copy(curves); Spacing = spacing; UngroundFraction = ungroundFraction;
+        NativePoints = nativePoints == null ? null : new Polyline(nativePoints); AxisX = axisX ?? new Point2(1, 0); AxisY = axisY ?? new Point2(0, 1);
+        Caches = Frozen.Copy(caches ?? Array.Empty<PathSamplingCache>()); IsTeleportation = isTeleportation; }
+    public string Id { get; }
+    public string Name { get; }
+    public IReadOnlyList<CubicSegment> Curves { get; }
+    public float Spacing { get; }
+    public float UngroundFraction { get; }
+    public Polyline? NativePoints { get; }
+    public Point2 AxisX { get; }
+    public Point2 AxisY { get; }
+    public IReadOnlyList<PathSamplingCache> Caches { get; }
+    public bool IsTeleportation { get; }
+}
+
+public sealed class WorldSnapshot
+{
+    public WorldSnapshot(MapGeometry map, PhysicsSettings physics, TierRules tiers, IEnumerable<IngredientDefinition> ingredients,
+        Point2 basePosition, float baseAngle, float pourDegreesPerUnit, RotationSaltSettings? salts = null)
+    { Map = map; Physics = physics; Tiers = tiers; Ingredients = Frozen.Copy(ingredients); BasePosition = basePosition;
+        BaseAngle = baseAngle; PourDegreesPerUnit = pourDegreesPerUnit; Salts = salts ?? RotationSaltSettings.None; }
+    public MapGeometry Map { get; }
+    public SpatialHash SpatialIndex=>Map.SpatialIndex;
+    public MapFieldAtlas FieldAtlas=>Map.FieldAtlas;
+    public void PrepareStaticGeometry(){_ = SpatialIndex;_ = FieldAtlas;_ = MapObstacleGrid.ForWorld(this);}
+    public PhysicsSettings Physics { get; }
+    public TierRules Tiers { get; }
+    public IReadOnlyList<IngredientDefinition> Ingredients { get; }
+    public Point2 BasePosition { get; }
+    public float BaseAngle { get; }
+    public float PourDegreesPerUnit { get; }
+    public RotationSaltSettings Salts { get; }
+}
+
+public sealed class SearchRequest
+{
+    public SearchRequest(WorldSnapshot world, GameSnapshot snapshot, EffectTarget target, float contactRadius, Polyline remainingPath,
+        bool rotatePathOnPour, bool respectOrder, string revision, bool allowRotationSalts = true, bool allowVortex = SearchPolicy.AllowVortexByDefault,
+        IEnumerable<PendingSegment>? pendingSegments = null, OptimizationMode optimization = OptimizationMode.CostFirst,
+        IEnumerable<string>? selectedBonuses = null, int maxTargetTier = 3, CompoundSpec? compound = null)
+    {
+        World = world; Snapshot = snapshot; Target = target; ContactRadius = contactRadius; RemainingPath = remainingPath;
+        RotatePathOnPour = rotatePathOnPour; RespectOrder = respectOrder; Revision = revision;
+        AllowRotationSalts = allowRotationSalts; AllowVortex = allowVortex;
+        Optimization = optimization;
+        SelectedBonuses = Frozen.Copy(selectedBonuses ?? Array.Empty<string>());
+        Compound = compound; MaxTargetTier = TargetTierPolicy.NormalizeCap(maxTargetTier);
+        PendingSegments = pendingSegments != null
+            ? Frozen.Copy(pendingSegments)
+            : (remainingPath.Length > 0.0001f ? Frozen.Copy(new[] { new PendingSegment(remainingPath, false) }) : Frozen.Copy(Array.Empty<PendingSegment>()));
+    }
+    public WorldSnapshot World { get; }
+    public GameSnapshot Snapshot { get; }
+    public EffectTarget Target { get; }
+    public float ContactRadius { get; }
+    public Polyline RemainingPath { get; }
+    public bool RotatePathOnPour { get; }
+    public bool RespectOrder { get; }
+    public string Revision { get; }
+    public bool AllowRotationSalts { get; }
+    public bool AllowVortex { get; }
+    public IReadOnlyList<PendingSegment> PendingSegments { get; }
+    public OptimizationMode Optimization { get; }
+    public IReadOnlyList<string> SelectedBonuses { get; }
+    public CompoundSpec? Compound { get; }
+    public int MaxTargetTier { get; }
+}
+
+public sealed class SearchOptions
+{
+    public SearchOptions(double budgetSeconds = 2, int beamWidth = 64, int maxIngredients = 15, bool enableEnhancedActions = true,
+        SearchLane lane = SearchLane.General, SharedParetoPool? sharedPool = null, OneStepCapture? capture = null,
+        RouteSearchGuidance? guidance = null, string? ingredientFamily = null, double goldLimit = double.PositiveInfinity)
+    {
+        if (double.IsNaN(goldLimit) || goldLimit < 0) throw new ArgumentOutOfRangeException(nameof(goldLimit));
+        BudgetSeconds = budgetSeconds; BeamWidth = beamWidth; MaxIngredients = maxIngredients; EnableEnhancedActions = enableEnhancedActions;
+        Lane = lane; SharedPool = sharedPool; Capture = capture ?? guidance?.Capture; Guidance = guidance; IngredientFamily = ingredientFamily;
+        GoldLimit = goldLimit;
+    }
+    public RouteSearchGuidance? Guidance { get; }
+    public string? IngredientFamily { get; }
+    public double GoldLimit { get; }
+    public OneStepCapture? Capture { get; }
+    public SearchLane Lane { get; }
+    public SharedParetoPool? SharedPool { get; }
+    public double BudgetSeconds { get; }
+    public int BeamWidth { get; }
+    public int MaxIngredients { get; }
+    public bool EnableEnhancedActions { get; }
+    // BeamWidth is retained as an API-compatible effort setting; there is no beam truncation.
+    public int BucketCapacity => Math.Max(4, Math.Min(8, BeamWidth / 32));
+    public int MaxOpenStates => Math.Max(2048, BeamWidth * 256);
+}
+
+public sealed class SearchDiagnostics
+{
+    public double PotentialMilliseconds { get; internal set; }
+    public int PotentialCells { get; internal set; }
+    public int PotentialSeeds { get; internal set; }
+    public bool PotentialComplete { get; internal set; }
+    public int Templates { get; internal set; }
+    public long LightExpandedNodes { get; internal set; }
+    public int CountPriceSeeds { get; internal set; }
+    public long RepricedSeedStates { get; internal set; }
+    public long EnhancedExpandedNodes { get; internal set; }
+    public double? EnhancedStartSeconds { get; internal set; }
+    public double StageOneBestGold { get; internal set; } = double.PositiveInfinity;
+    public long GoldBoundPrunes { get; internal set; }
+    public long SaltBoundPrunes { get; internal set; }
+    public long VortexPathQueries { get; internal set; }
+    public long VortexPrefixCandidates { get; internal set; }
+    public long VortexSimulations { get; internal set; }
+    public long VortexCacheHits { get; internal set; }
+    public long ExpandedNodes { get; internal set; }
+    public long GeneratedNodes { get; internal set; }
+    public long DeduplicatedNodes { get; internal set; }
+    public int OpenHighWater { get; internal set; }
+    public int WeightChanges { get; internal set; }
+    public int PolishRuns { get; internal set; }
+    public int ResumedSlices { get; internal set; }
+    public int RejectedIntervals { get; internal set; }
+    public int DeferredProofs { get; internal set; }
+    public double ValidationMilliseconds { get; internal set; }
+    public int LandmarkSteps { get; internal set; }
+    public int MaterialFamilies { get; internal set; }
+    public int ImprovementProbes { get; internal set; }
+    public long TransferredProbeStates { get; internal set; }
+    public long IntermediateStops { get; internal set; }
+    public long VortexTransitions { get; internal set; }
+    public int OrderRefinements { get; internal set; }
+    public int RejectedReplays { get; internal set; }
+    public bool PotentialCacheHit { get; internal set; }
+    internal SearchDiagnostics Copy() => (SearchDiagnostics)MemberwiseClone();
+    public double? FirstCandidateSeconds { get; internal set; }
+    public double? FirstGoalSeconds { get; internal set; }
+}
+
+public sealed class SearchCandidate
+{
+    public SearchCandidate(RecipePlan plan, Point2 position, float angle, float power)
+    { Plan = plan; Position = position; Angle = angle; Power = power; }
+    public RecipePlan Plan { get; }
+    public Point2 Position { get; }
+    public float Angle { get; }
+    public float Power { get; }
+}
+
+public sealed class SearchOutcome
+{
+    public SearchOutcome(SolverStatus status, string detail, IEnumerable<SearchCandidate> candidates, long expanded, int depth, double seconds,
+        SearchDiagnostics? diagnostics = null, SearchRequest? validationRequest = null, bool bonusFallback = false)
+    { Status = status; Detail = detail; Candidates = Frozen.Copy(candidates); Expanded = expanded; Depth = depth; Seconds = seconds; Diagnostics = diagnostics?.Copy();
+        ValidationRequest = validationRequest; BonusFallback = bonusFallback; }
+    public SolverStatus Status { get; }
+    public string Detail { get; }
+    public IReadOnlyList<SearchCandidate> Candidates { get; }
+    public long Expanded { get; }
+    public int Depth { get; }
+    public double Seconds { get; }
+    public SearchDiagnostics? Diagnostics { get; }
+    public SearchRequest? ValidationRequest { get; }
+    public bool BonusFallback { get; }
+}
+
+// A semantic revision changes only when captured game state or the selected objective changes.
+// A new polling sequence alone never expires a job.
+public sealed class SearchRevision
+{
+    private long _version;
+    public long Current => Interlocked.Read(ref _version);
+    public long Advance() => Interlocked.Increment(ref _version);
+    public void Check(long expected, CancellationToken cancellation)
+    { cancellation.ThrowIfCancellationRequested(); if (Current != expected) throw new OperationCanceledException("Snapshot expired.", cancellation); }
+}
