@@ -194,6 +194,13 @@ for (var i = 0; i < 512; i++)
 }
 
 var east = Herb("east", 4, 0);
+{
+    var far=Make(new[]{Herb("tiny",1,0)},new(26,0),stock:26);
+    var opt=new SearchBudget(2).Options(0,0);
+    var plan=Probe(far,opt.MaxIngredients);
+    Check(plan?.Plan.IngredientCount==26 && new SharedParetoPool().Publish(far,plan),
+        "limited inventory may need more than 24 paid ingredients");
+}
 var up = Herb("up", 0, 4);
 var diagonal = Make(new[] { east, up }, new(2.31f, 2.79f));
 var hit = Probe(diagonal, 2);
@@ -243,6 +250,18 @@ var portal = new VortexDefinition("one", new(2.27f,0), new(2.27f,0), .25f, new(1
     new Polyline(new Point2[] { default, new(8.73f,0) }));
 Check(Probe(Make(new[]{east}, new(10,0), portals:new[]{portal}), 1)?.Plan.UsesVortex == true,
     "one-ingredient portal exit and pour");
+{
+    var gate=new VortexDefinition("rim",new(6,0),new(6,0),1.9f,new(18,-4),
+        new Polyline(new Point2[]{default,new(12,-4)}));
+    var wall=ZoneShape.Box(ZoneKind.Excluded,new(7.3f,1.1f),new(1,0),new(0,1),new(.68f,1.1f));
+    var r=Make(new[]{Herb("over",6,1.7f,.999f,true)},gate.ExitCenter,walls:new[]{wall},portals:new[]{gate});
+    var sim=new BrewingSimulator(r.World.Map,r.World.Physics,allowVortex:true,useAtlas:false);
+    Check(!sim.SimulateVortex(gate,new(6,1.7f),0,1,.45f,out _).Success,"rim blocks uninterrupted heating");
+    var via=Probe(r,1);
+    Check(via?.Plan.Steps.Count(s=>s.Action==RecipeAction.VortexArc)>=2 &&
+        via.Plan.Steps.Count(s=>s.Action==RecipeAction.Pour)>=2 && via.Plan.IngredientCount==1,
+        "alternate heating and radial pulls around a blocked rim for one ingredient");
+}
 {
     var gates=new[]{
         new VortexDefinition("first",new(.8f,0),new(.8f,0),.21f,new(9,5),

@@ -107,6 +107,9 @@ internal sealed partial class ReachabilitySearch
                 arc.Health,angle,pivot.Depth,pivot.Tail);
         }
         if (tail == null) return pivot;
+        if (_request.RotatePathOnPour && Math.Abs(pivot.Angle-angle)>1e-6f)
+            tail=tail.Rotate(pivot.Angle-angle);
+        angle=pivot.Angle;
         var last = RecipeReplay.Stir(_world.Physics,_routing,pivot.Position,tail,angle,pivot.Health,Check);
         if (!last.Success || !_sim.InitialPositionAllowed(last.EndPosition)) return null;
         var stir = new RecipeStep(m!.Id,m.Path.Definition.Name,0,"继续搅拌剩余路径",
@@ -119,11 +122,65 @@ internal sealed partial class ReachabilitySearch
     {
         if (!_sim.InitialPositionAllowed(vortex.ExitCenter) ||
             _sim.TouchingVortex(parent.Position, parent.Angle, -.0001f) != vortex) return null;
-        var step = PortalStep(vortex, parent.Angle);
-        _stats.VortexSimulations++;
-        var travel = _sim.SimulateVortex(vortex, parent.Position, parent.Angle, parent.Health, step.TargetHeat, out _);
-        if (!travel.Success) return null;
-        return new Prefix(vortex.ExitCenter, Append(parent.Steps, step), parent.Used,
-            parent.Cost, travel.Health, parent.Angle, parent.Depth,parent.Tail);
+        for (;;)
+        {
+            Check();
+            var step = PortalStep(vortex, parent.Angle);
+            _stats.VortexSimulations++;
+            var travel = _sim.SimulateVortex(vortex, parent.Position, parent.Angle, parent.Health,
+                step.TargetHeat, out var flown,checkpoint:Check);
+            if (travel.Success)
+                return new Prefix(vortex.ExitCenter, Append(parent.Steps, step), parent.Used,
+                    parent.Cost, travel.Health, parent.Angle, parent.Depth,parent.Tail);
+            if (_lane.Count>1 && _lane.Index%3==2) return null;
+            var next=ContractSpiral(parent,vortex,flown);
+            if (next==null) return null;
+            parent=next;
+        }
+    }
+
+    // A failed spiral gives a bound on safe travel. Rotate towards the far
+    // side of the entry disk, then project the centre onto the water ray.
+    // Every accepted cycle strictly contracts the radius. The length of the
+    // recipe follows from physical progress, independent of ingredient count.
+    private Prefix? ContractSpiral(Prefix parent,VortexDefinition vortex,float flown)
+    {
+        var center=vortex.EntryCenter;
+        var at=parent.Position;
+        var radial=at-center;
+        var radius=radial.Length;
+        if (radius<.14f || _world.Physics.Vortex.SpiralThetaPower!=1) return null;
+        var away=center-_world.BasePosition;
+        if (away.Length<.01f) return null;
+        var theta=MathF.Atan2(Point2.Cross(away,radial),Point2.Dot(away,radial));
+        if (theta<0) theta+=MathF.PI*2;
+        var limit=Math.Max(0,flown-.09f);
+        if (PredictArc(at,vortex,theta,out _,out var alignment))
+            limit=Math.Min(limit,alignment);
+        var direct=Point2.Dot(radial,away)/away.Length;
+        if (direct>radius*.96f) limit=0;
+        // Try a stop on the safe side of the last contact. Earlier stops
+        // are useful when the predicted chord is itself blocked by bones.
+        for (float arc=limit; ;arc*=.63f)
+        {
+            Check();
+            bool skip=arc<.055f;
+            var pivot=skip ? parent : Bend(new Edge(parent,null,0,default,vortex,0,arc,false),vortex);
+            if (pivot!=null)
+            {
+                var ray=_world.BasePosition-pivot.Position;
+                if (ray.Length<.001f) return null;
+                ray/=ray.Length;
+                var pull=Point2.Dot(center-pivot.Position,ray);
+                if (pull>.035f)
+                {
+                    var end=pivot.Position+ray*(pull-.012f);
+                    if (end.DistanceTo(center)<radius-.03f &&
+                        Pull(pivot,end) is { } next && _sim.TouchingVortex(end,next.Angle,-.012f)==vortex)
+                        return next;
+                }
+            }
+            if (skip) return null;
+        }
     }
 }

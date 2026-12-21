@@ -26,7 +26,7 @@ using var process = Process.GetCurrentProcess();
 var startCpu = process.TotalProcessorTime;
 var engine = new CooperativeSearchEngine(routes: null);
 var budget = new SearchBudget((int)seconds,segmented,memory);
-var opts = segmented ? budget.Options(0,0) : new SearchOptions(seconds, beamWidth:192, maxIngredients:24, workers:workers,
+var opts = segmented ? budget.Options(0,0) : new SearchOptions(seconds, beamWidth:192, maxIngredients:budget.Options(0,0).MaxIngredients, workers:workers,
     memoryMiB:memory, enableReachability:true, enableHybridAStar:false);
 var watch = Stopwatch.StartNew();
 var result = engine.Search(request, opts);

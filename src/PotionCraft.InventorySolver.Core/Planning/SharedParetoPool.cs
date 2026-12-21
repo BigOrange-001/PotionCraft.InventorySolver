@@ -8,11 +8,12 @@ namespace PotionCraftInventorySolver.Core.Planning;
 public sealed class SharedParetoPool
 {
     private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<PotionCraftInventorySolver.Core.Model.GameSnapshot,MaterialCostLedger> Ledgers=new();
-    internal const int MaxCount = 24;
+    // This bounds paid ingredient slots, never pours, spins, or heating.
+    internal const int MaxCount = 64;
     internal Action<SearchCandidate>? OnPublish { get; set; }
     private readonly SearchCandidate?[] _best = new SearchCandidate?[MaxCount + 1];
     // Tier III is maximal. Its verified cost at each count can only fall.
-    // Cache prefix minima on publication instead of scanning 25 volatile
+    // Cache prefix minima on publication instead of scanning volatile
     // references for every proposed edge. This state belongs to one pool.
     private readonly double[] _tierThree = new double[MaxCount+1];
     public SharedParetoPool() => Array.Fill(_tierThree,double.PositiveInfinity);
