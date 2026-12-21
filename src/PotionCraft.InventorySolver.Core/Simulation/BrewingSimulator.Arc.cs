@@ -9,6 +9,23 @@ public static class VortexArcControl
 {
     public const float Tolerance = .00065f;
     public const float MaxDrive = .0082f;
+    // Close the loop on the measured tangent at the end of a turn.
+    // A fixed travel distance amplifies an earlier radial error on a
+    // long spiral. Never reverse or change the indicator position. The
+    // raw odometer independently bounds the extra travel on noisy frames.
+    public static float ToMarker(Point2 previous,Point2 current,Point2? marker,float raw)
+    {
+        const float margin=.105f;
+        if (marker==null || raw>.13f || raw<=-margin) return raw;
+        var motion=current-previous;
+        var length=motion.Length;
+        if (length<.00001f) return raw;
+        var to=marker.Value-current;
+        if (Point2.Dot(to,to)>.24f*.24f) return raw;
+        var projected=Point2.Dot(to,motion)/length;
+        return Math.Clamp(projected,raw-margin,raw+margin);
+    }
+
     public static float HeatFor(VortexSettings settings, float remaining, float dt)
     {
         if (!(remaining > Tolerance) || !(dt > 0) || !(settings.MovementSpeed > 0)) return 0;
@@ -30,18 +47,19 @@ public sealed partial class BrewingSimulator
     // Walk the same feedback controller as the automatic driver. It may stop
     // inside a swirl but may not silently turn an arc into a portal flight.
     public StirResult FollowArc(VortexDefinition vortex, Point2 position, float angle, float health, float distance,
-        Func<int,float>? renderDelta = null, Action? check = null, bool coolBeforeMotion = false)
+        Func<int,float>? renderDelta = null, Action? check = null, bool coolBeforeMotion = false,Point2? marker=null)
     {
         var minimum = health;
         var offset = _settings.Offset.Rotate(angle);
         var remaining = distance;
+        var commanded=distance;
         var reach = vortex.ColliderRadius + _settings.Radius;
         if (!_allowVortex || !float.IsFinite(distance) || distance <= VortexArcControl.Tolerance ||
             TouchingVortex(position, angle, 0) != vortex)
             return new StirResult(false, position, health, minimum, "Arc entry");
         var last = renderDelta?.Invoke(0) ?? VortexPulsePhysics.DefaultFrame;
         var stalled = 0;
-        for (int frame=0; remaining > VortexArcControl.Tolerance; frame++)
+        for (int frame=0; commanded > VortexArcControl.Tolerance; frame++)
         {
             if ((frame & 31) == 0) { _cancellation.ThrowIfCancellationRequested(); check?.Invoke(); }
             if (position.DistanceTo(vortex.EntryCenter) < .005f ||
@@ -49,7 +67,7 @@ public sealed partial class BrewingSimulator
                 return new StirResult(false, position, health, minimum, "Arc left vortex");
             var dt = renderDelta?.Invoke(frame+1) ?? VortexPulsePhysics.DefaultFrame;
             if (!(dt >= .0001f && dt <= .25f)) throw new ArgumentOutOfRangeException(nameof(renderDelta));
-            var heat = VortexArcControl.HeatFor(_settings.Vortex, remaining, last);
+            var heat = VortexArcControl.HeatFor(_settings.Vortex, commanded, last);
             if (coolBeforeMotion) heat = Math.Max(0, heat - VortexPulsePhysics.Cooling*dt);
             var next = VortexUpdate(_settings.Vortex, vortex.EntryCenter, position, heat, dt);
             var traveled = next.DistanceTo(position);
@@ -59,6 +77,7 @@ public sealed partial class BrewingSimulator
             health = motion.Health;
             stalled = traveled < .00001f ? stalled+1 : 0;
             remaining -= traveled;
+            commanded=VortexArcControl.ToMarker(position,next,marker,remaining);
             position = next;
             last = dt;
         }

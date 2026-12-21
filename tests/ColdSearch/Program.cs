@@ -24,6 +24,8 @@ ThreadPool.GetMinThreads(out var threads, out var io);
 ThreadPool.SetMinThreads(Math.Max(threads, workers), io);
 using var process = Process.GetCurrentProcess();
 var startCpu = process.TotalProcessorTime;
+var startAllocated=GC.GetTotalAllocatedBytes();
+var startPause=GC.GetTotalPauseDuration();
 var engine = new CooperativeSearchEngine(routes: null);
 var budget = new SearchBudget((int)seconds,segmented,memory);
 var opts = segmented ? budget.Options(0,0) : new SearchOptions(seconds, beamWidth:192, maxIngredients:budget.Options(0,0).MaxIngredients, workers:workers,
@@ -40,7 +42,7 @@ while (true)
     var d = result.Diagnostics;
     if (d?.FirstGoalSeconds is { } first) firstGoal ??= start + first;
     var goals=result.Candidates.Select(c=>c.Plan).Where(p=>p.MeetsOrder && p.PredictedTier==tier).ToArray();
-    slices.Add(new { start, now, opts.MaxIngredients, d?.CheckpointStates,d?.GeometryPrefixes,
+    slices.Add(new { start, now, d?.GeometryWorkerSeconds, opts.MaxIngredients, d?.CheckpointStates,d?.GeometryPrefixes,
         d?.GeometryDepth,d?.RefitTrials,d?.RefitWins,d?.DeferredEdges,d?.MemoryLimited,
         d?.ReverseWindows,d?.ReverseAttempts,d?.ReverseWins,d?.BridgeAttempts,d?.BridgeWins,d?.SlideAttempts,d?.SlideWins,d?.HullFamilies,d?.HullWins,d?.RotatedPairWins,
         d?.ChordMoves,d?.ChordFinishes,d?.OneGap,d?.PairGap,d?.FocusedLanes,d?.DiversifiedLanes,d?.PeakWorkers,
@@ -55,12 +57,14 @@ var elapsed = watch.Elapsed.TotalSeconds;
 process.Refresh();
 var cpu = (process.TotalProcessorTime - startCpu).TotalSeconds;
 var peak = process.PeakWorkingSet64;
+var bytesAllocated=GC.GetTotalAllocatedBytes()-startAllocated;
+var gcPaused=(GC.GetTotalPauseDuration()-startPause).TotalSeconds;
 var stats = result.Diagnostics;
 var plans = result.Candidates.Where(c => c.Plan.MeetsOrder && c.Plan.PredictedTier == tier)
     .Select(c => Stress.Evaluate(request,c.Plan,tier,vortex)).ToArray();
 Console.WriteLine(JsonSerializer.Serialize(new {
     map, effect, tier, stock, mode = mode.ToString(), vortex, seconds, opts.Workers, opts.MemoryMiB,
-    process.Id, elapsed, cpu, peak, overrun = elapsed > seconds,
+    process.Id, elapsed, cpu, peak, bytesAllocated, gcPaused, overrun = elapsed > seconds,
     status = result.Status.ToString(), result.Detail, stats?.GeometryDepth, stats?.GeometryIntersections,
     stats?.GeometryReplays, stats?.GeometryPrefixes, stats?.VortexSimulations, FirstGoalSeconds = firstGoal, segmented, slices,
     stats?.ChordMoves, stats?.ChordFinishes, stats?.OneGap, stats?.PairGap,

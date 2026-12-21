@@ -15,10 +15,15 @@ internal static class Stress
         var reserve = request.World.Physics.ColdStirArc * Math.Abs(request.World.Physics.Strong);
         var minHealth = nominal.MinimumHealth;
         var maxShift = 0f;
+        var residuals=new float[steps.Count];
+        var firstFailure=new Dictionary<string,object>();
+        float failedShift=0;
         void Check(string name, RecipePlan input, int fps = 0,
             PulseTiming timing = PulseTiming.WithCooling, Func<int,int,float>? jitter = null, BrewingSimulator? alternate = null)
         {
+            Array.Clear(residuals);
             var replay = RecipeReplay.Run(request, input, grinds, simulator:alternate ?? simulator,
+                observe:(i,where,_,_,_)=>residuals[i]=steps[i].ExpectedPosition?.DistanceTo(where) ?? -1,
                 pulseDelta:jitter ?? (fps == 0 ? null : (_,_) => 1f / fps), pulseTiming:timing, correctFinalPour:false);
             if (!checks.TryGetValue(name, out var totals)) checks.Add(name, totals = new int[2]);
             totals[1]++;
@@ -26,6 +31,12 @@ internal static class Stress
             {
                 var key = name + "/" + replay.Failure;
                 errors[key] = errors.GetValueOrDefault(key) + 1;
+                var d=replay.Position.DistanceTo(request.Target.Position);
+                var a=TierRules.DeltaAngle(replay.Angle,request.Target.Rotation);
+                if (replay.Failure=="Collect") failedShift=Math.Max(failedShift,d);
+                if (!firstFailure.ContainsKey(key)) firstFailure.Add(key,new {
+                    attempt=totals[1],fps,timing=timing.ToString(),distance=d,angle=a,
+                    power=request.World.Tiers.RawPower(d,a),displacements=residuals.ToArray() });
                 return;
             }
             totals[0]++;
@@ -99,7 +110,7 @@ internal static class Stress
         }
         return new {
             cost = plan.MaterialCost?.Added, count = plan.IngredientCount, salt = plan.SaltGrains,
-            nominal.Success, nominal.Tier, nominal.Failure, minHealth, maxShift,
+            nominal.Success, nominal.Tier, nominal.Failure, minHealth, maxShift, failedShift, firstFailure,
             robust = nominal.Success && nominal.Tier == tier && errors.Count == 0 && minHealth > reserve, checks, errors,
             steps = steps.Select(s => new { action = s.Action.ToString(), id = s.IngredientId,
                 grind = s.GrindFraction, travel = s.TravelDistance, s.Amount, s.StirToEnd, s.QueueOnly,

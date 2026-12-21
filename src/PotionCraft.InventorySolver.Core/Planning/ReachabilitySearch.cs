@@ -462,7 +462,7 @@ internal sealed partial class ReachabilitySearch
         _stats.GeometryReplays++;
         _trace.Clear();
         var plan = new RecipePlan(_request.Snapshot.Sequence, _request.Target.Id, steps, "", _goal);
-        return RecipeReplay.Run(_request, plan, simulator: _sim, trace: _trace, checkpoint: Check);
+        return RecipeReplay.Run(_request, plan, simulator: _sim, trace: _trace, checkpoint: Check, followArcMarkers:false);
     }
 
     // Distance from the target to the *segment* available by pouring back.

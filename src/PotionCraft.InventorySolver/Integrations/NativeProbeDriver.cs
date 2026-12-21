@@ -433,6 +433,7 @@ internal sealed class NativeProbeDriver
         var current = BottlePosition();
         var advance = current.DistanceTo(_arcLast);
         _arcLeft -= advance;
+        var command=VortexArcControl.ToMarker(_arcLast,current,step.ExpectedPosition,_arcLeft);
         _arcLast = current;
         _arcStall = advance > .00001f ? 0 : _arcStall + Time.deltaTime;
         if (_map.indicator.IsIndicatorTeleporting() || _map.CurrentVortexMapItem == null)
@@ -442,7 +443,7 @@ internal sealed class NativeProbeDriver
             return;
         }
         CheckVortex(step);
-        var desired = VortexArcControl.HeatFor(_request.World.Physics.Vortex, _arcLeft, Time.deltaTime);
+        var desired = VortexArcControl.HeatFor(_request.World.Physics.Vortex, command, Time.deltaTime);
         if (_arcStall > .5f) desired = 0;
         if (_coals.Heat > desired)
             _coals.CoolOnPouring((_coals.Heat - desired) / Time.deltaTime + (desired <= 0 ? .001f : 0));

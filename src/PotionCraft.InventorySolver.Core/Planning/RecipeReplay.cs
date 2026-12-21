@@ -27,7 +27,7 @@ public static class RecipeReplay
         IList<RecipeStep>? trace = null, Action? checkpoint = null, Point2? nominalStart = null,
         Action<int, Point2, float, float, float>? observe = null,
         Func<int, int, float>? pulseDelta = null, PulseTiming pulseTiming = PulseTiming.WithCooling,
-        Action<float, PendingSegment[]>? onCollect = null, bool correctFinalPour = true)
+        Action<float, PendingSegment[]>? onCollect = null, bool correctFinalPour = true,bool followArcMarkers=true)
     {
         var profiles = capturedProfiles ?? MakeProfiles(request);
         request = CustomerBonuses.Apply(request);
@@ -181,7 +181,8 @@ public static class RecipeReplay
                 if (!request.AllowVortex || v == null || "vortex:" + v.Id != s.IngredientId) return Fail("Arc entry");
                 var moved = simulator.FollowArc(v, position, angle, health, s.TravelDistance,
                     pulseDelta == null ? null : frame => pulseDelta(index,frame), checkpoint,
-                    coolBeforeMotion: pulseTiming == PulseTiming.WithCooling);
+                    coolBeforeMotion: pulseTiming == PulseTiming.WithCooling,
+                    marker:followArcMarkers ? s.ExpectedPosition : null);
                 if (!moved.Success) return Fail(moved.Reason);
                 position = moved.EndPosition; health = moved.Health; minimum = Math.Min(minimum,moved.Minimum);
             }

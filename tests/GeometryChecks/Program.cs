@@ -6,7 +6,61 @@ using PotionCraftInventorySolver.Core.Planning;
 using PotionCraftInventorySolver.Core.Simulation;
 
 // Independent process; no Unity references, save files, deployed DLLs or learned routes.
+if (args.Contains("--path-cost"))
+{
+    var profile=IngredientPathProfile.For(Herb("sample",8,0,native:Enumerable.Range(0,241)
+        .Select(i=>new Point2(i/30f,MathF.Sin(i*.079f))).ToArray()),100000);
+    int threads=Environment.ProcessorCount;
+    ThreadPool.GetMinThreads(out var minThreads,out var io);
+    ThreadPool.SetMinThreads(Math.Max(threads,minThreads),io);
+    for (int round=0;round<6;round++)
+    {
+        var fingerprints=new ulong[threads];
+        long allocated=GC.GetTotalAllocatedBytes(true);
+        var timer=Stopwatch.StartNew();
+        Parallel.For(0,threads,lane=>
+        {
+            ulong digest=0;
+            for (int i=0;i<2400;i++)
+            {
+                var path=profile.AtGrind(((i*1771+lane*73)%65521)/65521f);
+                var stop=path.Length*.41f;
+                var combined=path.Prefix(stop).Append(path.TailRelative(stop).Rotate(i*.36f));
+                digest=unchecked(digest*31+combined.Signature);
+            }
+            fingerprints[lane]=digest;
+        });
+        timer.Stop();
+        long bytes=GC.GetTotalAllocatedBytes(true)-allocated;
+        Console.WriteLine($"{threads} threads {timer.Elapsed.TotalMilliseconds:F2} ms {bytes/(threads*2400)} B/op {fingerprints.Aggregate((x,y)=>x^y):X}");
+    }
+    return;
+}
 var passed = 0;
+{
+    var data=new Point2[]{default,new(.24f,0),new(.24f,0),new(1,2),new(-.15f,1),new(-.15f,1)};
+    var raw=data.ToArray();
+    var contour=new Polyline(raw);
+    raw[0]=new(900,700);
+    Check(contour.Points.SequenceEqual(data),"public contour does not alias the input array");
+    foreach (float d in new[]{-1f,0f,.24f,float.BitIncrement(.24f),1.23f,contour.Length,contour.Length+1})
+    {
+        var at=contour.AtDistance(d);
+        var before=new List<Point2>{data[0]};
+        var after=new List<Point2>{default};
+        for (int i=1;i<data.Length;i++)
+        {
+            if (contour.ArcAt(i)<Math.Clamp(d,0,contour.Length)) before.Add(data[i]);
+            if (contour.ArcAt(i)>d+1e-6f) after.Add(data[i]-at);
+        }
+        if (before[^1].DistanceTo(at)>1e-7f) before.Add(at);
+        Check(contour.Prefix(d).Points.SequenceEqual(before) && contour.TailRelative(d).Points.SequenceEqual(after),
+            "duplicate vertices and a one-ULP cut");
+        var moved=after.Select(p=>p.Rotate(-86.7f)).ToArray();
+        Check(contour.Prefix(d).Append(contour.TailRelative(d).Rotate(-86.7f)).Points
+            .SequenceEqual(before.Concat(moved.Skip(1).Select(p=>before[^1]+p))),"exact rotated suffix join");
+    }
+}
 void Check(bool ok, string label)
 {
     if (!ok) throw new Exception(label);
@@ -431,6 +485,25 @@ foreach (var d in new[]{.18f,.86f,1.54f,3.07f,5.58f})
     }
 }
 Console.WriteLine($"Arc control worst drift {arcDrift:F6}");
+{
+    var nominal=bend.EntryCenter+new Point2(1.7f,0);
+    var stop=bendSim.FollowArc(bend,nominal,0,1,5.4f,coolBeforeMotion:true);
+    Check(stop.Success,"nominal marker");
+    foreach (float dr in new[]{-.006f,.006f})
+    foreach (int hz in new[]{30,60,90,120,144,165,240})
+    foreach (bool before in new[]{true,false})
+    {
+        float Dt(int frame)=>(1+.13f*MathF.Sin(frame*1.34f))/hz;
+        var start=nominal+new Point2(dr,0);
+        var old=bendSim.FollowArc(bend,start,0,1,5.4f,Dt,coolBeforeMotion:before);
+        var corrected=bendSim.FollowArc(bend,start,0,1,5.4f,Dt,coolBeforeMotion:before,marker:stop.EndPosition);
+        Check(corrected.Success && corrected.EndPosition.DistanceTo(stop.EndPosition)<.01f &&
+            corrected.EndPosition.DistanceTo(stop.EndPosition)<.65f*old.EndPosition.DistanceTo(stop.EndPosition),
+            "close the arc on the marker despite drift in entry radius");
+    }
+    Check(VortexArcControl.ToMarker(default,new(1,0),new Point2(1.2f,0),-.11f)<0,
+        "a noisy marker cannot extend the turn indefinitely");
+}
 Check(!bendSim.FollowArc(bend,default,0,1,1).Success,"arc must start inside the named vortex");
 var hooked = Herb("hook",4,2,native:new Point2[]{default,new(4,0),new(4,2)});
 var midway = Make(new[]{hooked},new(2,2));
