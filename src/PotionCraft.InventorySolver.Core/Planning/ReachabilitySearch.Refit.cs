@@ -79,6 +79,15 @@ internal sealed partial class ReachabilitySearch
             .Select(k=>pool.At(k)).OfType<SearchCandidate>().Where(x=>x.Plan.PredictedTier==3).ToArray();
         if (candidates.Length==0 || candidates[0].Plan.IngredientCount<=2) return;
         var plan=candidates[_lane.Index % 4 == 2 ? _lane.Round % candidates.Length : 0].Plan;
+        var options=Anchors(plan,candidates[0].Plan.IngredientCount-2,token);
+        if (options.Count==0) return;
+        var ix=(_lane.Index*5+_lane.Round*7)%options.Count;
+        SearchChords(options[ix],true);
+    }
+
+    private List<Prefix> Anchors(RecipePlan plan,int cap,CancellationToken token)
+    {
+        var pool=_lane.Shared.Pool!;
         var held=new IngredientUsage(_request.Snapshot.Brew!.UsedComponents.Where(i=>i.IsIngredient)
             .ToDictionary(i=>i.Id,i=>i.Count),_materials.Select(m=>m.Id).ToArray());
         var options=new List<Prefix>();
@@ -95,13 +104,31 @@ internal sealed partial class ReachabilitySearch
                     if (action.Action==RecipeAction.Ingredient) held=held.Add(action.IngredientId);
                     price+=_prices.Price(action.IngredientId)*action.Amount;
                 }
-                if (remaining>.0001f || count<1 || count+1>=candidates[0].Plan.IngredientCount ||
+                if (remaining>.0001f || count<1 || count>cap ||
                     action.Action is RecipeAction.Collect or RecipeAction.Salt || !WorthTrying(count+1,price,pool)) return;
                 options.Add(new Prefix(position,plan.Steps.Take(i+1).ToArray(),held,price,health,angle,count));
             });
-        if (!verified.Success || options.Count==0) return;
-        var ix=(_lane.Index*5+_lane.Round*7)%options.Count;
-        SearchChords(options[ix],true);
+        if (!verified.Success) options.Clear();
+        return options;
+    }
+
+    private Prefix? Focus()
+    {
+        var pool=_lane.Shared.Pool!;
+        var best=Enumerable.Range(1,Math.Min(_options.MaxIngredients,SharedParetoPool.MaxCount))
+            .Select(i=>pool.At(i)).OfType<SearchCandidate>().Select(c=>c.Plan)
+            .Where(p=>p.PredictedTier==_goal && p.MaterialCost?.Complete==true)
+            .OrderBy(p=>p.MaterialCost!.Added).FirstOrDefault();
+        if (best==null || best.IngredientCount<3) return null;
+        if (!ReferenceEquals(_lane.FocusedOn,best))
+        {
+            _lane.FocusedOn=best;
+            _lane.FocusIndex=0;
+        }
+        var options=Anchors(best,best.IngredientCount-1,default);
+        if (_lane.FocusIndex>=options.Count) return null;
+        int ix=(_lane.Index*7+_lane.FocusIndex++)%options.Count;
+        return options[ix];
     }
 
     private void Refit()

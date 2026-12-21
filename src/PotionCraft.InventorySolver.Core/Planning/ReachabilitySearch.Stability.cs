@@ -19,6 +19,21 @@ internal sealed partial class ReachabilitySearch
         bool Safe(RecipeReplayResult result) => result.Success && result.Tier == plan.PredictedTier &&
             result.MinimumHealth > reserve;
         var steps = plan.Steps;
+        if (request.World.Physics.UseTriggerUpdates && request.World.Physics.FixedDeltaTime>0 &&
+            steps.Any(s=>s.Action==RecipeAction.Ingredient && !s.IsTeleportation || s.Action==RecipeAction.Stir))
+        {
+            simulator ??= new BrewingSimulator(request.World.Map,request.World.Physics,
+                allowVortex:request.AllowVortex,useAtlas:false);
+            foreach (var hz in new[] {30,60,144,90,120,165})
+            foreach (var phase in new[] {0f,.35f,.7f})
+            {
+                if (expired()) return false;
+                var grouped=simulator.WithRenderCadence(hz,phase);
+                var moved=RecipeReplay.Run(request,plan,simulator:grouped,checkpoint:checkpoint,
+                    pulseDelta:(_,_)=>1f/hz,correctFinalPour:false);
+                if (!Safe(moved)) return false;
+            }
+        }
         var g = new float[steps.Count];
         for (var trial = 0; trial < 6; trial++)
         {

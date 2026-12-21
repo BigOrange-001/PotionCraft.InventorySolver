@@ -114,7 +114,7 @@ internal sealed partial class ReachabilitySearch
         }
         else
         {
-            var moved=RecipeReplay.Stir(_world.Physics,_sim,node.Position,path,angle,rotated.Health,Check);
+            var moved=RecipeReplay.Stir(_world.Physics,_routing,node.Position,path,angle,rotated.Health,Check);
             if (!moved.Success) return null;
             end=moved.EndPosition;
             health=moved.Health;

@@ -16,9 +16,9 @@ internal static class Stress
         var minHealth = nominal.MinimumHealth;
         var maxShift = 0f;
         void Check(string name, RecipePlan input, int fps = 0,
-            PulseTiming timing = PulseTiming.WithCooling, Func<int,int,float>? jitter = null)
+            PulseTiming timing = PulseTiming.WithCooling, Func<int,int,float>? jitter = null, BrewingSimulator? alternate = null)
         {
-            var replay = RecipeReplay.Run(request, input, grinds, simulator:simulator,
+            var replay = RecipeReplay.Run(request, input, grinds, simulator:alternate ?? simulator,
                 pulseDelta:jitter ?? (fps == 0 ? null : (_,_) => 1f / fps), pulseTiming:timing, correctFinalPour:false);
             if (!checks.TryGetValue(name, out var totals)) checks.Add(name, totals = new int[2]);
             totals[1]++;
@@ -75,6 +75,10 @@ internal static class Stress
                 Check("pulse"+fps,plan,fps);
                 Check("after"+fps,plan,fps,PulseTiming.AfterCooling);
             }
+        foreach (int hz in new[]{30,60,90,120,144,165})
+        foreach (float phase in new[]{0f,.35f,.7f})
+            Check("render"+hz,plan,hz,alternate:simulator.WithRenderCadence(hz,phase));
+
         // Independent random stream and timings, no lane can read the test outcomes.
         for (int j = 0; j < samples; ++j)
         {

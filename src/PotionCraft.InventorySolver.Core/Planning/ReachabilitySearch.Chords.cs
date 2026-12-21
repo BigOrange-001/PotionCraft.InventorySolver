@@ -221,7 +221,7 @@ internal sealed partial class ReachabilitySearch
                 var angle = root.Angle+s.Spin;
                 var turn = _sim.RotateInPlace(from.P,root.Angle+from.Spin,s.Spin-from.Spin,from.Health);
                 if (!turn.Success) continue;
-                var moved = RecipeReplay.Stir(_world.Physics,_sim,from.P,new Polyline(segment),angle,turn.Health,Check);
+                var moved = RecipeReplay.Stir(_world.Physics,_routing,from.P,new Polyline(segment),angle,turn.Health,Check);
                 if (!moved.Success || !_sim.InitialPositionAllowed(moved.EndPosition)) continue;
                 var pos = moved.EndPosition;
                 var key = Cell(pos,s.Arc,moved.Health);

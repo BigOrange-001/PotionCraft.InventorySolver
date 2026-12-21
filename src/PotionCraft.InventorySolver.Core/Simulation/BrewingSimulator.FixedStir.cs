@@ -6,6 +6,19 @@ namespace PotionCraftInventorySolver.Core.Simulation;
 
 public sealed partial class BrewingSimulator
 {
+    private float _renderHz, _renderPhase;
+
+    // Stress scenario. FixedUpdate advances the path but the health observer
+    // can run once for several physics ticks. Keep the normal simulator and
+    // each independent phase separate; do not mutate a shared replay instance.
+    public BrewingSimulator WithRenderCadence(float hz,float phase=0)
+    {
+        if (!float.IsFinite(hz) || hz<=0 || !(phase>=0 && phase<1))
+            throw new ArgumentOutOfRangeException(nameof(hz));
+        return new BrewingSimulator(_map,_settings,_cancellation,_allowVortex,_index,useAtlas:false)
+            { _renderHz=hz,_renderPhase=phase };
+    }
+
     // One cold stroke. Carry each collider's previous contact geometrically, not
     // by zone type: leaving one patch and entering another is not a Stay event.
     public StirResult StirPhysical(Point2 start, Polyline path, float angle, float health,
@@ -35,6 +48,10 @@ public sealed partial class BrewingSimulator
         var cache = default(Bounds2);
         var frame = 0;
         var active = ActiveZones.None;
+        var pendingContacts=ActiveZones.None;
+        var lastObserved=start;
+        var fraction=_renderPhase;
+        bool grouped=_renderHz>0 && _renderHz*dt<1;
         while (cursor < path.Length)
         {
             if ((frame++ & 31) == 0)
@@ -109,8 +126,29 @@ public sealed partial class BrewingSimulator
             {
                 var flags = active | contacts;
                 active = contacts;
-                if ((flags & ActiveZones.Strong) != 0) StrongIntervals++;
-                var hp = IndicatorUpdate.Health(_settings, health, distance, flags);
+                var sample=true;
+                if (grouped)
+                {
+                    pendingContacts |= flags;
+                    fraction+=_renderHz*dt;
+                    if (fraction>=1 || stop>=path.Length)
+                    {
+                        fraction-=1;
+                        flags=pendingContacts;
+                        pendingContacts=ActiveZones.None;
+                        distance=lastObserved.DistanceTo(end);
+                        lastObserved=end;
+                    }
+                    else
+                    {
+                        // No health update at this tick. In particular a short
+                        // clear interval cannot reset health between two zones.
+                        sample=false;
+                    }
+                }
+                if (sample && (flags & ActiveZones.Strong) != 0) StrongIntervals++;
+                var hp = !sample ? health :
+                    IndicatorUpdate.Health(_settings, health, distance, flags);
                 motion = new TravelResult(hp > 0, hp, Math.Min(health, hp),
                     hp > 0 ? "" : "\u5371\u9669\u533a\u751f\u547d\u503c\u4e0d\u8db3");
             }

@@ -87,6 +87,9 @@ public sealed class CooperativeSearchEngine
         if (!options.EnableHybridAStar && ReachabilitySearch.Unavailable(request, constraints, goal) is { } reason)
             return new SearchOutcome(SolverStatus.Unsupported, reason, Array.Empty<SearchCandidate>(), 0, 0,
                 clock.Elapsed.TotalSeconds, diagnostics);
+        if (!options.EnableHybridAStar && goal==3 && ReachabilitySearch.LockedAngle(request,constraints) is { } locked)
+            return new SearchOutcome(SolverStatus.KnownImpossible,locked,Array.Empty<SearchCandidate>(),0,0,
+                clock.Elapsed.TotalSeconds,diagnostics);
         var reported = 0;
         _pool.OnPublish = candidate =>
         {
@@ -115,7 +118,13 @@ public sealed class CooperativeSearchEngine
             ? (clock.Elapsed.TotalSeconds + deadline) * .5 : deadline;
         void ProbeGeometry(int group)
         {
-            if (haveGoal && _geometry[group].Work == null) return;
+            if (haveGoal && (_geometry[group].Work==null || _geometry[group].Work is {Started:true,Open.Count:0}))
+            {
+                // An idle worker may rebuild a suffix, but never discard an
+                // active queue or copy an incumbent from another request.
+                if (options.EnableHybridAStar || goal!=3 || options.MaxIngredients<3) return;
+                _geometry[group].Spare=true;
+            }
             var start = clock.Elapsed.TotalSeconds;
             bool optimize = !options.EnableHybridAStar && options.MaxIngredients > 2 && goal == 3 &&
                 options.BudgetSeconds >= 1 && request.Compound == null;

@@ -18,7 +18,7 @@ internal sealed partial class ReachabilitySearch
     private readonly SearchDiagnostics _stats;
     private readonly OrderConstraints _order;
     private readonly MaterialCostLedger _prices;
-    private readonly BrewingSimulator _sim;
+    private readonly BrewingSimulator _sim, _routing;
     private readonly Func<bool> _expired;
     private readonly Point2 _axis, _target;
     private readonly int _goal, _width;
@@ -45,6 +45,9 @@ internal sealed partial class ReachabilitySearch
         internal readonly Inputs Shared;
         internal readonly int Index, Count;
         internal Wave? Work;
+        internal RecipePlan? FocusedOn;
+        internal int FocusIndex;
+        internal bool Spare;
         internal List<Prefix>? Nodes;
         internal int Depth, Single, Pair;
         internal bool PortalsChecked, ControlsChecked;
@@ -99,6 +102,10 @@ internal sealed partial class ReachabilitySearch
         var vector = _target - _world.BasePosition;
         _axis = vector / vector.Length;
         _sim = new BrewingSimulator(_world.Map, _world.Physics, cancellation, request.AllowVortex, useAtlas: false);
+        // Explore different contact timings before closing cells. Always use
+        // the canonical simulator plus independent render phases at Finish.
+        _routing=_world.Physics.UseTriggerUpdates && lane.Count>1 && lane.Index%3!=0
+            ? _sim.WithRenderCadence(lane.Index%3==1 ? 30 : 60,(lane.Index%5)*.2f) : _sim;
         _lane = lane;
         _hasSwamp = _world.Map.Zones.Any(z => z.Kind == ZoneKind.Swamp);
         _joinMargin = request.ContactRadius;
@@ -139,6 +146,26 @@ internal sealed partial class ReachabilitySearch
         if (order.UnsupportedReason != null) return "尚未支持的要求：" + order.UnsupportedReason;
         if (!order.TierSatisfiesMandatory(goal)) return "目标等级与顾客要求冲突。";
         return order.InitialViolation(request.Snapshot, request.Target, request.RespectOrder);
+    }
+
+    // A rigorously limited inventory case. With no available rotation, a
+    // bottle starting at its base orientation remains there under every
+    // permitted control, including arbitrary pulls and vortex transitions.
+    internal static string? LockedAngle(SearchRequest request,OrderConstraints order)
+    {
+        var world=request.World;
+        if (request.Snapshot.Brew is not { } brew || brew.Angle!=world.BaseAngle ||
+            request.Compound!=null || request.PendingSegments.Count>0) return null;
+        var salts=world.Salts;
+        if (request.AllowRotationSalts && !order.ForbidsSalts && request.Snapshot.Inventory.Any(i=>
+            i.Count>0 && (i.Id==salts.SunId || i.Id==salts.MoonId))) return null;
+        var offset=Math.Abs(TierRules.DeltaAngle(brew.Angle,request.Target.Rotation));
+        var distance=world.Tiers.Distance;
+        if (offset<.0001f || distance.PreWrap is 2 or 4 || distance.PostWrap is 2 or 4) return null;
+        var best=distance.ValueRange(0,request.ContactRadius+world.Physics.Offset.Length).Maximum+
+            world.Tiers.Angle.Evaluate(offset);
+        if (!(best<.99999f)) return null;
+        return $"当前无法使用旋转盐。瓶身与目标相差 {offset:0.##}°，保持该角度无法达到 III 级。";
     }
 
     public static SearchCandidate? Find(SearchRequest request, SearchOptions options, SearchDiagnostics stats, int goal,
@@ -191,6 +218,17 @@ internal sealed partial class ReachabilitySearch
         if (_openings.Length == 0 && _materials.Length > 0)
             _openings = new[] { _materials[_lane.Index % _materials.Length] };
         if (_openings.Length == 0) return;
+        if (_lane.Spare)
+        {
+            _field=inputs.Field;
+            var prefix=Focus();
+            _lane.Spare=false;
+            if (prefix==null) return;
+            _stats.RestartedAt=prefix.Depth;
+            _lane.Work=new Wave();
+            SearchWave(prefix);
+            return;
+        }
         if (_lane.Work != null)
         {
             _field = inputs.Field;

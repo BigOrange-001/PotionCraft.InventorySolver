@@ -167,6 +167,8 @@ public sealed class SearchDiagnostics
     public int DeferredEdges { get; internal set; }
     public int RefitTrials { get; internal set; }
     public int RefitWins { get; internal set; }
+    public int RestartedAt { get; internal set; }
+    public int FocusedLanes { get; internal set; }
     public int ChordMoves { get; internal set; }
     public int ChordFinishes { get; internal set; }
     public float? OneGap { get; internal set; }
@@ -179,6 +181,7 @@ public sealed class SearchDiagnostics
         GeometryReplays += other.GeometryReplays;
         RefitTrials += other.RefitTrials;
         RefitWins += other.RefitWins;
+        if (other.RestartedAt>0) FocusedLanes++;
         ChordMoves += other.ChordMoves;
         ChordFinishes += other.ChordFinishes;
         if (other.OneGap is { } one) OneGap=Math.Min(OneGap ?? float.MaxValue,one);

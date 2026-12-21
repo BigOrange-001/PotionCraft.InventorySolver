@@ -166,6 +166,20 @@ var portal = new VortexDefinition("one", new(2.27f,0), new(2.27f,0), .25f, new(1
     new Polyline(new Point2[] { default, new(8.73f,0) }));
 Check(Probe(Make(new[]{east}, new(10,0), portals:new[]{portal}), 1)?.Plan.UsesVortex == true,
     "one-ingredient portal exit and pour");
+{
+    var splitWall=new MapGeometry(3,new Bounds2(-10,-10,10,10),new[]{
+        ZoneShape.Box(ZoneKind.Strong,new(.8f,0),new(1,0),new(0,1),new(.8f,.5f)),
+        ZoneShape.Box(ZoneKind.Strong,new(2.46f,0),new(1,0),new(0,1),new(.8f,.5f))});
+    var settings=new PhysicsSettings(.005f,default,clearance:0,coldStirArc:.02f,
+        fixedDeltaTime:.005f,useTriggerUpdates:true);
+    var sim=new BrewingSimulator(splitWall,settings,useAtlas:false);
+    var stroke=new Polyline(new Point2[]{default,new(5,0)});
+    var ok=sim.StirPhysical(new(-1,0),stroke,0,1);
+    var delayed=sim.WithRenderCadence(30).StirPhysical(new(-1,0),stroke,0,1);
+    var repeat=sim.StirPhysical(new(-1,0),stroke,0,1);
+    Check(ok.Success && !delayed.Success && repeat.Success && ok.Minimum==repeat.Minimum,
+        "a safe gap shorter than the render batch cannot heal between walls");
+}
 var portalRequest = Make(new[]{east}, new(10,0), portals:new[]{portal});
 var bend = new VortexDefinition("bend", new(-10,-15), new(-10,-15), 2, new(-18,-19),
     new Polyline(new Point2[] { default, new(-8,-4) }));
@@ -204,6 +218,11 @@ var twoDraws=Make(new[]{zShape},new(5.8f,3.2f),walls:new[]{
 var zigzag=new CooperativeSearchEngine().Search(twoDraws,new SearchOptions(1,maxIngredients:1,workers:1));
 Check(zigzag.Candidates.Any(c=>c.Plan.Steps.Count(s=>s.Action==RecipeAction.Pour)==2 &&
     RecipeReplay.Run(twoDraws,c.Plan).Success),"two radial pulls on one ingredient avoid both walls");
+var fixedAngle=Make(new[]{east},new(3,0),rotation:90);
+var needsSalt=new CooperativeSearchEngine().Search(fixedAngle,
+    new SearchOptions(1,workers:1,enableReachability:true,enableHybridAStar:false));
+Check(needsSalt.Status==SolverStatus.KnownImpossible && needsSalt.Expanded==0 &&
+    needsSalt.Detail.Contains("90"),"fixed orientation proves tier III impossible without necessary salt");
 var rotating = Make(new[]{east},new(0,3),rotation:90,salt:90);
 var spun = new CooperativeSearchEngine().Search(rotating,new SearchOptions(1,maxIngredients:1,workers:1));
 Check(spun.Candidates.Any(c=>c.Plan.Steps[0].QueueOnly && c.Plan.SaltGrains==90 &&

@@ -35,7 +35,7 @@ internal sealed partial class ReachabilitySearch
             !edge.KeepTail && cut < path.Length*m.Path.Definition.UngroundFraction-.0001f) return null;
         var part = first ? path.Prefix(cut) : path.TailRelative(cursor).Prefix(cut-cursor);
         if (tail!=null && Math.Abs(tail.Rotation)>1e-6f) part=part.Rotate(tail.Rotation);
-        var stroke = RecipeReplay.Stir(_world.Physics,_sim,source.Position,part,source.Angle,source.Health,Check);
+        var stroke = RecipeReplay.Stir(_world.Physics,_routing,source.Position,part,source.Angle,source.Health,Check);
         if (!stroke.Success || !_sim.InitialPositionAllowed(stroke.EndPosition)) return null;
         var step = new RecipeStep(m.Id,m.Path.Definition.Name,first ? 1 : 0,"搅至标记处",stroke.EndPosition,
             first ? RecipeAction.Ingredient : RecipeAction.Stir,source.Angle,cut-cursor,stirToEnd:!edge.KeepTail);

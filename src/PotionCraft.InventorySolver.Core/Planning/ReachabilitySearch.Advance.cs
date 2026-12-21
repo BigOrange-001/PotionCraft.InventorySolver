@@ -32,7 +32,7 @@ internal sealed partial class ReachabilitySearch
         }
         else
         {
-            var moved = RecipeReplay.Stir(_world.Physics, _sim, parent.Position, path, angle, parent.Health, Check);
+            var moved = RecipeReplay.Stir(_world.Physics, _routing, parent.Position, path, angle, parent.Health, Check);
             if (!moved.Success) return null;
             end = moved.EndPosition;
             health = moved.Health;
@@ -79,7 +79,7 @@ internal sealed partial class ReachabilitySearch
         {
             var path = m.Path.AtGrind(edge.Grind);
             if (edge.Cut <= 0 || edge.Cut >= path.Length) return null;
-            var first = RecipeReplay.Stir(_world.Physics, _sim, start, path.Prefix(edge.Cut), angle, health, Check);
+            var first = RecipeReplay.Stir(_world.Physics, _routing, start, path.Prefix(edge.Cut), angle, health, Check);
             if (!first.Success) return null;
             start = first.EndPosition;
             health = first.Health;
@@ -106,7 +106,7 @@ internal sealed partial class ReachabilitySearch
                 arc.Health,angle,pivot.Depth,pivot.Tail);
         }
         if (tail == null) return pivot;
-        var last = RecipeReplay.Stir(_world.Physics,_sim,pivot.Position,tail,angle,pivot.Health,Check);
+        var last = RecipeReplay.Stir(_world.Physics,_routing,pivot.Position,tail,angle,pivot.Health,Check);
         if (!last.Success || !_sim.InitialPositionAllowed(last.EndPosition)) return null;
         var stir = new RecipeStep(m!.Id,m.Path.Definition.Name,0,"继续搅拌剩余路径",
             last.EndPosition,RecipeAction.Stir,angle,tail.Length);
