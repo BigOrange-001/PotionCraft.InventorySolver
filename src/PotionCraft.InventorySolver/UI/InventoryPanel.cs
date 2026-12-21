@@ -59,6 +59,10 @@ internal sealed class InventoryPanel : IDisposable
     private readonly Button _solveButton;
     private readonly Button _cancelButton;
     private readonly Button _continueButton;
+    private readonly Button _brewButton;
+    private readonly TMP_Text _brewLabel;
+    private bool _autoBrewing;
+    private string _brewPhase = "";
     private readonly Button _detailsButton;
     private readonly RectTransform _choiceBar;
     private readonly Button[] _choiceButtons = new Button[4];
@@ -97,6 +101,8 @@ internal sealed class InventoryPanel : IDisposable
     private Vector2 _lastCanvasSize;
 
     public Action? SolveRequested { get; set; }
+    public Action? AutoBrewRequested { get; set; }
+    internal bool HasCheckedSteps => Enumerable.Range(0, _progress.Count).Any(_progress.IsCompleted);
     public Action? CancelRequested { get; set; }
     public Action? ContinueRequested { get; set; }
     public Action<int>? AlternativeRequested { get; set; }
@@ -234,8 +240,13 @@ internal sealed class InventoryPanel : IDisposable
             var steps = UguiControls.Rect("StepsSection", body);
             UguiControls.Size(steps, PanelDocking.BodyHeight, PanelDocking.ColumnWidth(false)); UguiControls.Vertical(steps, 0, 2);
             steps.gameObject.AddComponent<RectMask2D>();
-            _forecastLabel = _ui.Label(steps, "FixedForecast", "", 15, 40, skin.TitleFont);
+            var forecastRow = UguiControls.Rect("ForecastRow", steps);
+            UguiControls.Size(forecastRow, 40); UguiControls.Horizontal(forecastRow, 4);
+            _forecastLabel = _ui.Label(forecastRow, "FixedForecast", "", 15, 40, skin.TitleFont);
+            UguiControls.Size(_forecastLabel.rectTransform, 40, flexibleWidth: 1);
             _forecastLabel.maxVisibleLines = 2;
+            _brewButton = _ui.Button(forecastRow, "AutoBrew", "自动炼药", () => AutoBrewRequested?.Invoke(), 78, 32, 14);
+            _brewLabel = _brewButton.GetComponentInChildren<TMP_Text>();
             var stepsHeader = UguiControls.Rect("StepsHeader", steps);
             UguiControls.Size(stepsHeader, 24); UguiControls.Horizontal(stepsHeader, 4);
             _stepsTitle = _ui.Label(stepsHeader, "StepsTitle", "配药步骤", 15.5f, 24, skin.TitleFont);
@@ -284,7 +295,7 @@ internal sealed class InventoryPanel : IDisposable
 
             _hud = new CompactHud(_ui, skin, assets, _canvas, () => SetMode(PanelMode.Full), Fold,
                 () => ManualStep(_progress.ActiveIndex, true),
-                done => ManualStep(_progress.ActiveIndex, done), RequestExactGrind);
+                done => ManualStep(_progress.ActiveIndex, done), RequestExactGrind, () => AutoBrewRequested?.Invoke());
             AttachDrag(_hud.Root, _hud.Root, PanelMode.Compact);
 
             var bookmarkButton = _ui.Button(_canvas, "Bookmark", "配方手札", () => SetMode(_mode.LastExpanded), 104, 28, 14.5f);
@@ -439,8 +450,39 @@ internal sealed class InventoryPanel : IDisposable
         }
     }
 
-    private void RefreshCompact() => _hud?.Render(_snapshot, SelectedTarget, _plan, _progress,
-        _automatic.IsManualPending(_progress.ActiveIndex), _layout.EnableExactGrindAssist);
+    private void RefreshCompact()
+    {
+        _brewButton.interactable = _autoBrewing || _plan != null && _progress.ActiveIndex >= 0;
+        _hud?.Render(_snapshot, SelectedTarget, _plan, _progress, _automatic.IsManualPending(_progress.ActiveIndex),
+            _layout.EnableExactGrindAssist, _brewPhase, Time.unscaledTime < _noticeUntil ? _notice : "");
+    }
+
+    internal void SetBrewPhase(string phase)
+    {
+        if (!_autoBrewing || _brewPhase == phase) return;
+        _brewPhase = phase;
+        RefreshCompact();
+        RenderSolverStatus();
+    }
+
+    internal void SetAutoBrewing(bool running)
+    {
+        _autoBrewing = running;
+        _brewPhase = running ? "准备开始" : "";
+        _noticeUntil = 0;
+        _brewLabel.text = running ? "停止 F10" : "自动炼药";
+        _brewLabel.color = running ? RuntimeSkin.Danger : RuntimeSkin.Ink;
+        if (running && Mode == PanelMode.Full) SetMode(PanelMode.Compact);
+        RefreshProgress();
+        RenderSolverStatus();
+    }
+
+    internal void CompleteBrewStep(int index, GameSnapshot now)
+    {
+        _snapshot = now;
+        _automatic.SetManual(index, true, _progress, now);
+        RefreshProgress();
+    }
 
     private void RequestExactGrind()
     {
@@ -449,7 +491,7 @@ internal sealed class InventoryPanel : IDisposable
             _plan.Steps[active].Action == RecipeAction.Ingredient) ExactGrindRequested?.Invoke(_plan.Steps[active]);
     }
     public void ShowNotice(string message)
-    { _notice = message; _noticeUntil = Time.unscaledTime + 4; RenderSolverStatus(); }
+    { _notice = message; _noticeUntil = Time.unscaledTime + 6; RenderSolverStatus(); RefreshCompact(); }
 
     private void SyncWaypoints() => _waypoints.Sync(_snapshot, _plan, _progress, ShowMapMarkers && _sceneVisible && GameUiState.InAlchemy);
     public void SetMapWorld(WorldSnapshot? world) { _mapWorld = world; }
@@ -507,6 +549,7 @@ internal sealed class InventoryPanel : IDisposable
 
     private void ManualStep(int index, bool done)
     {
+        if (_autoBrewing) return;
         _automatic.SetManual(index, done, _progress, _snapshot);
         RefreshProgress();
     }
@@ -617,7 +660,7 @@ internal sealed class InventoryPanel : IDisposable
         _adoptButton.interactable = order != null && _targets.Any(t => order.DesiredEffectIds.Contains(t.EffectId));
         if (_followCustomer && order != null && order.Id != _lastAdoptedOrder) AdoptCustomer();
 
-        _automatic.Observe(snapshot, _progress);
+        if (!_autoBrewing) _automatic.Observe(snapshot, _progress);
         UpdateLiveLabels();
         RefreshProgress();
     }
@@ -854,6 +897,8 @@ internal sealed class InventoryPanel : IDisposable
 
     private void RenderSolverStatus()
     {
+        if (_autoBrewing)
+        { _statusLabel.text = _brewPhase + " · 按 F10 停止 · 收效后请手动装瓶"; _statusLabel.color = RuntimeSkin.Success; return; }
         if (Time.unscaledTime < _noticeUntil)
         { _statusLabel.text = _notice; _statusLabel.color = RuntimeSkin.Ink; return; }
         var text = PanelStatus.Format(_solverStatus, _solverDetail);
@@ -871,7 +916,7 @@ internal sealed class InventoryPanel : IDisposable
     private void RenderSteps()
     {
         if (_steps == null) return;
-        _forecastLabel.gameObject.SetActive(_plan != null);
+        _forecastLabel.transform.parent.gameObject.SetActive(_plan != null);
         if (_plan != null)
         {
             var name = _targets.FirstOrDefault(t => t.Id == _plan.TargetId)?.Name ?? _plan.TargetId;
@@ -972,7 +1017,8 @@ internal sealed class InventoryPanel : IDisposable
         {
             var done = _progress.IsCompleted(number - 1);
             var active = _progress.ActiveIndex == number - 1;
-            grindButton.gameObject.SetActive(_layout.EnableExactGrindAssist && active && !done && step.Action == RecipeAction.Ingredient);
+            grindButton.gameObject.SetActive(!_autoBrewing && _layout.EnableExactGrindAssist && active && !done && step.Action == RecipeAction.Ingredient);
+            toggle.interactable = !_autoBrewing;
             toggle.SetIsOnWithoutNotify(done);
             cardBg.color = active ? RuntimeSkin.CardActive : done ? RuntimeSkin.CardDone : RuntimeSkin.CardIdle;
             accentImage.color = active ? RuntimeSkin.GoldAccent : done ? new Color(baseAccent.r, baseAccent.g, baseAccent.b, 0.35f) : baseAccent;

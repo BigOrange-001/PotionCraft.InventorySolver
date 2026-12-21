@@ -143,24 +143,33 @@ internal sealed class GameSnapshotReader
     internal static BrewMotion ReadMotion()
     {
         var map = Managers.RecipeMap; var path = map.path; var length = 0f;
+        var crystals = 0; var crystalTail = 0f;
         if (path != null)
         {
             foreach (var hint in path.fixedPathHints)
             {
+                float part;
                 if (hint is TeleportationFixedHint tele)
                 {
-                    if (tele.isAvailableForTeleportation) length += tele.evenlySpacedPointsFixedGraphics?.Length ?? 0;
+                    // A spent crystal can stay as the last hint until the next spoon input.
+                    if (!tele.isAvailableForTeleportation) continue;
+                    crystals++;
+                    part = tele.evenlySpacedPointsFixedGraphics?.Length ?? 0;
                 }
-                else length += hint.evenlySpacedPointsFixedPhysics?.Length ?? 0;
+                else part = hint.evenlySpacedPointsFixedPhysics?.Length ?? 0;
+                length += part;
+                if (crystals > 0) crystalTail += part;
             }
             if (path.fixedPathHints.Count > 0 && !(path.fixedPathHints[0] is TeleportationFixedHint))
                 length = Math.Max(0, length - path.segmentLengthToDeletePhysics);
             var mapTransform = map.currentMap.referencesContainer.transform;
-            length *= mapTransform.InverseTransformVector(path.thisTransform.TransformVector(Vector3.right)).magnitude;
+            var scale = mapTransform.InverseTransformVector(path.thisTransform.TransformVector(Vector3.right)).magnitude;
+            length *= scale;
+            crystalTail *= scale;
         }
         return new BrewMotion(length, Managers.Ingredient.cauldron != null && Math.Abs(Managers.Ingredient.cauldron.StirringValue) > 0.0001f,
             Managers.Ingredient.ladle != null && Managers.Ingredient.ladle.waterStream != null && Managers.Ingredient.ladle.waterStream.Pouring > 0.0001f,
-            map.indicator.IsIndicatorTeleporting(), map.CurrentVortexMapItem != null);
+            map.indicator.IsIndicatorTeleporting(), map.CurrentVortexMapItem != null, crystals, crystalTail);
     }
 
     private CustomerOrder? ReadOrder()

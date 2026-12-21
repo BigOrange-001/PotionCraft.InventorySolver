@@ -100,16 +100,20 @@ public sealed class CustomerOrder
 public sealed class BrewMotion
 {
     public BrewMotion(float remainingPathLength, bool stirring = false, bool pouring = false,
-        bool teleporting = false, bool inVortex = false)
+        bool teleporting = false, bool inVortex = false, int pendingCrystals = 0, float crystalTail = 0)
     {
         RemainingPathLength = remainingPathLength; Stirring = stirring; Pouring = pouring;
         Teleporting = teleporting; InVortex = inVortex;
+        PendingCrystals = pendingCrystals; CrystalTail = crystalTail;
     }
     public float RemainingPathLength { get; }
     public bool Stirring { get; }
     public bool Pouring { get; }
     public bool Teleporting { get; }
     public bool InVortex { get; }
+    public int PendingCrystals { get; }
+    // Length reserved for the first armed crystal and everything queued after it.
+    public float CrystalTail { get; }
 }
 
 public sealed class BrewSnapshot

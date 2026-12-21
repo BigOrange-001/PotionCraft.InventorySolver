@@ -27,6 +27,18 @@ internal static class ProbeInput
     internal static bool PathConsumed(int hints, int points, bool teleport) =>
         hints == 0 || (hints == 1 && !teleport && points <= 1);
 
+    // StirToEnd consumes only the leading continuous ordinary segment.
+    // Later crystals and everything behind them belong to separate actions.
+    internal static float StirTail(BrewMotion motion, bool toEnd, float? plannedTail, float travel)
+    {
+        var reserved = motion.CrystalTail;
+        var target = toEnd ? reserved : plannedTail ?? (motion.RemainingPathLength - travel);
+        if (!(target >= 0 && target < motion.RemainingPathLength) ||
+            motion.PendingCrystals > 0 && !(target >= reserved - .0001f))
+            throw new InvalidOperationException("余路不足或搅拌目标越过晶体");
+        return Math.Max(target, reserved);
+    }
+
     internal static float StirSpeed(float normal, bool swamp, float multiplier, float deletion)
     {
         if (!swamp) return normal;

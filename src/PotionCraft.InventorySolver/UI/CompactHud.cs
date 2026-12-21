@@ -23,12 +23,14 @@ internal sealed class CompactHud
     private readonly Toggle _completed;
     private readonly Button _next;
     private readonly Button _grind;
+    private readonly Button _brew;
+    private readonly TMP_Text _brewLabel;
     private readonly RectTransform _track;
     private readonly RectTransform _targetFill;
     private readonly RectTransform _liveFill;
 
     public CompactHud(UguiControls ui, RuntimeSkin skin, NativeAssets assets, Transform parent,
-        Action showFull, Action fold, Action next, Action<bool> completed, Action grind)
+        Action showFull, Action fold, Action next, Action<bool> completed, Action grind, Action brew)
     {
         _assets = assets;
         _skin = skin;
@@ -68,27 +70,39 @@ internal sealed class CompactHud
         _grind = ui.Button(Root, "StepGrind", "磨到位", grind, 48, 32, 12.5f);
         _grind.gameObject.SetActive(false);
         _next = ui.Button(Root, "NextStep", "下一步", next, 54, 32, 14);
+        _brew = ui.Button(Root, "AutoBrew", "自动炼药", brew, 70, 32, 14);
+        _brewLabel = _brew.GetComponentInChildren<TMP_Text>();
         ui.Button(Root, "FullPanel", "完整", showFull, 48, 32, 14);
         ui.IconButton(Root, "Fold", skin.MinimizeIdle, skin.MinimizeHover, "—", fold, 26, 26);
     }
 
     public RectTransform Root { get; }
 
-    public void Render(GameSnapshot snapshot, EffectTarget? target, RecipePlan? plan, StepProgress progress, bool manualPending = false, bool grindEnabled = false)
+    public void Render(GameSnapshot snapshot, EffectTarget? target, RecipePlan? plan, StepProgress progress,
+        bool manualPending, bool grindEnabled, string brewPhase, string notice)
     {
+        var running = brewPhase.Length > 0;
         var active = progress.ActiveIndex;
         var step = plan != null && active >= 0 && active < plan.Steps.Count ? plan.Steps[active] : null;
         var brew = snapshot.Brew;
-        _grind.gameObject.SetActive(grindEnabled && step?.Action == RecipeAction.Ingredient);
-        _forecast.gameObject.SetActive(plan != null);
+        _grind.gameObject.SetActive(!running && grindEnabled && step?.Action == RecipeAction.Ingredient);
+        _brew.interactable = running || step != null;
+        _brewLabel.text = running ? "停止" : "自动炼药";
+        _brewLabel.color = running ? RuntimeSkin.Danger : RuntimeSkin.Ink;
+        _forecast.gameObject.SetActive(plan != null || notice.Length != 0);
         if (plan != null)
         {
-            _forecast.text = (plan.IsFallback ? "保底 " : "预计 ") + (target?.Name ?? plan.TargetId) + " " + PlanSummary.Grade(plan.PredictedTier) +
-                " · " + PlanForecast.Cost(plan).Replace("成本：", "").Replace("金币", "金");
+            _forecast.text = (plan.IsFallback ? "保底 " : running ? "自动 · " : "预计 ") + (target?.Name ?? plan.TargetId) + " " + PlanSummary.Grade(plan.PredictedTier) +
+                $" · {plan.IngredientCount}件 · " + PlanForecast.Cost(plan).Replace("成本：", "").Replace("金币", "金");
             _forecast.color = plan.IsFallback ? RuntimeSkin.GoldAccent : RuntimeSkin.Success;
         }
-        _next.interactable = step != null;
-        _completed.interactable = step != null;
+        if (notice.Length != 0)
+        {
+            _forecast.text = notice;
+            _forecast.color = RuntimeSkin.Ink;
+        }
+        _next.interactable = !running && step != null;
+        _completed.interactable = !running && step != null;
         _completed.SetIsOnWithoutNotify(step != null && progress.IsCompleted(active));
         var iconId = step?.IngredientId ?? (target != null ? "effect:" + target.EffectId : "");
         _icon.sprite = ResolveIcon(iconId);
@@ -139,9 +153,11 @@ internal sealed class CompactHud
             RecipeAction.Pour => "慢倒至停点",
             RecipeAction.Salt => "加盐调角",
             RecipeAction.Vortex => "加热进漩涡，等冷却",
+            RecipeAction.VortexPulse => "短暂加热，等冷却",
             _ => "确认等级后拉风箱"
         };
-        _instruction.text = (manualPending ? "手动待办 · " : "") + actionText + " · " + error;
+        _instruction.text = running ? brewPhase + " · " + error + " · F10 停止" :
+            (manualPending ? "手动待办 · " : "") + actionText + " · " + error;
     }
 
     private Sprite? ResolveIcon(string id)

@@ -24,7 +24,7 @@ public sealed class Plugin : BaseUnityPlugin
 {
     public const string PluginGuid = "dev.potioncraft.inventorysolver";
     public const string PluginName = "Potion Craft Inventory Solver";
-    public const string PluginVersion = "0.7.0";
+    public const string PluginVersion = "0.7.2";
     private readonly NativeAssets _assets = new NativeAssets();
     private readonly RuntimeStartupGate _startup = new RuntimeStartupGate();
     private GameSnapshotReader _reader = null!;
@@ -64,7 +64,7 @@ public sealed class Plugin : BaseUnityPlugin
         InventoryPricing.Warning = message => Logger.LogWarning(message);
         _grindAssist ??= new ExactGrindAssist(message => Logger.LogWarning(message));
         _solver ??= new SolverController(_reader, message => Logger.LogInfo(message),
-            System.IO.Path.Combine(Paths.ConfigPath, "PotionCraft.InventorySolver.routes"));
+            System.IO.Path.Combine(Paths.ConfigPath, "PotionCraft.InventorySolver.routes"), _grindAssist);
         _inputGuard ??= new PointerInputGuard(PluginGuid, point => _panel?.HitTest(point) ?? false);
         _guardReady = _inputGuard.Install(Logger);
         _traderTooltips ??= new TraderStockTooltips(() => _layout.TraderStock, message => Logger.LogWarning(message));
@@ -76,6 +76,16 @@ public sealed class Plugin : BaseUnityPlugin
     private void Update()
     {
         var inputReady = RuntimeReadiness.InputReady;
+        if (_runtimeActive && _solver.AutoBrewActive)
+        {
+            if (!inputReady || !Application.isFocused || Time.timeScale <= 0)
+                _solver.StopAutoBrew("已暂停或切换窗口");
+            else if (Keyboard.current is { } keys && (keys.f10Key.wasPressedThisFrame || keys.escapeKey.wasPressedThisFrame))
+                _solver.StopAutoBrew("已手动停止");
+            else if (Mouse.current is { } mouse && (mouse.leftButton.wasPressedThisFrame || mouse.rightButton.wasPressedThisFrame)
+                && _panel?.HitTest(mouse.position.ReadValue()) != true)
+                _solver.StopAutoBrew("已接管游戏操作");
+        }
         if (VisibilityPolicy.KeepWhileUnfocused(_runtimeActive, Application.isFocused, inputReady))
         {
             _solver?.AbortAutoProbe("窗口失焦，自动对账已停止");
@@ -105,6 +115,7 @@ public sealed class Plugin : BaseUnityPlugin
         {
             _nextCapture = Time.unscaledTime + 0.25f;
             var captured = _reader.Capture();
+            if (!captured.IsReady) _solver.StopAutoBrew("暂时无法读取当前锅");
             // Room transitions may briefly lack map data, without unloading the save.
             // A confirmed main-menu/loading transition is handled by SuspendRuntime.
             if (captured.IsReady || !_snapshot.IsReady) _snapshot = captured;
@@ -119,7 +130,7 @@ public sealed class Plugin : BaseUnityPlugin
             LogSnapshot();
         }
         _solver.Tick(_snapshot);
-        if (_solver.ProbesEnabled && Application.isFocused && panelVisible && GameUiState.InAlchemy)
+        if (!_solver.AutoBrewActive && _solver.ProbesEnabled && Application.isFocused && panelVisible && GameUiState.InAlchemy)
         {
             try { _solver.PollProbe(Keyboard.current, Time.frameCount, Time.deltaTime, _layout.EnableExactGrindAssist ? _grindAssist : null); }
             catch (Exception ex)
@@ -138,6 +149,12 @@ public sealed class Plugin : BaseUnityPlugin
     private void LateUpdate()
     {
         var inputReady = RuntimeReadiness.InputReady;
+        if (_runtimeActive && _solver.AutoBrewActive)
+        {
+            if (!inputReady || !Application.isFocused)
+                _solver.StopAutoBrew("游戏暂不可操作");
+            else _solver.DriveAutoBrew();
+        }
         if (VisibilityPolicy.KeepWhileUnfocused(_runtimeActive, Application.isFocused, inputReady))
         { _panel?.SuspendInteraction(); return; }
         if (!_runtimeActive || !inputReady || !GameUiState.InLoadedGame) { _panel?.SetSceneVisible(false); return; }
@@ -173,7 +190,7 @@ public sealed class Plugin : BaseUnityPlugin
             _panel = new InventoryPanel(skin, _assets, _layout, message => Logger.LogInfo(message), message => Logger.LogWarning(message));
             _panel.ExactGrindRequested = step =>
             {
-                if (_solver.AutoProbeActive) return;
+                if (_solver.AutoProbeActive || _solver.AutoBrewActive) return;
                 var probe = _solver.ActiveProbeRequest(step);
                 var message = _grindAssist?.Execute(_layout.EnableExactGrindAssist, step, _panel?.MapWorld, probe) ?? "研钵接口尚未就绪。";
                 if (probe != null)
@@ -230,8 +247,14 @@ public sealed class Plugin : BaseUnityPlugin
         }
     }
 
+    private void OnApplicationFocus(bool focused)
+    {
+        if (!focused) _solver?.StopAutoBrew("已切换窗口");
+    }
+
     private void OnDisable()
     {
+        _solver?.StopAutoBrew("模组已停用");
         if (_solver?.AutoProbeActive == true) _solver.EndProbe();
     }
 
