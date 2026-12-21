@@ -38,6 +38,8 @@ internal sealed partial class ReachabilitySearch
         internal readonly object FieldGate = new();
         internal ObstaclePotential? Field;
         internal EconomyField? Prices, TerrainPrices;
+        internal HealthField? Recovery;
+        internal readonly object HealthGate=new();
         internal readonly object PriceGate=new(),ContactGate=new();
         internal ShapeBvh? Hazards;
         internal readonly Arrivals Windows=new(), Links=new();

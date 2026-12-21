@@ -78,13 +78,13 @@ static IngredientDefinition Herb(string id, float x, float y, float min = .1f, b
 static SearchRequest Make(IngredientDefinition[] items, Point2 goal, int stock = 1, ZoneShape[]? walls = null,
     RequirementSnapshot[]? rules = null, int tier = 3, float rotation = 0, int salt = 0, bool allowSalt = true,
     Point2 start = default, Point2 origin = default, bool pending = false, VortexDefinition[]? portals = null,
-    bool allowVortex = true)
+    bool allowVortex = true, PhysicsSettings? settings=null)
 {
     var target = new EffectTarget("Water/Test", "Test", "Test", goal, rotation, EffectDiscovery.Known);
     var distance = new CurveModel(new[] { new CurveKey(0, .7f), new CurveKey(.015f, .7f), new CurveKey(.4f, 0) });
     var angle = new CurveModel(new[] { new CurveKey(0, .3f), new CurveKey(.25f, .3f), new CurveKey(5, 0) });
     var map = new MapGeometry(3, new Bounds2(-60, -60, 60, 60), walls ?? Array.Empty<ZoneShape>(), vortexes: portals);
-    var world = new WorldSnapshot(map, new PhysicsSettings(.04f, default), new TierRules(distance, angle, .62f),
+    var world = new WorldSnapshot(map, settings ?? new PhysicsSettings(.04f, default), new TierRules(distance, angle, .62f),
         items, origin, 0, 5, new RotationSaltSettings("Sun", "Sun", -1, "Moon", "Moon", 1));
     var inventory = items.Select((m, n) => new InventoryEntry(m.Id, m.Name, "Herb", stock, true, n + 1, priceKnown:true)).ToList();
     if (salt > 0) inventory.Add(new InventoryEntry("Moon", "Moon", "Salt", salt, false, .1, priceKnown:true));
@@ -95,6 +95,23 @@ static SearchRequest Make(IngredientDefinition[] items, Point2 goal, int stock =
     return new SearchRequest(world, state, target, .4f,
         pending ? new Polyline(new Point2[] { default, new(.2f,0) }) : Polyline.Empty, true, order != null, "fixture",
         allowSalt, allowVortex && portals != null, maxTargetTier: tier);
+}
+
+{
+    var q=Make(new[]{Herb("r",7,0)},new(7,0),walls:new[]{
+        ZoneShape.Box(ZoneKind.Weak,default,new(1,0),new(0,1),new(40,40)),
+        ZoneShape.Circle(ZoneKind.Heal,new(2,2),.82f)
+    },settings:new PhysicsSettings(.04f,default,instantRegeneration:false));
+    var guide=new ReachabilitySearch.HealthField(q.World,default,q.Target.Position,()=>{});
+    var straight=guide.Distance(default,1);
+    var safer=guide.Distance(default,.41f);
+    Check(straight<7.2f && safer>straight+.2f && safer<10,
+        "distinct safe continuations at the same position with different health");
+    Check(guide.Waypoint(default,.41f,2.3f,default).Y>=1 &&
+        guide.Waypoint(default,1,2.3f,default).Y==0,"only low health detours through healing");
+    Check(!float.IsFinite(guide.Distance(default,.02f)) && !float.IsFinite(guide.Distance(new(-44,5),1)),
+        "out of bounds or too weak for the coarse recovery field");
+    Check(guide.Estimate(new(2,1.7f),new(2,2.3f),.4f)>.85f,"healing and danger can overlap");
 }
 
 SearchCandidate? Probe(SearchRequest r, int max = 15, double gold = double.PositiveInfinity, int workers = 1)

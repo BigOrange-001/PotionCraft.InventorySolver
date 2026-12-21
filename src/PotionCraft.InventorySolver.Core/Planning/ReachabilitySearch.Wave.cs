@@ -123,6 +123,7 @@ internal sealed partial class ReachabilitySearch
             }
         }
         var reverse=ReverseField();
+        var vitality=_lane.Count==1 || lane%3==1 || lane%5==0 ? Recovery() : null;
         if (reverse!=null)
         {
             InvertSuffixes(reverse);
@@ -218,6 +219,14 @@ internal sealed partial class ReachabilitySearch
             var queued=carry!=0 ? carry : spin.Degrees;
             if (!keep && node.Tail == null && !signatures && !_hasSwamp && wave.Seen.TryGetValue(Cell(end, 1, node.Used,angle:angle,carry:queued), out var old) && old <= spent) return;
             var score = spent + Guide(end) + (sweep > 0 ? .04f + sweep * .012f : 0);
+            if (vitality!=null)
+            {
+                var hp=vitality.Estimate(node.Position,end,node.Health);
+                var left=vitality.Distance(end,hp);
+                if (float.IsFinite(left))
+                    score=spent+(score-spent)*.23f+left*.77f+(1-hp)*.27f;
+                else score+=3;
+            }
             if ((keep || node.Tail != null && cut <= 0) && (m ?? node.Tail?.Material) is { } pending)
             {
                 var path = pending.Path.Full;
@@ -300,6 +309,7 @@ internal sealed partial class ReachabilitySearch
             }
             var aim = terrainPrices ? prices!.Waypoint(p,reachAhead,_target) :
                 _field?.TurningWaypoint(p,reachAhead) ?? _target;
+            if (vitality!=null) aim=vitality.Waypoint(p,node.Health,reachAhead,aim);
             if (fresh && RayGap(p)>6f)
                 aim=p+(aim-p).Rotate(tilt);
             var radial = mapOrigin - p;

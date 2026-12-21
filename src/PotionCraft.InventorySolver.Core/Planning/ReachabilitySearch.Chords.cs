@@ -46,7 +46,10 @@ internal sealed partial class ReachabilitySearch
         var pool = _lane.Shared.Pool!;
         var range = root.Position.DistanceTo(_target);
         bool portals=_request.AllowVortex && _world.Map.Vortexes.Count>0;
-        bool pair=!replacing && _options.MaxIngredients>=2 && _lane.Count>2 && (_lane.Index%5==2 || retry>0) && range>=12;
+        var vitality=Recovery();
+        bool retrySingle=retry>0 && (_lane.Index/6+retry)%3!=0 &&
+            _materials.Any(m=>!m.Path.Definition.IsTeleportation && m.Path.Full.Length>range+.1f);
+        bool pair=!replacing && _options.MaxIngredients>=2 && _lane.Count>2 && !retrySingle && (_lane.Index%5==2 || retry>0) && range>=12;
         var available = _materials.Where(m => !m.Path.Definition.IsTeleportation &&
             (m.Path.Full.Length > range+.1f || portals && m.Path.Full.Length > range*.65f || pair)
             && CanAdd(root.Used,m,root.Cost) &&
@@ -62,6 +65,7 @@ internal sealed partial class ReachabilitySearch
         {
             var id = index + attempt*n;
             Material first=available[replacing ? _lane.Index%3==1 && available.Length>1 ? 1 : 0 : id % available.Length];
+            if (retrySingle) first=available[(_lane.Index/6+retry/3)%Math.Min(available.Length,3)];
             Material? second=null,third=null;
             if (pair)
             {
@@ -104,12 +108,13 @@ internal sealed partial class ReachabilitySearch
             var usage=root.Used;
             foreach (var part in chain) usage=usage.Add(part.Id);
             var search = new Joint(root.Position,0,0,root.Health,cost,Append(root.Steps,opening));
-            bool guided = pair || replacing && index%2==0 || index%4==0;
+            bool heal=vitality!=null && (retrySingle || index%3!=1);
+            bool guided = heal || pair || replacing && index%2==0 || index%4==0;
             var weight = guided ? .00015f : (index % 3) switch { 0 => .002f, 1 => .015f, _ => .045f };
             var factor = retry>0 ? .03f+retry%4*.075f : guided ? .115f : index % 4 == 1 ? .64f : index % 4 == 2 ? .86f : .28f;
             var resolution = retry>0 ? 1.2f+(retry+index%2)%4*.6f : index % 3 == 2 ? 1.5f : 2.5f;
             var widths = new[] { .85f,1.45f,2.3f,3.75f,5.9f,8.4f };
-            var strokeCost = new Dictionary<(int,int,int),float>();
+            var strokeCost = new Dictionary<(int,int,int,int),float>();
             float Spent(float cursor, double cost) => cursor*factor + (float)cost*weight;
             void Expand(Joint from,bool allowJump=true)
             {
@@ -161,9 +166,19 @@ internal sealed partial class ReachabilitySearch
                     }
                     var priority = Spent(arc,stroke.Cost) + Math.Min(guide,gap+18)*.9f + gap*.11f;
                     if (guided) priority=Spent(arc,stroke.Cost)+guide+gap*.015f;
+                    int band=0;
+                    if (heal)
+                    {
+                        float hp=vitality!.Estimate(from.P,end,from.Health);
+                        band=(int)(hp*5);
+                        var distance=vitality.Distance(end,hp);
+                        if (float.IsFinite(distance))
+                            priority=Spent(arc,stroke.Cost)+distance+.05f*gap+.8f*(1-hp);
+                        else priority+=5;
+                    }
                     if (!float.IsFinite(priority)) return;
                     if (terminal) priority -= 6;
-                    var key = ((int)(end.X*5),(int)(end.Y*5),(int)(arc*3));
+                    var key = ((int)(end.X*5),(int)(end.Y*5),(int)(arc*3),band);
                     if (strokeCost.TryGetValue(key,out var best) && priority >= best-.0001f) return;
                     if (queue.Count >= capacity) queue.KeepBest(capacity/2);
                     strokeCost[key] = priority;
@@ -183,6 +198,7 @@ internal sealed partial class ReachabilitySearch
                     }
                 }
                 var guide = _field.TurningWaypoint(from.P,guided ? 2.2f : 3.5f);
+                if (heal) guide=vitality!.Waypoint(from.P,from.Health,1.8f+index%3*.65f,guide);
                 var unitGuide = guide - from.P;
                 if (unitGuide.Length < .04f) unitGuide = straight;
                 if (portals && index%3!=0)
@@ -222,7 +238,7 @@ internal sealed partial class ReachabilitySearch
                 var from = s.From;
                 var before = Cell(s.End,s.Arc,1f);
                 var spent = Spent(s.Arc,s.Cost);
-                if (!_hasSwamp && visited.TryGetValue(before,out var old) && old <= spent) continue;
+                if (!_hasSwamp && !heal && visited.TryGetValue(before,out var old) && old <= spent) continue;
                 // Rebuild just this chord. Final verification reconstructs the
                 // entire rotated tail and rechecks salt inventory and grade.
                 segment.Clear();
