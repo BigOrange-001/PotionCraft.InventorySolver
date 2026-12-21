@@ -114,26 +114,11 @@ public static class RecipeReplay
                     if (distance > segment.Path.Length + 0.0001f) return Fail();
                     var prefix = s.StirToEnd ? segment.Path : segment.Path.Prefix(distance);
                     travel = prefix.Length;
-                    if (simulator.IsContactFree(position, prefix.Bounds, angle))
-                    {
-                        var moved = simulator.MoveContactFree(prefix.Length, health);
-                        if (!moved.Success) return Fail(moved.Reason); position += prefix.End; health = moved.Health; minimum = Math.Min(minimum, moved.Minimum);
-                    }
-                    else if (request.World.Physics.ColdStirArc > 0 || request.World.Physics.SwampPathDeletion > 0)
-                    {
-                        // Sample the trigger before a frame and delete the lost arc only once.
-                        var moved = simulator.StirPhysical(position, prefix, angle, health, checkpoint);
-                        minimum = Math.Min(minimum, moved.Minimum);
-                        position = moved.EndPosition;
-                        health = moved.Health;
-                        if (!moved.Success) return Fail(moved.Reason);
-                    }
-                    else for (var i = 1; i < prefix.Points.Count; i++)
-                    {
-                        if ((i & 31) == 0) checkpoint?.Invoke();
-                        var moved = simulator.StirSegment(position, prefix.Points[i] - prefix.Points[i - 1], angle, health);
-                        if (!moved.Success) return Fail(moved.Reason); position = moved.EndPosition; health = moved.Health; minimum = Math.Min(minimum, moved.Minimum);
-                    }
+                    var moved = Stir(request.World.Physics, simulator, position, prefix, angle, health, checkpoint);
+                    minimum = Math.Min(minimum, moved.Minimum);
+                    position = moved.EndPosition;
+                    health = moved.Health;
+                    if (!moved.Success) return Fail(moved.Reason);
                     var tail = s.StirToEnd ? Polyline.Empty : segment.Path.TailRelative(distance);
                     if (tail.Length > 0.0001f) pending.Insert(0, new PendingSegment(tail, false));
                 }
@@ -232,6 +217,30 @@ public static class RecipeReplay
     }
 
     private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<WorldSnapshot,Dictionary<string,IngredientPathProfile>> ProfileMaps=new();
+    // Both incremental expansion and the final replay use exactly the same stroke.
+    internal static StirResult Stir(PhysicsSettings physics, BrewingSimulator simulator, Point2 start,
+        Polyline path, float angle, float health, Action? checkpoint)
+    {
+        if (simulator.IsContactFree(start, path.Bounds, angle))
+        {
+            var free = simulator.MoveContactFree(path.Length, health);
+            return new StirResult(free.Success, start + path.End, free.Health, free.Minimum, free.Reason);
+        }
+        if (physics.ColdStirArc > 0 || physics.SwampPathDeletion > 0)
+            return simulator.StirPhysical(start, path, angle, health, checkpoint);
+        var minimum = health;
+        for (var i = 1; i < path.Points.Count; i++)
+        {
+            if ((i & 31) == 0) checkpoint?.Invoke();
+            var moved = simulator.StirSegment(start, path.Points[i] - path.Points[i - 1], angle, health);
+            if (!moved.Success) return moved;
+            start = moved.EndPosition;
+            health = moved.Health;
+            minimum = Math.Min(minimum, moved.Minimum);
+        }
+        return new StirResult(true, start, health, minimum);
+    }
+
     private static Dictionary<string,IngredientPathProfile> MakeProfiles(SearchRequest request)=>ProfileMaps.GetValue(request.World,BuildProfiles);
     private static Dictionary<string, IngredientPathProfile> BuildProfiles(WorldSnapshot world)
     {

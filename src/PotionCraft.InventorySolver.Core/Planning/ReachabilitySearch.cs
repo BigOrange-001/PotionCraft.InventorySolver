@@ -73,8 +73,9 @@ internal sealed partial class ReachabilitySearch
         public readonly RecipeStep[] Steps;
         public readonly IngredientUsage Used;
         public readonly double Cost;
-        public Prefix(Point2 position, RecipeStep[] steps, IngredientUsage used, double cost)
-        { Position = position; Steps = steps; Used = used; Cost = cost; }
+        public readonly float Health, Angle;
+        public Prefix(Point2 position, RecipeStep[] steps, IngredientUsage used, double cost, float health, float angle)
+        { Position = position; Steps = steps; Used = used; Cost = cost; Health = health; Angle = angle; }
     }
 
     private ReachabilitySearch(SearchRequest request, SearchOptions options, SearchDiagnostics stats, int goal,
@@ -136,7 +137,7 @@ internal sealed partial class ReachabilitySearch
             .ToDictionary(i => i.Id, StringComparer.Ordinal);
         var used = new IngredientUsage(brew.UsedComponents.Where(i => i.IsIngredient).ToDictionary(i => i.Id, i => i.Count),
             stock.Keys.ToArray());
-        var root = new Prefix(brew.Position, Array.Empty<RecipeStep>(), used, 0);
+        var root = new Prefix(brew.Position, Array.Empty<RecipeStep>(), used, 0, brew.Health, brew.Angle);
         if (_lane.Index == 0 && _lane.Nodes == null && _order.TerminalMaterialsSatisfied(used) &&
             Finish(root.Steps, root.Position, brew.Angle)) return;
         var inputs = _lane.Shared;
@@ -264,11 +265,9 @@ internal sealed partial class ReachabilitySearch
             if (second != null) predicted += second.Path.EndAtGrind(h);
             if (RayGap(predicted) > _request.ContactRadius + .0001f) return false;
             trials++; _stats.GeometryIntersections++;
-            var steps = new List<RecipeStep>(prefix.Steps) { first.Step(g) };
-            if (second != null) steps.Add(second.Step(h));
-            var arrival = Replay(steps);
-            if (_trace.Count != steps.Count) return false;
-            return Finish(_trace.ToArray(), arrival.Position, arrival.Angle);
+            var end = Advance(prefix, first, g);
+            if (end != null && second != null) end = Advance(end, second, h);
+            return end != null && Finish(end.Steps, end.Position, end.Angle);
         }
         if (first.Track.Overlaps(track, x, y, .00001f))
             first.Track.Visit(track, x, y, 0, Try, Stop);
