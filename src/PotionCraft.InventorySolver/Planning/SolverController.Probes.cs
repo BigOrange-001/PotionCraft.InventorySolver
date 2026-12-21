@@ -211,7 +211,7 @@ internal sealed partial class SolverController
             catch (Exception ex) { _log("[PhysicsForecast] unavailable " + ex.GetBaseException().Message); }
             probe.Request = now;
             panel.SetSnapshot(fresh);
-            panel.SetPlan(probe.Plan, fresh, compact:false);
+            panel.SetPlan(probe.Plan, fresh);
             _probe = probe;
             if (grind == null) { AbortAutoProbe("精确研磨未开启"); return; }
             _auto = new NativeProbeDriver(now, probe.Plan, grind, _log, probe.Number == 6 && req.PendingSegments.Count > 0, probe.Number == 9 ? _pulseRate : 0, ExperimentTiming(probe.Number));

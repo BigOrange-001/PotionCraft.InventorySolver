@@ -36,7 +36,7 @@ public sealed partial class HybridAStarSearch
         try
         {
             var round = saved.FamilyRounds;
-            while (_watch.Elapsed.TotalSeconds < end && saved.Families.Count > 0)
+            while (!_memory.Full && _watch.Elapsed.TotalSeconds < end && saved.Families.Count > 0)
             {
                 FamilyFrontier family;
                 if (round < saved.Families.Count) family = saved.Families[saved.FamilyCursor++ % saved.Families.Count];

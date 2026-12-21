@@ -1,5 +1,6 @@
 using System;
 using System.Linq;
+using PotionCraft.ManagersSystem;
 using PotionCraftInventorySolver.Core.Model;
 using PotionCraftInventorySolver.Core.Planning;
 using PotionCraftInventorySolver.Core.Simulation;
@@ -13,6 +14,7 @@ internal sealed partial class SolverController
 {
     private readonly ExactGrindAssist _grind;
     private NativeProbeDriver? _brewDriver;
+    private BrewTakeover? _takeover;
     private AutoBrewGuard? _brewGuard;
     private int _brewIndex;
     private float _brewStart;
@@ -58,6 +60,7 @@ internal sealed partial class SolverController
                 pulseHz: 0, timing: PulseTiming.WithCooling, beforeAction: BeforeAction);
             _brewIndex = 0;
             _brewStart = Time.unscaledTime;
+            _takeover = new BrewTakeover(Managers.Cursor);
             _brewDriver = driver;
             _brewGuard = guard;
             panel.SetAutoBrewing(true);
@@ -85,6 +88,8 @@ internal sealed partial class SolverController
                 throw new InvalidOperationException("面板、地图或路线已变化");
             if (!Application.isFocused || !GameUiState.InAlchemy || Time.timeScale <= 0)
                 throw new InvalidOperationException("已暂停、离开炼金室或切换窗口");
+            if (_takeover == null || _takeover.Taken)
+                throw new InvalidOperationException("已手动接管炼药");
             // Give the player a moment to cancel before the first inventory debit.
             if (Time.unscaledTime - _brewStart < .65f) return;
 
@@ -116,6 +121,7 @@ internal sealed partial class SolverController
     {
         if (_brewDriver == null) return;
         _brewDriver = null;
+        _takeover?.Dispose(); _takeover = null;
         _brewGuard = null;
         _log($"[AutoBrew] completed={_brewIndex} success={success} elapsed={Time.unscaledTime - _brewStart:F2}s {reason}");
         _panel?.SetAutoBrewing(false);

@@ -24,7 +24,7 @@ public sealed class Plugin : BaseUnityPlugin
 {
     public const string PluginGuid = "dev.potioncraft.inventorysolver";
     public const string PluginName = "Potion Craft Inventory Solver";
-    public const string PluginVersion = "0.7.2";
+    public const string PluginVersion = "0.8.0";
     private readonly NativeAssets _assets = new NativeAssets();
     private readonly RuntimeStartupGate _startup = new RuntimeStartupGate();
     private GameSnapshotReader _reader = null!;
@@ -82,9 +82,6 @@ public sealed class Plugin : BaseUnityPlugin
                 _solver.StopAutoBrew("已暂停或切换窗口");
             else if (Keyboard.current is { } keys && (keys.f10Key.wasPressedThisFrame || keys.escapeKey.wasPressedThisFrame))
                 _solver.StopAutoBrew("已手动停止");
-            else if (Mouse.current is { } mouse && (mouse.leftButton.wasPressedThisFrame || mouse.rightButton.wasPressedThisFrame)
-                && _panel?.HitTest(mouse.position.ReadValue()) != true)
-                _solver.StopAutoBrew("已接管游戏操作");
         }
         if (VisibilityPolicy.KeepWhileUnfocused(_runtimeActive, Application.isFocused, inputReady))
         {

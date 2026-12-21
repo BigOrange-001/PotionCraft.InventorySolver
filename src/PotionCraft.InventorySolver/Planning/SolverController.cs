@@ -25,7 +25,13 @@ internal sealed partial class SolverController : IDisposable
     private InventoryPanel? _panel;
     private SearchRequest? _published;
     private long _checkedSequence;
-    private int _round;
+    private int _round, _segment, _stalledSegments;
+    private long _lastExpanded;
+    private bool _searching;
+    private SearchBudget _budget = new SearchBudget();
+    private long _lastProgress;
+    private string _checkpointNote = "";
+    private CompletedSearch? _fallback;
     private string _preparing = "";
     private string _publishedDetail = "";
     private string _publishedTechDetail = "";
@@ -61,14 +67,19 @@ internal sealed partial class SolverController : IDisposable
         if (_panel == panel) return;
         StopAutoBrew("面板已关闭");
         EndProbe();
+        _searching = false; _fallback = null;
         _session.Cancel(); _published = null; _panel = panel; _round = 0; _preparing = "";
         if (panel == null) return;
         panel.SolveRequested = () => Start(false);
         panel.ContinueRequested = () => Start(true);
         panel.AlternativeRequested = ChoosePlan;
         panel.AutoBrewRequested = ToggleAutoBrew;
-        panel.CancelRequested = () => { _session.Stop(); panel.SetSolverStatus(SolverStatus.Cancelled, "已请求停止；任务退出后保留当前快照的搜索进度，可继续搜索。"); };
-        panel.SelectionChanged = () => { StopAutoBrew("目标或选项已变化"); EndProbe(); _session.Cancel(); _published = null; _round = 0; };
+        panel.CancelRequested = () =>
+        {
+            _searching = false; _fallback = null; _session.Stop();
+            panel.SetSolverStatus(SolverStatus.Cancelled, "已取消，可在锅和库存不变时继续搜索。");
+        };
+        panel.SelectionChanged = () => { StopAutoBrew("目标或选项已变化"); EndProbe(); _searching = false; _fallback = null; _session.Cancel(); _published = null; _round = 0; };
     }
 
     public void Tick(GameSnapshot snapshot)
@@ -96,7 +107,7 @@ internal sealed partial class SolverController : IDisposable
             var active = _session.ActiveRequest;
             if (active != null && !Matches(snapshot, active))
             {
-                _session.Cancel(); _panel.SetSolverStatus(SolverStatus.Stale, "搜索期间锅、库存、订单、选项或目标已变化；旧结果已丢弃，请停手后重算。");
+                _searching = false; _fallback = null; _session.Cancel(); _panel.SetSolverStatus(SolverStatus.Stale, "搜索期间锅、库存、订单、选项或目标已变化；旧结果已丢弃，请停手后重算。");
             }
             else if (!_session.IsRunning && _session.RetainedRequest is { } retained && !Matches(snapshot, retained))
                 _session.Cancel(); // Invalidate idle search memory without erasing read-only brewing guidance.
@@ -113,16 +124,31 @@ internal sealed partial class SolverController : IDisposable
         try
         {
             var completed = _session.Poll();
-            if (completed != null) Publish(completed);
+            if (_searching && completed != null) Publish(completed);
+            else if (_searching && !_session.IsRunning && _session.DeadlineReached)
+            {
+                _searching = false;
+                if (_fallback != null) Publish(_fallback, final: true);
+                else _panel.SetSolverStatus(SolverStatus.BudgetExhausted, $"已达 {_budget.Seconds} 秒上限，可继续搜索。");
+            }
         }
         catch (Exception ex)
         {
-            _session.Cancel(); _panel.SetSolverStatus(SolverStatus.Unavailable, "后台搜索失败：" + ex.GetBaseException().Message);
+            _searching = false; _fallback = null; _session.Cancel(); _panel.SetSolverStatus(SolverStatus.Unavailable, "后台搜索失败：" + ex.GetBaseException().Message);
             _log("Search failed: " + ex);
         }
-        if (_session.ActiveRequest != null && _session.IsRunning)
-            _panel.SetSolverStatus(SolverStatus.Calculating, "第 " + (_round + 1) + " 轮 · " + _elapsed.Elapsed.TotalSeconds.ToString("F1", CultureInfo.InvariantCulture) +
-                " 秒；搜索期间请保持锅和背包不变。可取消。");
+        if (_searching && _session.ActiveRequest != null && _session.IsRunning)
+        {
+            if (_elapsed.ElapsedMilliseconds - _lastProgress >= 100)
+            {
+                _lastProgress = _elapsed.ElapsedMilliseconds;
+                var seconds = _elapsed.Elapsed.TotalSeconds;
+                _panel.SetSolverStatus(SolverStatus.Calculating,
+                    $"第 {_segment} 段  ·  {seconds:F1} / {_budget.Seconds} 秒  ·  状态预算 {_budget.MemoryMiB} MiB" +
+                    _checkpointNote + "\n搜索中请保持锅和背包不变，可随时取消。");
+                _panel.SetSearchProgress(seconds / _budget.Seconds);
+            }
+        }
         else if (_map.World == null && _preparing != _map.Status && _published == null)
         { _preparing = _map.Status; _panel.SetSolverStatus(SolverStatus.Unavailable, _preparing); }
     }
@@ -139,14 +165,19 @@ internal sealed partial class SolverController : IDisposable
         if (!_map.TryCreateRequest(snapshot, target, panel.RespectOrder, panel.AllowRotationSalts, panel.AllowVortex, out var request, out var reason, panel.Optimization, panel.SelectedBonuses, panel.MaxTargetTier, panel.CompoundGoals))
         { panel.SetSolverStatus(SolverStatus.Unsupported, reason); return; }
         _round = more ? Math.Min(_round + 1, 3) : 0;
-        var options = _round == 0 ? new SearchOptions(Math.Max(0, 1.65 - _elapsed.Elapsed.TotalSeconds)) :
-            new SearchOptions(_round == 1 ? 8 : 15, _round == 1 ? 192 : 384, _round == 1 ? 18 : 24);
+        _budget = panel.Budget;
+        _segment = 1; _lastProgress = -100; _checkpointNote = ""; _fallback = null;
+        _lastExpanded = -1; _stalledSegments = 0;
+        _session.SetDeadline(_budget.Seconds - _elapsed.Elapsed.TotalSeconds);
+        var options = _budget.Options(_round, _elapsed.Elapsed.TotalSeconds);
         var resumed = more && _session.TryContinue(request!, options);
         if (!resumed) { panel.ClearPlan(); _session.Start(request!, options); _published = null; }
-        panel.SetSolverStatus(SolverStatus.Calculating, "后台避障势场 + Anytime Hybrid A*；本轮预算 " + options.BudgetSeconds +
-            (resumed ? " 秒。沿用前沿、访问表和最佳候选，从上轮进度继续。" : " 秒。已建立当前快照的新搜索上下文。"));
+        _searching = true;
+        panel.SetSearchProgress(0);
+        panel.SetSolverStatus(SolverStatus.Calculating, (resumed ? "继续搜索" : "正在规划") +
+            $"  ·  最多 {_budget.Seconds} 秒  ·  状态预算 {_budget.MemoryMiB} MiB");
         _log("Search started: target=" + target.Id + ", base=" + snapshot.BaseId + ", map=" + request!.World.Map.Version +
-            ", budget=" + options.BudgetSeconds + "s, respectOrder=" + panel.RespectOrder +
+            ", budget=" + _budget.Seconds + "s, segmented=" + _budget.Segmented + ", memoryMiB=" + _budget.MemoryMiB + ", respectOrder=" + panel.RespectOrder +
             ", salts=" + panel.AllowRotationSalts + ", vortex=" + panel.AllowVortex + ", maxTier=" + panel.MaxTargetTier);
     }
 
@@ -157,55 +188,91 @@ internal sealed partial class SolverController : IDisposable
             _map.TryCreateRequest(snapshot, target, _panel!.RespectOrder, _panel.AllowRotationSalts, _panel.AllowVortex, out var current, out _, _panel.Optimization, _panel.SelectedBonuses, _panel.MaxTargetTier, _panel.CompoundGoals) &&
             current!.Revision == request.Revision;
     }
-    private void Publish(CompletedSearch completed)
+    private void Publish(CompletedSearch completed, bool final = false)
     {
+        _searching = false;
         var panel = _panel!; var fresh = _reader.Capture(); panel.SetSnapshot(fresh);
         if (!Matches(fresh, completed.Request))
         { panel.SetSolverStatus(SolverStatus.Stale, "发布前的实时快照已变化，已拒绝过期候选。"); return; }
         var result = completed.Outcome;
         var validation = result.ValidationRequest ?? completed.Request;
-        bool Expired() => _round == 0 && _elapsed.Elapsed.TotalSeconds >= 1.95;
+        var verification = Stopwatch.StartNew();
         var approved = new List<SearchCandidate>();
         var constraints = new OrderConstraints(validation.Snapshot.Order, validation.RespectOrder);
         foreach (var candidate in result.Candidates)
         {
-            if (Expired()) break;
+            // Give the best candidate a native check even at the end of a slice.
+            if (verification.ElapsedMilliseconds >= 80 && approved.Count > 0) break;
             if (constraints.Accepts(validation, candidate.Plan.Steps, candidate.Plan.PredictedTier) &&
                 candidate.Plan.PredictedTier == RecipeMapExtractor.VerifyNative(candidate, validation) &&
                 RecipeMapExtractor.VerifyOrder(candidate, validation)) approved.Add(candidate);
         }
-        _choices = PlanAlternative.Select(approved);
-        _choice = 0;
-        if (Expired() && (_choices.Count == 0 || _elapsed.Elapsed.TotalSeconds >= 2))
+        var choices = PlanAlternative.Select(approved);
+        var verified = choices.FirstOrDefault();
+        var statsNow = result.Diagnostics;
+        if (statsNow != null)
         {
-            _choices = Array.Empty<PlanAlternative>();
-            panel.SetAlternatives(_choices, 0);
-            panel.SetSolverStatus(SolverStatus.BudgetExhausted, "本轮在两秒期限内未完成全部复核。");
-            return;
+            _checkpointNote = $"  ·  上段约 {statsNow.FrontierBytes / 1048576.0:F1} MiB" +
+                (statsNow.MemoryLimited ? "（已限流）" : "");
+            _log($"[Search] segment={_segment}, retainedEstimate={statsNow.FrontierBytes}, capped={statsNow.MemoryLimited}, resumedStates={statsNow.CheckpointStates}");
         }
-        var verified = _choices.FirstOrDefault();
+        var rejected = verified == null && result.Candidates.Count > 0;
+        var status = verified != null ? PlanSummary.Status(verified.Plan) : result.Status;
+        // An exhausted state space can answer in less than one frame. Do not
+        // relaunch identical searches for the full five minutes in that case.
+        _stalledSegments = result.Seconds < .15 && result.Expanded == _lastExpanded ? _stalledSegments + 1 : 0;
+        _lastExpanded = result.Expanded;
+        if (!final && _stalledSegments < 3 && !_session.DeadlineReached &&
+            _budget.ShouldAdvance(_elapsed.Elapsed.TotalSeconds, status, rejected))
+        {
+            var next = Math.Min(_round + 1, 3);
+            if (_session.TryContinue(completed.Request, _budget.Options(next, _elapsed.Elapsed.TotalSeconds)))
+            {
+                if (verified != null) _fallback = completed;
+                _round = next; _segment++; _searching = true;
+                return;
+            }
+        }
+        if (verified == null && _fallback != null && !ReferenceEquals(completed, _fallback))
+        {
+            var saved = _fallback; _fallback = null; Publish(saved, final: true); return;
+        }
+        _fallback = null;
+        _choices = choices;
+        _choice = 0;
         if (verified != null)
         {
             // Capture only native-approved immutable data, never Unity objects.
-            var choices = CandidateVerification.Frontier(approved, c => c.Plan.PredictedTier, _ => true);
+            var learned = CandidateVerification.Frontier(approved, c => c.Plan.PredictedTier, _ => true);
             if (validation.Compound == null && !_freezeLearning && RecipeRouteLibrary.IsFreshPot(validation))
                 _routeIo = _routeIo.ContinueWith(_ =>
                 {
-                    try { _routes.Learn(validation, choices); }
+                    try { _routes.Learn(validation, learned); }
                     catch (Exception ex) { _log("Local recipe save failed: " + ex.GetBaseException().Message); }
                 }, TaskScheduler.Default);
             _published = completed.Request;
             _bonusNotice = completed.Request.SelectedBonuses.Count > 0 && completed.Request.RespectOrder
                 ? "满足已选加分要求。" : "";
             _publishedTechDetail = string.Format(CultureInfo.InvariantCulture,
-                "原版曲线已复核 · {0:F2} 秒 / {1} 段扩展", _elapsed.Elapsed.TotalSeconds, result.Expanded);
+                "原版曲线已复核 · {0:F2} 秒 · {1} 次扩展 · {2} 段", _elapsed.Elapsed.TotalSeconds, result.Expanded, _segment) + _checkpointNote;
             ShowChoice(panel, completed.Request, 0);
         }
         else
         {
             panel.SetAlternatives(_choices, 0);
-            panel.SetSolverStatus(result.Candidates.Count > 0 ? SolverStatus.Unavailable : result.Status,
-                result.Candidates.Count > 0 ? "未找到通过原版曲线及订单要求复核的方案。" : result.Detail);
+            var message = result.Detail;
+            if (rejected) message = "候选方案未通过原版路径或订单复核，可继续搜索。";
+            else if (result.Status == SolverStatus.BudgetExhausted)
+            {
+                var nextStep = _stalledSegments >= 3 ? "连续多段没有新进展，已暂停。" :
+                    statsNow?.MemoryLimited == true ? "已达到状态预算，可增加内存或继续搜索。" :
+                    "可点「继续」扩大搜索范围。";
+                if (!completed.Request.AllowVortex && completed.Request.World.Map.Vortexes.Count > 0)
+                    nextStep += "也可以勾选「允许利用漩涡」。";
+                message = $"已搜 {_segment} 段，耗时 {_elapsed.Elapsed.TotalSeconds:F1} 秒。{nextStep}";
+            }
+            panel.SetSolverStatus(rejected ? SolverStatus.BudgetExhausted : result.Status, message,
+                (message == result.Detail ? "" : result.Detail) + _checkpointNote);
         }
         _log(string.Format(CultureInfo.InvariantCulture, "Search finished: {0}; {1:F3}s, segments={2}, layer={3}; {4}", result.Status, result.Seconds, result.Expanded, result.Depth, result.Detail));
         if (result.Diagnostics is { } stats)
@@ -237,7 +304,7 @@ internal sealed partial class SolverController : IDisposable
     {
         _choice = index;
         var plan = _choices[index].Plan;
-        panel.SetPlan(plan, request.Snapshot, compact: _choices.Count == 1);
+        panel.SetPlan(plan, request.Snapshot);
         panel.SetAlternatives(_choices, index);
         _publishedStatus = PlanSummary.Status(plan);
         _stockWarning = false;

@@ -23,14 +23,30 @@ public sealed class PanelModeState
     public void ToggleBookmark() => Show(Mode == PanelMode.Bookmark ? LastExpanded : PanelMode.Bookmark);
 }
 
+// Availability follows the verified plan and progress, never the panel size.
+public readonly struct SolverActionState
+{
+    public SolverActionState(bool ready, bool searching, bool running, bool hasPlan, bool hasNextStep, bool checkedSteps)
+    {
+        CanSolve = !running && (ready || searching);
+        CanExecute = running || (ready && !searching && hasPlan && hasNextStep && !checkedSteps);
+        SolveTitle = searching ? "取消求解" : hasPlan ? "重新求解" : "一键求解";
+        ExecuteTitle = running ? "停止 F10" : checkedSteps && hasNextStep ? "请先重算" : "自动执行";
+    }
+    public bool CanSolve { get; }
+    public bool CanExecute { get; }
+    public string SolveTitle { get; }
+    public string ExecuteTitle { get; }
+}
+
 public static class PanelDocking
 {
-    public const float LeftColumnFraction = 0.46f;
-    public const float Padding = 8;
-    public const float Gap = 4;
-    public const float HeaderHeight = 34;
-    public const float FooterHeight = 66;
-    public const float BodyHeight = 216;
+    public const float LeftColumnFraction = 318f / 802f;
+    public const float Padding = 14;
+    public const float Gap = 10;
+    public const float HeaderHeight = 38;
+    public const float FooterHeight = 80;
+    public const float BodyHeight = 350;
     public const float TitleFontSize = 21;
     public const float BodyFontSize = 15;
     public const float SecondaryFontSize = 14;
@@ -38,14 +54,14 @@ public static class PanelDocking
         (left ? LeftColumnFraction : 1 - LeftColumnFraction);
     public static Point2 Size(PanelMode mode) => mode switch
     {
-        PanelMode.Full => new Point2(760, 340),
-        PanelMode.Compact => new Point2(596, 72),
-        _ => new Point2(104, 28)
+        PanelMode.Full => new Point2(850, 516),
+        PanelMode.Compact => new Point2(644, 120),
+        _ => new Point2(184, 36)
     };
     public static Point2 DefaultPosition(PanelMode mode) => mode switch
     {
-        PanelMode.Full => new Point2(-70, -728),
-        PanelMode.Compact => new Point2(-140, -976),
+        PanelMode.Full => new Point2(-510, -548),
+        PanelMode.Compact => new Point2(-640, -944),
         _ => new Point2(0, -16)
     };
 

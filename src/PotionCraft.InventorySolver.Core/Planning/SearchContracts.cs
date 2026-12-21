@@ -117,12 +117,15 @@ public sealed class SearchOptions
 {
     public SearchOptions(double budgetSeconds = 2, int beamWidth = 64, int maxIngredients = 15, bool enableEnhancedActions = true,
         SearchLane lane = SearchLane.General, SharedParetoPool? sharedPool = null, OneStepCapture? capture = null,
-        RouteSearchGuidance? guidance = null, string? ingredientFamily = null, double goldLimit = double.PositiveInfinity)
+        RouteSearchGuidance? guidance = null, string? ingredientFamily = null, double goldLimit = double.PositiveInfinity,
+        int memoryMiB = SearchBudget.DefaultMemoryMiB, bool checkpoint = false)
     {
         if (double.IsNaN(goldLimit) || goldLimit < 0) throw new ArgumentOutOfRangeException(nameof(goldLimit));
         BudgetSeconds = budgetSeconds; BeamWidth = beamWidth; MaxIngredients = maxIngredients; EnableEnhancedActions = enableEnhancedActions;
         Lane = lane; SharedPool = sharedPool; Capture = capture ?? guidance?.Capture; Guidance = guidance; IngredientFamily = ingredientFamily;
         GoldLimit = goldLimit;
+        MemoryMiB = Math.Clamp(memoryMiB, 1, 4096);
+        Checkpoint = checkpoint;
     }
     public RouteSearchGuidance? Guidance { get; }
     public string? IngredientFamily { get; }
@@ -130,6 +133,8 @@ public sealed class SearchOptions
     public OneStepCapture? Capture { get; }
     public SearchLane Lane { get; }
     public SharedParetoPool? SharedPool { get; }
+    public int MemoryMiB { get; }
+    public bool Checkpoint { get; }
     public double BudgetSeconds { get; }
     public int BeamWidth { get; }
     public int MaxIngredients { get; }
@@ -141,6 +146,9 @@ public sealed class SearchOptions
 
 public sealed class SearchDiagnostics
 {
+    public long FrontierBytes { get; internal set; }
+    public bool MemoryLimited { get; internal set; }
+    public int CheckpointStates { get; internal set; }
     public double PotentialMilliseconds { get; internal set; }
     public int PotentialCells { get; internal set; }
     public int PotentialSeeds { get; internal set; }

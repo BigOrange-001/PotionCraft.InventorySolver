@@ -2,6 +2,9 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using PotionCraftInventorySolver.Core.Model;
+using PotionCraftInventorySolver.Core.Geometry;
+using PotionCraftInventorySolver.Core.Presentation;
+using PotionCraftInventorySolver.Core.Simulation;
 using PotionCraftInventorySolver.Core.Planning;
 using PotionCraftInventorySolver.Integrations;
 using PotionCraftInventorySolver.Planning;
@@ -153,4 +156,77 @@ Check(ProbeInput.StirTail(mixed,false,7,2) == 7, "partial stir before crystal");
 Reject(() => ProbeInput.StirTail(mixed,false,5,4), "partial stir past crystal");
 Check(ProbeInput.StirTail(new BrewMotion(3),true,null,3) == 0, "ordinary stir to end");
 Check(ProbeInput.StirInput(.002f,0,1,.02f,1) * .02f > .001f, "native trigger threshold");
-Console.WriteLine($"PASS {passed} checks including {passed-crystalsBefore} crystal/queue checks.");
+var budgetBefore = passed;
+var commands = new SolverActionState(true, false, false, false, false, false);
+Check(commands.CanSolve && !commands.CanExecute && commands.SolveTitle == "一键求解", "solve before a plan");
+commands = new SolverActionState(true, true, false, true, true, false);
+Check(commands.CanSolve && !commands.CanExecute && commands.SolveTitle == "取消求解", "cancel instead of executing during search");
+commands = new SolverActionState(true, false, false, true, true, false);
+var modes = new PanelModeState(PanelMode.Full);
+modes.Show(PanelMode.Compact);
+modes.ToggleBookmark();
+Check(commands.CanExecute && modes.Mode == PanelMode.Bookmark && modes.LastExpanded == PanelMode.Compact,
+    "verified plan supports compact and bookmark");
+modes.ToggleBookmark();
+modes.Show(PanelMode.Full);
+Check(commands.CanExecute && commands.SolveTitle == "重新求解" && commands.ExecuteTitle == "自动执行" &&
+    modes.Mode == PanelMode.Full, "same commands in full view");
+Check(!new SolverActionState(true, false, false, true, true, true).CanExecute, "replan after manual progress");
+Check(!new SolverActionState(true, false, false, true, false, true).CanExecute, "finished plan cannot be replayed");
+commands = new SolverActionState(false, false, true, true, true, true);
+Check(!commands.CanSolve && commands.CanExecute && commands.ExecuteTitle == "停止 F10", "stop remains available while executing");
+var maximum = new SearchBudget(999, true, 9999);
+Check(maximum.Seconds == 300 && maximum.MemoryMiB == 4096, "five minute ceiling");
+var minimum = new SearchBudget(-1, false, 0);
+Check(minimum.Seconds == 1 && minimum.MemoryMiB == 64, "budget minima");
+Check(maximum.Options(0, 0).BudgetSeconds == 5 && !maximum.Options(0, 0).Checkpoint, "initial slice");
+Check(maximum.Options(1, 5).Checkpoint && maximum.Options(1, 5).MemoryMiB == 4096, "later checkpoint");
+Check(maximum.Options(3, 299.7).BudgetSeconds is > 0 and < .31 && maximum.Options(3, 301).BudgetSeconds == 0, "one shared clock");
+Check(maximum.ShouldAdvance(2, SolverStatus.BudgetExhausted, false) &&
+    maximum.ShouldAdvance(2, SolverStatus.BudgetExhaustedFallback, false), "continue on incomplete results");
+Check(!maximum.ShouldAdvance(300, SolverStatus.BudgetExhausted, false) &&
+    !maximum.ShouldAdvance(1, SolverStatus.Tier3PlanReady, false) &&
+    !maximum.ShouldAdvance(1, SolverStatus.KnownImpossible, false) &&
+    !maximum.ShouldAdvance(1, SolverStatus.Cancelled, false), "end conditions");
+Check(!minimum.ShouldAdvance(0, SolverStatus.BudgetExhausted, false) &&
+    maximum.ShouldAdvance(1, SolverStatus.Tier3PlanReady, true), "retry only if segmented and native verification rejected");
+Check(PanelDocking.HeaderHeight + PanelDocking.BodyHeight + PanelDocking.FooterHeight +
+    PanelDocking.Padding * 2 + PanelDocking.Gap * 2 == PanelDocking.Size(PanelMode.Full).Y, "full height");
+Check(PanelDocking.ColumnWidth(true) >= 317 && PanelDocking.ColumnWidth(false) >= 483, "column widths");
+foreach (var mode in new[] { PanelMode.Full, PanelMode.Compact, PanelMode.Bookmark })
+{
+    var p = PanelDocking.Clamp(mode, new Point2(-654, -958), 1920, 1080);
+    var size = PanelDocking.Size(mode);
+    Check(p.X - size.X / 2 >= -948 && p.Y - size.Y >= -1068, "previous drag position " + mode);
+}
+
+// Zero time leaves a real, unexpanded seed in the economy lane. Resuming
+// must retain that state and the exact revision without relying on CPU speed.
+var curve = new CurveModel(new[] { new CurveKey(0, 1), new CurveKey(1, 0) });
+var straight = new CubicSegment(default, new Point2(.3f, 0), new Point2(.7f, 0), new Point2(1, 0));
+var map = new MapGeometry(77, new Bounds2(-12, -12, 12, 12), Array.Empty<ZoneShape>());
+var world = new WorldSnapshot(map, new PhysicsSettings(.1f, default), new TierRules(curve, curve, .6f),
+    new[] { new IngredientDefinition("Waterbloom", "flower", new[] { straight }, .05f, .1f) }, default, 0, 0);
+var target = new EffectTarget("Water/Test", "Test", "Test", new Point2(0, 6), 0, EffectDiscovery.Known);
+var fixture = new SearchRequest(world, initial, target, .5f, new Polyline(new[] { default(Point2) }), false, false, "checkpoint");
+var search = new HybridAStarSearch();
+var firstSlice = search.Search(fixture, new SearchOptions(0, lane: SearchLane.Economy, memoryMiB: 16));
+Check(firstSlice.Diagnostics?.FrontierBytes > 0 && search.RetainedRevision == "checkpoint", "seed accounting");
+var secondSlice = search.Continue(new SearchOptions(0, lane: SearchLane.Economy, memoryMiB: 16, checkpoint: true));
+Check(secondSlice.Diagnostics is { CheckpointStates: > 0, ResumedSlices: 1, FrontierBytes: > 0 and <= 16777216 }, "checkpoint resumption");
+// Continue the seed along a real straight-line recipe instead of only
+// asserting that an empty time slice can be resumed.
+var east = new EffectTarget("Water/East", "East", "East", new Point2(1, 0), 0, EffectDiscovery.Known);
+var reachable = new SearchRequest(world, initial, east, .5f, new Polyline(new[] { default(Point2) }), false, false, "reachable");
+var brewing = new HybridAStarSearch();
+brewing.Search(reachable, new SearchOptions(0, lane: SearchLane.Economy, memoryMiB: 16));
+var found = brewing.Continue(new SearchOptions(1, lane: SearchLane.Economy, memoryMiB: 16, checkpoint: true));
+Check(found.Candidates.Any(c => c.Plan.PredictedTier == 3 && c.Plan.IngredientCount == 1 &&
+    c.Plan.Steps.Any(s => s.Action == RecipeAction.Collect)), "one ingredient solution after a checkpoint");
+using (var session = new SearchSession())
+{
+    session.SetDeadline(0);
+    session.Start(fixture, new SearchOptions(5));
+    Check(session.DeadlineReached && session.Poll() == null && !session.IsRunning, "expired search cannot start");
+}
+Console.WriteLine($"PASS {passed} checks including {budgetBefore - crystalsBefore} crystal/queue and {passed - budgetBefore} budget/UI checks.");

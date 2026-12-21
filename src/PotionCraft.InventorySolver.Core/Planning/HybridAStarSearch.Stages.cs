@@ -68,7 +68,7 @@ public sealed partial class HybridAStarSearch
                     if (!node.Retired && node.Cost > 0) Offer(node.Copy());
         }
         var round = 0;
-        while (_watch.Elapsed.TotalSeconds < end)
+        while (!_memory.Full && _watch.Elapsed.TotalSeconds < end)
         {
             var lightReady = HasWork(_light); var heavyReady = HasWork(_heavy);
             if (!lightReady && !heavyReady) break;
