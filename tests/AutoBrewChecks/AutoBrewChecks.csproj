@@ -4,6 +4,7 @@
     <OutputType>Exe</OutputType>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../../src/PotionCraft.InventorySolver/Snapshotting/MaterialRevision.cs" Link="MaterialRevision.cs" />
     <ProjectReference Include="../../src/PotionCraft.InventorySolver.Core/PotionCraft.InventorySolver.Core.csproj" />
     <Compile Include="../../src/PotionCraft.InventorySolver/Planning/AutoBrewGuard.cs" Link="AutoBrewGuard.cs" />
     <Compile Include="../../src/PotionCraft.InventorySolver/Integrations/ProbeInput.cs" Link="ProbeInput.cs" />

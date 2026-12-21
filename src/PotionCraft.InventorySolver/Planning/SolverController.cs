@@ -84,7 +84,7 @@ internal sealed partial class SolverController : IDisposable
 
     public void Tick(GameSnapshot snapshot)
     {
-        _map.Tick(snapshot);
+        _map.Tick(snapshot, AutoBrewActive);
         var world = _map.World;
         _panel?.SetMapWorld(world);
         if (world != null && !ReferenceEquals(world, _preparedWorld) && (_prepareWorld == null || _prepareWorld.IsCompleted))
@@ -113,7 +113,8 @@ internal sealed partial class SolverController : IDisposable
                 _session.Cancel(); // Invalidate idle search memory without erasing read-only brewing guidance.
             if (_published != null)
             {
-                if (!PlanStillValid(snapshot, _published, _panel.Plan, out var reason))
+                var flight = _brewDriver?.IngredientInFlight == true ? _brewIndex : -1;
+                if (!PlanStillValid(snapshot, _published, _panel.Plan, out var reason, flight))
                 { StopAutoBrew(reason); _panel.InvalidatePlan(reason); _published = null; }
                 else if (reason.Length > 0)
                 { _stockWarning = true; _panel.SetSolverStatus(_publishedStatus, _publishedDetail + "\n" + reason, _publishedTechDetail); }
@@ -320,14 +321,14 @@ internal sealed partial class SolverController : IDisposable
         panel.SetSolverStatus(_publishedStatus, _publishedDetail, _publishedTechDetail);
     }
 
-    private bool PlanStillValid(GameSnapshot current, SearchRequest initial, RecipePlan? plan, out string reason)
+    private bool PlanStillValid(GameSnapshot current, SearchRequest initial, RecipePlan? plan, out string reason, int inTransitIndex = -1)
     {
         reason = "计划上下文已变化，请重新求解。";
         if (plan == null || !current.IsReady || current.Brew == null || current.BaseId != initial.Snapshot.BaseId ||
             _panel?.SelectedTarget?.Id != initial.Target.Id || _map.World?.Map.Version != initial.World.Map.Version ||
             _panel.RespectOrder != initial.RespectOrder || _panel.AllowRotationSalts != initial.AllowRotationSalts ||
             _panel.AllowVortex != initial.AllowVortex || _panel.MaxTargetTier != initial.MaxTargetTier) return false;
-        return PlanExecutionGuard.IsConsistent(current, initial.Snapshot, plan, initial.Target.EffectId, initial.RespectOrder, out reason);
+        return PlanExecutionGuard.IsConsistent(current, initial.Snapshot, plan, initial.Target.EffectId, initial.RespectOrder, out reason, inTransitIndex);
     }
     public void Dispose() { StopAutoBrew("模组已关闭"); EndProbe(); _session.Dispose(); _map.Reset(); _panel = null; }
 }

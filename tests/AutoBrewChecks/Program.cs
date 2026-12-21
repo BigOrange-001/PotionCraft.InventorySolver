@@ -8,6 +8,7 @@ using PotionCraftInventorySolver.Core.Simulation;
 using PotionCraftInventorySolver.Core.Planning;
 using PotionCraftInventorySolver.Integrations;
 using PotionCraftInventorySolver.Planning;
+using PotionCraftInventorySolver.Snapshotting;
 
 // Synthetic checkpoint fixtures only. No game process, save or Unity assemblies.
 var passed = 0;
@@ -102,6 +103,25 @@ Check(ProbeInput.StirInput(.25f,.25f,1,.01f,1) == 0, "queued motion prevents ove
 Check(ProbeInput.PourInput(.001f, f => .01f + f) == 0, "ladle minimum would overshoot");
 Check(!ProbeInput.NeedsSalt(2,2,2,2), "stop after last grain");
 Reject(() => ProbeInput.NeedsSalt(2,1,2,1), "salt stock mismatch");
+
+var exactStock = State(Pot(), 4, 3);
+var opening = State(Pot(), 3, 3);
+Check(PlanExecutionGuard.IsConsistent(opening, exactStock, plan, "WildGrowth", false, out var duringThrow, 0) &&
+    duringThrow == "", "one debit in flight before cauldron receipt");
+Check(PlanExecutionGuard.IsConsistent(opening, exactStock, plan, "WildGrowth", false, out var missing) &&
+    missing.Length > 0, "no credit without native throw");
+Check(PlanExecutionGuard.IsConsistent(State(Pot(1), 3, 3), exactStock, plan, "WildGrowth", false,
+    out var received, 0) && received == "", "normal usage after receipt");
+Check(PlanExecutionGuard.IsConsistent(State(Pot(1), 2, 3), exactStock, plan, "WildGrowth", false,
+    out var doubleDebit, 0) && doubleDebit.Length > 0, "receipt cannot double-credit an extra missing copy");
+Check(PlanExecutionGuard.IsConsistent(State(Pot(1,1), 3, 1), exactStock, plan, "WildGrowth", false,
+    out var repeated, 2) && repeated == "", "second identical ingredient in flight");
+Check(PlanExecutionGuard.IsConsistent(State(Pot(), 3, 2), exactStock, plan, "WildGrowth", false,
+    out var otherLoss, 0) && otherLoss.Length > 0, "unrelated missing item still reported");
+var stamp = new MaterialRevision(17, 4);
+Check(!stamp.RequiresRefresh(new MaterialRevision(17, 5), true), "lazy sampling cache while throwing");
+Check(stamp.RequiresRefresh(new MaterialRevision(17, 5), false), "cache refresh before next brew");
+Check(stamp.RequiresRefresh(new MaterialRevision(18, 5), true), "real trajectory change during throw");
 
 // Immediate crystal, queued crystal and resuming an existing pair of crystals.
 var crystalsBefore = passed;
