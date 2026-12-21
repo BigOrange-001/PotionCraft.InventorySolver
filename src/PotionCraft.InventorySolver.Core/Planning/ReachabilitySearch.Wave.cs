@@ -291,7 +291,7 @@ internal sealed partial class ReachabilitySearch
             if (node.Depth > 0 && _order.TerminalMaterialsSatisfied(node.Used) && Finish(node.Steps, p, node.Angle))
                 Publish();
             if (_request.AllowVortex && (chained || _lane.Count==1)) Arrive(node);
-            if ((lane%5==0 || lane%6==4 || _lane.Count==1) && node.Depth>0 &&
+            if (_reattach==null && (lane%5==0 || lane%6==4 || _lane.Count==1) && node.Depth>0 &&
                 (node.Depth<=3 || wave.Expanded%5==0) && node.Steps[^1].Action!=RecipeAction.Pour)
                 FitNearby(node);
             if (_request.AllowVortex && _sim.TouchingVortex(p, node.Angle, -.008f) is { } v)

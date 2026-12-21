@@ -192,6 +192,10 @@ public sealed class SearchDiagnostics
     public int LinkFinishes { get; internal set; }
     public int LocalTrials { get; internal set; }
     public int LocalFinishes { get; internal set; }
+    public int WindowSearches { get; internal set; }
+    public long WindowStates { get; internal set; }
+    public int WindowTrials { get; internal set; }
+    public int WindowFinishes { get; internal set; }
     public int DetourTrials { get; internal set; }
     public int DetourWins { get; internal set; }
     public int ExchangeTrials { get; internal set; }
@@ -229,6 +233,10 @@ public sealed class SearchDiagnostics
         LinkFinishes+=other.LinkFinishes;
         LocalTrials+=other.LocalTrials;
         LocalFinishes+=other.LocalFinishes;
+        WindowSearches+=other.WindowSearches;
+        WindowStates+=other.WindowStates;
+        WindowTrials+=other.WindowTrials;
+        WindowFinishes+=other.WindowFinishes;
         DetourTrials+=other.DetourTrials;
         DetourWins+=other.DetourWins;
         ExchangeTrials += other.ExchangeTrials;

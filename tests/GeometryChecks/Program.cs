@@ -350,6 +350,32 @@ var east = Herb("east", 4, 0);
         "exchange a cheaper approach on the radial extension of a different worker's stop");
     Check(new ReachabilitySearch.Approaches(128).At(ReachabilitySearch.Approaches.Bin(5),0)==null,
         "new search cannot read the prior request's approaches");
+    input.Samples=null;
+    input.Pool=new SharedParetoPool();
+    Check(input.Pool.Publish(r,new SearchCandidate(old,r.Target.Position,0,1)),"interval search fixture");
+    var sub=new SearchDiagnostics();
+    ReachabilitySearch.RefitPool(r,new SearchOptions(5,maxIngredients:2),sub,new OrderConstraints(null,false),
+        ()=>false,default,new ReachabilitySearch.Frontier(input,1,4));
+    Check(sub.WindowFinishes>0 && sub.WindowStates>0 && input.Pool.At(2) is { } whole &&
+        whole.Plan.Steps[^2].IngredientId=="lift" && whole.Plan.MaterialCost!.Added==3 &&
+        input.Pool.At(1)==null && RecipeReplay.Run(r,whole.Plan).Success,
+        "local geometry is only accepted after the remaining path and real goal replay successfully");
+    var scarce=Make(new[]{Herb("needed",5,0),Herb("start",3,0)},new(8,0));
+    var original=new RecipePlan(1,"Water/Test",new[]{
+        new RecipeStep("start","",1,"",new(3,0),expectedRemainingPathLength:0),
+        new RecipeStep("needed","",1,"",new(8,0),expectedRemainingPathLength:0),
+        new RecipeStep("effect:Test","",0,"",scarce.Target.Position,RecipeAction.Collect)
+    },"",materialCost:new MaterialCost(0,3));
+    var only=new SharedParetoPool();
+    Check(only.Publish(scarce,new SearchCandidate(original,scarce.Target.Position,0,1)),"one remaining unit in suffix");
+    var unused=new IngredientUsage(new Dictionary<string,int>(),scarce.World.Ingredients.Select(m=>m.Id).ToArray());
+    var limited=new ReachabilitySearch.Inputs{Pool=only,Materials=scarce.World.Ingredients.Select((m,i)=>
+        new ReachabilitySearch.Material(m,scarce.Snapshot.Inventory[i],unused,new(1,0))).ToArray()};
+    var missing=new SearchDiagnostics();
+    ReachabilitySearch.RefitPool(scarce,new SearchOptions(2,maxIngredients:2),missing,new OrderConstraints(null,false),
+        ()=>false,default,new ReachabilitySearch.Frontier(limited,1,4));
+    Check(missing.WindowSearches>0 && missing.WindowTrials==0 && missing.WindowFinishes==0 && only.GoalGold(3)==3 && only.At(1)==null,
+        "a cheap prefix that consumes the suffix's only herb never replaces the full solution");
 }
 var up = Herb("up", 0, 4);
 {

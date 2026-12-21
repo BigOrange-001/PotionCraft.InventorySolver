@@ -10,6 +10,11 @@ internal sealed partial class ReachabilitySearch
 {
     private bool Finish(RecipeStep[] steps, Point2 from, float angle)
     {
+        if (_reattach!=null)
+        {
+            _hit=_reattach(steps,from,angle);
+            return _hit!=null;
+        }
         var delta = _world.BasePosition - from;
         var length = delta.Length;
         var radius = _request.ContactRadius;

@@ -74,6 +74,17 @@ internal sealed partial class ReachabilitySearch
         public readonly double Price;
         public readonly int Limit;
         public string Id => Path.Definition.Id;
+        internal Material(Material original,Point2 axis)
+        {
+            Path=original.Path;
+            Envelope=new Lazy<Support>(()=>new Support(Path.Full,axis,
+                Path.Definition.UngroundFraction*Path.Full.Length,!Path.Definition.IsTeleportation));
+            Track=PourRayTrack.Build(Path,axis);
+            Terminal=Path.Definition.IsTeleportation ? Track : PourRayTrack.Build(Path,axis,partial:true);
+            WaterCuts=original.WaterCuts;
+            Price=original.Price;
+            Limit=original.Limit;
+        }
         public Material(IngredientDefinition def, InventoryEntry stock, IngredientUsage used, Point2 axis)
         {
             Path = IngredientPathProfile.For(def, stock.Count);
@@ -105,12 +116,12 @@ internal sealed partial class ReachabilitySearch
     }
 
     private ReachabilitySearch(SearchRequest request, SearchOptions options, SearchDiagnostics stats, int goal,
-        OrderConstraints order, Func<bool> expired, CancellationToken cancellation, Frontier lane)
+        OrderConstraints order, Func<bool> expired, CancellationToken cancellation, Frontier lane,Point2? waypoint=null)
     {
         _request = request; _world = request.World; _options = options; _stats = stats;
         _order = order; _goal = goal; _expired = expired;
         _prices = new MaterialCostLedger(request.Snapshot);
-        _target = request.Target.Position;
+        _target = waypoint ?? request.Target.Position;
         var vector = _target - _world.BasePosition;
         _axis = vector / vector.Length;
         _sim = new BrewingSimulator(_world.Map, _world.Physics, cancellation, request.AllowVortex, useAtlas: false);

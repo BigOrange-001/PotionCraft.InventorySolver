@@ -59,6 +59,7 @@ internal sealed partial class ReachabilitySearch
         };
         try
         {
+            if (lane.Index%2==1 && !expired()) pass.ReplanWindow(token);
             if (lane.Index%2==0 && !expired()) pass.Exchange();
             if (lane.Index%3==2 && !expired() && request.AllowVortex)
                 pass.LinkSpirals(token);
