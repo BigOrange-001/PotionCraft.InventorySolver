@@ -7,7 +7,7 @@ namespace PotionCraftInventorySolver.Core.Planning;
 // The x-axis points from the base through the effect. For a fixed prefix the
 // remaining displacement must cancel y and reach at least the target x.
 // Bounds are outer bounds only. Never treat their overlap as a valid route.
-internal sealed class PourRayTrack
+internal sealed partial class PourRayTrack
 {
     internal readonly struct Vertex
     {

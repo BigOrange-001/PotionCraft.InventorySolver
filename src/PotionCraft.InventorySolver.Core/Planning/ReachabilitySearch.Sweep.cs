@@ -27,10 +27,17 @@ internal sealed partial class ReachabilitySearch
         var depth=node.Depth+1;
         PourRayTrack? sweep=null;
         var calls=0;
+        int bent=0;
+        bool variable=tail!=null && rest!=null && residual>.16f && Math.Abs(tail.Rotation)<1e-5f;
+        var shift=variable ? _target-origin+rest!.AtDistance(tail!.Cursor) : default;
+        var tx=Point2.Dot(_axis,shift);
+        var ty=Point2.Cross(_axis,shift);
         foreach (var m in choices)
         {
             if (!WorthTrying(depth,node.Cost+m.Price,pool) || calls>=10) break;
-            if (!m.Terminal.Overlaps(PourRayTrack.Zero,x,y,radius+.01f) ||
+            bool pair=m.Terminal.Overlaps(PourRayTrack.Zero,x,y,radius+.01f);
+            bool triple=variable && bent<9 && tail!.Material.Track.Overlaps(m.Terminal,tx,ty,radius+.01f);
+            if (!(pair || triple) ||
                 !CanAdd(node.Used,m,node.Cost) || !_order.TerminalMaterialsSatisfied(node.Used.Add(m.Id))) continue;
             Check();
             if (sweep==null)
@@ -44,7 +51,41 @@ internal sealed partial class ReachabilitySearch
                 if (chain.Count<2) return;
                 sweep=PourRayTrack.FromArc(chain);
             }
-            if (!sweep.Overlaps(m.Terminal,x,y,.0001f)) continue;
+            if (triple)
+            {
+                var item=tail!.Material;
+                int work=0,attempts=0;
+                float prior=-1;
+                bool Halt()
+                {
+                    if ((work++&127)==0) Check();
+                    return attempts>=3 || work>=2200 || bent>=9;
+                }
+                // The ingredient was paid for before heating. Sliding its
+                // grind does not move the entry as long as it extends beyond
+                // the cut. The final item may stop before its minimum grind.
+                sweep.VisitTriple(item.Track,m.Terminal,tx,ty,(distance,a,b)=>
+                {
+                    if (distance<.03f || a<tail.Cursor+.015f || b<.01f ||
+                        Math.Abs(prior-distance)<.038f) return false;
+                    prior=distance;
+                    if (Halt()) return true;
+                    attempts++; bent++;
+                    _stats.TripleSweeps++;
+                    var exit=Bend(new Edge(node,null,0,default,v,0,distance,false),v);
+                    if (exit==null) return false;
+                    var after=AdvanceTail(new Edge(exit,null,0,default,null,a,0,false));
+                    if (after==null) return false;
+                    var partial=!m.Path.Definition.IsTeleportation && b<m.Path.Full.Length-.005f;
+                    var end=partial ? AdvanceTail(new Edge(after,m,1,default,null,b,0,true))
+                        : Advance(after,m,m.Path.GrindAtArc(b));
+                    if (end==null || !Finish(end.Steps,end.Position,end.Angle)) return false;
+                    if (_hit!=null && pool.Publish(_request,_hit)) _stats.TripleWins++;
+                    _hit=null;
+                    return true;
+                },Halt);
+            }
+            if (!pair || !sweep.Overlaps(m.Terminal,x,y,.0001f)) continue;
             int tried=0;
             float previous=-1;
             bool Stop() { Check(); return calls>=10 || tried>=3; }

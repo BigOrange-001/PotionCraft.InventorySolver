@@ -29,6 +29,17 @@ internal sealed partial class ReachabilitySearch
         return PourRayTrack.FromArc(vertices);
     }
 
+    // For a settled point F following the turn, preserve F while changing
+    // both the ingredient and its entry cursor. Every cursor s inside the
+    // translated disk is a possible exit Q = F - D(end) + D(s).
+    internal static bool SlideAcross(Geometry.Polyline path,Point2 settled,Point2 center,float radius,
+        Func<float,Point2,bool> accept)
+    {
+        var origin=settled-path.End;
+        return InsideDisk(path,center-origin,radius,.012f,path.Length-.012f,
+            s=>accept(s,origin+path.AtDistance(s)));
+    }
+
     private void Reenter()
     {
         var bank=_lane.Shared.Samples;
@@ -57,7 +68,8 @@ internal sealed partial class ReachabilitySearch
         var seconds=Math.Min(.25,_options.BudgetSeconds*.05);
         bool Stop() { Check(); return clock.Elapsed.TotalSeconds>=seconds; }
         int pick=(lane+round)%hits.Length;
-        for (int c=0;c<hits.Length && !Stop();c++)
+        var rng=new Random(lane*7349+round*13807);
+        for (int c=0;c<hits.Length*3 && !Stop();c++)
         {
             int j=hits[(pick+c)%hits.Length];
             var step=marks[j];
@@ -89,12 +101,51 @@ internal sealed partial class ReachabilitySearch
                 lead=path.AtDistance(cut);
             }
             var suffix=marks.Skip(j+1).Take(marks.Count-j-2).ToArray();
+            float reach=radius+via.ColliderRadius-.024f;
+            var changed=false;
+            if (!flight && held!=null && suffix.Length>0 && suffix[0].Action==RecipeAction.Stir &&
+                suffix[0].ExpectedRemainingPathLength<.0001f && suffix[0].ExpectedPosition is {} settled &&
+                (c>=hits.Length || (lane+round)%3!=0))
+            {
+                int skip=rng.Next(_materials.Length);
+                bool swap=(lane+c+round)%2==0;
+                for (int k=0;k<_materials.Length;k++)
+                {
+                    if (Stop()) return;
+                    var trial=k==0 && !swap ? held : _materials[(skip+k)%_materials.Length];
+                    if (trial.Path.Definition.IsTeleportation ||
+                        trial.Price>held.Price+_materials[0].Price*.8) continue;
+                    var fraction=trial==held && k==0 && !swap ? grind :
+                        rng.Next(3)==0 ? (float)rng.NextDouble() : 1;
+                    var path=trial.Path.AtGrind(fraction);
+                    int encountered=0;
+                    var newCut=0f;
+                    var newExit=default(Point2);
+                    SlideAcross(path,settled,via.EntryCenter,reach-.012f,(s,q)=>
+                    {
+                        if (q.DistanceTo(via.EntryCenter)<.18f ||
+                            trial==held && Math.Abs(s-cut)<.016f && Math.Abs(grind-fraction)<.001f) return false;
+                        if (rng.Next(++encountered)==0) { newCut=s; newExit=q; }
+                        return false;
+                    });
+                    if (encountered==0) continue;
+                    held=trial;
+                    grind=fraction;
+                    cut=newCut;
+                    finish=newExit;
+                    lead=path.AtDistance(cut);
+                    suffix[0]=new RecipeStep(held.Id,held.Path.Definition.Name,0,"搅完漩涡后的剩余路径",
+                        settled,RecipeAction.Stir,step.ExpectedAngle,path.Length-cut);
+                    changed=true;
+                    break;
+                }
+            }
+            if (!changed && c>=hits.Length) continue;
             double fixedCost=(held?.Price ?? 0)+_prices.Estimate(suffix).Added;
             int fixedCount=(held==null ? 0 : 1)+suffix.Count(s=>s.Action==RecipeAction.Ingredient);
             double allowance=plan.MaterialCost!.Added-fixedCost;
             if (allowance<=.00001) continue;
             var center=(flight ? via.ColliderCenter-_world.Physics.Offset.Rotate(step.ExpectedAngle) : via.EntryCenter)-lead;
-            float reach=radius+via.ColliderRadius-.024f;
             var back=flight ? null : ReverseBend(finish-via.EntryCenter,spiral.SpiralStep/(2*MathF.PI),reach,_axis);
             if (!flight && back==null) continue;
             var list=new List<(Prefix node,float rank)>{(root,0)};
@@ -143,6 +194,7 @@ internal sealed partial class ReachabilitySearch
                     actions.Add(bend);
                     actions.AddRange(suffix);
                     _stats.ReentryTrials++;
+                    if (changed) _stats.SlideAcrossTrials++;
                     var moved=Replay(actions);
                     if (_trace.Count!=actions.Count || !Finish(_trace.ToArray(),moved.Position,moved.Angle)) return false;
                     var win=_hit!=null && pool.Publish(_request,_hit);
@@ -151,6 +203,7 @@ internal sealed partial class ReachabilitySearch
                     {
                         _stats.ReentryWins++;
                         if (!flight) _stats.InverseWins++;
+                        if (changed) _stats.SlideAcrossWins++;
                     }
                     return win;
                 }

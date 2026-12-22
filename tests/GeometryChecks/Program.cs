@@ -688,6 +688,12 @@ foreach (var rate in new[]{30,60,90,120,144,165,240})
     Check(ReachabilitySearch.ReverseBend(default,k,2,new(1,0))==null &&
         ReachabilitySearch.ReverseBend(new(2,0),k,2,new(1,0))==null,
         "no radial inverse at a point singularity or outside the disk");
+    var brush=new Polyline(new Point2[]{default,new(-4,1),new(-6,-3),new(-2,-6)});
+    var settledAt=origin+new Point2(2,-5);
+    Check(ReachabilitySearch.SlideAcross(brush,settledAt,origin,1.5f,(s,end)=>
+        end.DistanceTo(origin)<1.5f && s>.01f && s<brush.Length-.01f &&
+        (end+brush.End-brush.AtDistance(s)).DistanceTo(settledAt)<.00001f),
+        "changing a cursor inside a turn preserves the following settled stop");
     for (int j=0;j<96;j++)
     {
         var direction=new Point2(1,0).Rotate(j*53);
@@ -708,6 +714,28 @@ foreach (var rate in new[]{30,60,90,120,144,165,240})
             Math.Abs(s-1.5f)<.001f && Math.Abs(t-theta)<.001f &&
             (start+direction*s+lead).DistanceTo(origin+ReachabilitySearch.InverseSpiral(relative,k,t))<.001f),
             "shifted entry family intersects the approach "+j);
+    }
+}
+{
+    var rng3=new Random(71873);
+    var axis3=new Point2(1,0);
+    for (int k=0;k<300;k++)
+    {
+        Point2 Point() => new(rng3.NextSingle()*8-4,k%7==0 ? 0 : rng3.NextSingle()*8-4);
+        var a=Point(); var b=Point(); var c=Point();
+        if (k%5==0) c=default;
+        if (k%11==0) b=a;
+        PourRayTrack Line(Point2 v) => PourRayTrack.FromArc(new PourRayTrack.Vertex[]{
+            new(default,axis3,0),new(v*.7f,axis3,.7f),new(v,axis3,1)});
+        var goal3=a*rng3.NextSingle()+b*rng3.NextSingle()+c*rng3.NextSingle();
+        if (k%2==0) goal3-=axis3*rng3.NextSingle();
+        Check(Line(a).VisitTriple(Line(b),Line(c),goal3.X,goal3.Y,(i,j,h)=>
+        {
+            var pt=a*i+b*j+c*h;
+            return pt.X>=goal3.X-.0001f && Math.Abs(pt.Y-goal3.Y)<.0001f;
+        },()=>false),"three independent controls intersect a known ray "+k);
+        Check(!Line(a).VisitTriple(Line(b),Line(c),18,0,(_,_,_)=>true,()=>false),
+            "reject a ray beyond triple reach "+k);
     }
 }
 var arcDrift = 0f;
