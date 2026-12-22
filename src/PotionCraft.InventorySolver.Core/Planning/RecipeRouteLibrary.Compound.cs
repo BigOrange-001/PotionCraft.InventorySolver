@@ -38,11 +38,13 @@ public sealed partial class RecipeRouteLibrary
             var position = route.Start;
             var angle = route.Angle;
             var remaining = 0f;
-            foreach (var step in route.Steps)
+            foreach (var stored in route.Steps)
             {
-                if (step.Action == RecipeAction.Collect) break;
-                if (step.Action == RecipeAction.Ingredient &&
-                    (!inventory.TryGetValue(step.IngredientId, out var stock) || stock.Count <= 0 || rules.Forbidden(step.IngredientId))) break;
+                if (stored.Action == RecipeAction.Collect) break;
+                if (stored.Action == RecipeAction.Ingredient &&
+                    (!inventory.TryGetValue(stored.IngredientId, out var stock) || stock.Count <= 0 || rules.Forbidden(stored.IngredientId))) break;
+                // Use the active language for both full templates and mid-stroke cuts.
+                var step = Localize(stored, inventory);
                 var end = step.ExpectedPosition ?? position;
                 if (goal.Tier < 3 && remaining < 0.0001f && !step.QueueOnly && !step.IsTeleportation &&
                     (step.Action == RecipeAction.Ingredient || step.Action == RecipeAction.Pour))

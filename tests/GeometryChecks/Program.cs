@@ -1436,6 +1436,31 @@ using (var cancelled = new CancellationTokenSource())
 }
 var library = new RecipeRouteLibrary();
 Check(library.Remember(diagonal,hit), "seed a verified reusable route");
+{
+    // Stored labels may belong to a different language. Reuse the same
+    // library across requests to catch accidental edits to cached routes.
+    var foreign = Make(new[] { Herb("Waterbloom", 4, 0) }, new(2, 0), rotation:20, salt:20);
+    var catalog = new RecipeRouteLibrary();
+    Check(catalog.Remember(foreign, Probe(foreign)!), "seed a route with an ingredient and a salt");
+    var source = foreign.Snapshot;
+    var inventory = source.Inventory.Select(i => new InventoryEntry(i.Id, i.IsIngredient ? "水之花" : "月盐",
+        i.Category, i.Count, i.IsIngredient, i.BasePrice, i.RarityWeight, i.PriceKnown));
+    var translated = new GameSnapshot(source.Sequence, source.Availability, "", source.BaseId, source.BaseName,
+        source.Order, source.Brew, inventory, source.Targets);
+    var localized = new SearchRequest(foreign.World, translated, foreign.Target, foreign.ContactRadius,
+        Polyline.Empty, true, false, "translated");
+    var goal = new EffectGoal(foreign.Target, 3, foreign.ContactRadius);
+    var template = catalog.CompoundTemplates(localized, goal, 8, () => false).First();
+    Check(template.Any(s => s.IngredientId == "Waterbloom" && s.Name == "水之花") &&
+        template.Any(s => s.IngredientId == "Moon" && s.Name == "月盐" && s.Amount == 20),
+        "compound templates use current inventory names for ingredients and salts");
+    var cuts = catalog.CompoundTemplates(localized, new EffectGoal(foreign.Target, 1, foreign.ContactRadius),
+        8, () => false).ToArray();
+    Check(cuts.Length > 0 && cuts.All(c => c.First(s => s.Action == RecipeAction.Ingredient).Name == "水之花"),
+        "a lower-tier cut keeps the localized name");
+    Check(catalog.CompoundTemplates(foreign, goal, 8, () => false).First()
+        .Any(s => s.IngredientId == "Waterbloom" && s.Name == "Waterbloom"), "keep catalog labels request-local");
+}
 var cached = new CooperativeSearchEngine(library).Search(diagonal,new SearchOptions(.5,workers:2));
 Check(cached.Diagnostics is { GeometrySolved:true, HybridLanes:0, ImprovementProbes:0 } &&
     cached.Candidates.Any(c=>RecipeReplay.Run(diagonal,c.Plan).Success), "cache hit keeps geometry and avoids legacy optimizer");

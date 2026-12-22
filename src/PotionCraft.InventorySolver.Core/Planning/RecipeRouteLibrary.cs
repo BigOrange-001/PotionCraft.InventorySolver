@@ -303,9 +303,10 @@ public sealed partial class RecipeRouteLibrary
 
     private static RecipeStep Localize(RecipeStep s, Dictionary<string, InventoryEntry> inventory)
     {
-        if (!Consumes(s) || !inventory.TryGetValue(s.IngredientId, out var entry)) return s;
+        if (!Consumes(s) || !inventory.TryGetValue(s.IngredientId, out var entry) ||
+            string.IsNullOrWhiteSpace(entry.Name) || entry.Name == s.Name) return s;
         return new RecipeStep(s.IngredientId, entry.Name, s.GrindFraction, s.Instruction, s.ExpectedPosition, s.Action,
             s.ExpectedAngle, s.TravelDistance, s.StirToEnd, s.MinimumGrind, s.IsTeleportation, s.Amount, s.TargetHeat,
-            s.ExpectedRemainingPathLength, positionTolerance: s.PositionTolerance, adaptiveStir: s.AdaptiveStir, queueOnly: s.QueueOnly);
+            s.ExpectedRemainingPathLength, s.GrindInterval, s.PositionTolerance, s.AdaptiveStir, s.QueueOnly);
     }
 }
