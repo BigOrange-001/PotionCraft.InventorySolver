@@ -105,6 +105,44 @@ static SearchRequest Make(IngredientDefinition[] items, Point2 goal, int stock =
 }
 
 {
+    var shortGoal = Make(new[] { Herb("east",5,0) },new(4,0),stock:20);
+    var distantGoal = Make(new[] { Herb("east",5,0) },new(32,0),stock:20);
+    var active = new SearchBudget(300);
+    RecipePlan Plan(double cost, int n = 2, int tier = 3, OptimizationMode mode = OptimizationMode.CostFirst,
+        bool complete = true, float health = .5f) =>
+        new(1, "Water/Test", Enumerable.Repeat(new RecipeStep("east","east",1,"",null),n),"",tier,health,
+            materialCost:new MaterialCost(0,cost,complete:complete), optimization:mode);
+    var progress = new SearchConvergence();
+    Check(!progress.Observe(active,shortGoal,null) && !progress.Observe(active,shortGoal,Plan(1,1,tier:2)) &&
+        !progress.Observe(active,shortGoal,Plan(1,1,complete:false)), "no early stop for missing, fallback or unpriced plans");
+    Check(!progress.Observe(new SearchBudget(300,adaptiveStop:false),shortGoal,Plan(1,1)) &&
+        !progress.Observe(new SearchBudget(300,segmented:false),shortGoal,Plan(1,1)), "fixed searches stay fixed");
+    Check(progress.Observe(active,shortGoal,Plan(1,1)) && progress.Reason.Contains("下界"), "verified price floor stops");
+    Check(!new SearchConvergence().Observe(active,shortGoal,Plan(1.02,1)) &&
+        new SearchConvergence().Observe(new SearchBudget(300,gapPercent:3),shortGoal,Plan(1.02,1)),
+        "near-bound stop requires explicit tolerance");
+    Check(!new SearchConvergence().Observe(new SearchBudget(300,gapPercent:3),shortGoal,
+        Plan(1.02,2,mode:OptimizationMode.CountFirst)), "cost gap alone cannot finish count mode");
+    Check(SearchConvergence.LowerBound(distantGoal).Pieces==7, "unobstructed optimistic reach bound");
+    var shortcut = new VortexDefinition("short",new(2,0),new(2,0),.3f,new(32,0),
+        new Polyline(new Point2[] {default,new(30,0)}));
+    var free = Make(new[] { Herb("east",5,0) }, new(32,0), portals:new[]{shortcut});
+    Check(SearchConvergence.LowerBound(free).Pieces==1 &&
+        SearchConvergence.LowerBound(Make(new[]{ Herb("east",5,0) },new(32,0),pending:true)).Pieces==0,
+        "do not charge for free jumps or a paid tail");
+    var patience = new SearchConvergence();
+    Check(!patience.Observe(active,distantGoal,Plan(15,9)) &&
+        !patience.Observe(active,distantGoal,Plan(15,9)) && !patience.Observe(active,distantGoal,Plan(15,9)) &&
+        !patience.Observe(active,distantGoal,Plan(14.99,9)) && !patience.Observe(active,distantGoal,Plan(14.99,9)) &&
+        !patience.Observe(active,distantGoal,Plan(14.99,8)) && !patience.Observe(active,distantGoal,Plan(14.99,8,health:.7f)) &&
+        !patience.Observe(active,distantGoal,Plan(14.99,8,health:.7f)) &&
+        !patience.Observe(active,distantGoal,Plan(14.99,8,health:.7f)) &&
+        patience.Observe(active,distantGoal,Plan(14.99,8,health:.7f)) && patience.Reason.Contains("未改善"),
+        "cost, count and safety improvements reset outer patience");
+    Check(!patience.Observe(active,distantGoal,null) && !patience.Observe(active,distantGoal,Plan(14.99,8)),
+        "a rejected segment breaks the streak");
+}
+{
     var settings = new ParallelOptions { MaxDegreeOfParallelism = 5 };
     int probes = 0, accepted = 0;
     bool swamp = false;
@@ -713,6 +751,48 @@ Check(Probe(Make(new[] { crystal },new(3,0), walls:new[]{obstacle}))?.Plan.Steps
     Check(diagnostics.SweepOriginWins==1 && memory.At(3) is {} full && full.Plan.UsesVortex &&
         RecipeReplay.Run(query,full.Plan).Success,"inverse spiral links two grinds to a free final stop");
 }
+{
+    // Neither 32.123 nor 6.234 is a sampled grind. At least one horizontal
+    // and one vertical control must be solved together between the fronts.
+    foreach (int stock in new[] { 2, 3 })
+    {
+        var query = Make(new[]{ Herb("across",11.5f,0), Herb("above",0,10) },new(32.123f,6.234f),stock);
+        var joinPool = new SharedParetoPool();
+        var lane = new ReachabilitySearch.Frontier(new ReachabilitySearch.Inputs { Pool=joinPool },1,4);
+        var d = new SearchDiagnostics();
+        ReachabilitySearch.Find(query,new SearchOptions(4,maxIngredients:4),d,3,
+            new OrderConstraints(null,false),()=>d.JoinHits>0 || lane.ControlsChecked,default,lane);
+        if (stock==2)
+            Check(d.JoinHits==0 && joinPool.At(4)==null,"joining fronts shares inventory between both sides");
+        else
+            Check(d.JoinOffers>0 && d.JoinHits==1 && joinPool.At(4) is { } found &&
+                found.Plan.Steps.Count(s=>s.Action==RecipeAction.Ingredient && s.GrindFraction is > 0 and < 1)>=2 &&
+                RecipeReplay.Run(query,found.Plan).Success,"two continuous grinds join forward and reverse approaches");
+    }
+}
+{
+    // The entry is two units into the path, well before the shortest
+    // grind (5.6). The exit alone misses the target, as does the full tail.
+    var gate = new VortexDefinition("split", new(2,0), new(2,0), .35f, new(28,10),
+        new Polyline(new Point2[] { default, new(26,10) }));
+    foreach (var isCrystal in new[] { false, true })
+    {
+        var query = Make(new[] { Herb("one",8,0,.7f,isCrystal) }, new(32,10), portals:new[] { gate });
+        var splitPool = new SharedParetoPool();
+        var lane = new ReachabilitySearch.Frontier(new ReachabilitySearch.Inputs { Pool=splitPool },3,4);
+        var d = new SearchDiagnostics();
+        ReachabilitySearch.Find(query,new SearchOptions(4,maxIngredients:4),d,3,
+            new OrderConstraints(null,false),()=>d.JoinHits>0 || lane.ControlsChecked,default,lane);
+        if (isCrystal)
+            Check(d.JoinHits==0 && splitPool.At(1)==null,"crystal flight cannot stop in the middle to enter a portal");
+        else
+            Check(d.JoinHits==1 && splitPool.At(1) is { } found && found.Plan.IngredientCount==1 &&
+                found.Plan.Steps[0] is { StirToEnd:false, GrindFraction: > .1f and < .3f, TravelDistance: > 1.9f and < 2.1f } &&
+                found.Plan.Steps[1] is { Action: RecipeAction.Vortex, ExpectedRemainingPathLength: > 3.9f and < 4.1f } &&
+                found.Plan.Steps[2] is { Action: RecipeAction.Stir, StirToEnd:true } &&
+                RecipeReplay.Run(query,found.Plan).Success,"one partial grind survives a mid-path portal with paid tail intact");
+    }
+}
 var portal = new VortexDefinition("one", new(2.27f,0), new(2.27f,0), .25f, new(11,0),
     new Polyline(new Point2[] { default, new(8.73f,0) }));
 Check(Probe(Make(new[]{east}, new(10,0), portals:new[]{portal}), 1)?.Plan.UsesVortex == true,
@@ -1204,6 +1284,48 @@ Check(multi.Diagnostics is { GeometryLanes: > 0, HybridLanes:0, GeometryReplays:
     "compound planner uses geometric segments");
 Check(multi.Candidates.Any(c=>c.Plan.Steps.Count(s=>s.Action==RecipeAction.Collect)==2 &&
     RecipeReplay.Run(compound,c.Plan).Success), "both effects replay in geometry-only mode");
+{
+    // A single paid path visits five distinct grade-I annuli. The input
+    // order deliberately zigzags. A center hit would be grade III.
+    var row = Make(new[]{Herb("sweep",12,0,1)},new(2,0),tier:1);
+    var goals = new[]{new EffectGoal(row.Target,1,.4f)}.Concat(new[]{10,4,8,6}.Select(x =>
+        new EffectGoal(new EffectTarget("Water/e"+x,"e"+x,"e"+x,new(x,0),0,EffectDiscovery.Known),1,.4f))).ToArray();
+    var tour = new SearchRequest(row.World,row.Snapshot,row.Target,.4f,Polyline.Empty,true,false,"sweep",
+        maxTargetTier:1,compound:new CompoundSpec(goals));
+    var tourEngine = new BonusAwareSearch(routes:null);
+    var result = tourEngine.Search(tour,new SearchOptions(.6,maxIngredients:1,workers:2,goldLimit:1));
+    var plan = result.Candidates.FirstOrDefault()?.Plan;
+    Check(plan != null && result.Diagnostics?.TourDepths?[5] > 0 && plan.IngredientCount==1 &&
+        plan.Steps.Count(s=>s.Action==RecipeAction.Collect && s.Amount==1)==5 &&
+        plan.Steps.Any(s=>s.Action==RecipeAction.Collect && s.ExpectedRemainingPathLength>1) &&
+        RecipeReplay.Run(tour,plan,correctFinalPour:false).Success,"five exact grades share one paid path");
+    var follow = tourEngine.Continue(new SearchOptions(.15,maxIngredients:1,workers:2,checkpoint:true,goldLimit:1));
+    Check(follow.Candidates.Any(c=>c.Plan.MaterialCost?.Added==1 && RecipeReplay.Run(tour,c.Plan).Success),
+        "segmented search keeps the complete tour");
+    var capped = CompoundPlanner.Solve(tour,new SearchOptions(.12,maxIngredients:1,workers:1,goldLimit:.99));
+    Check(capped.Candidates.Count==0,"annulus sweep respects gold across all collects");
+    // The entry lies on the suffix after collecting the first effect.
+    // Neither collecting nor heating should discard or rebuy the tail.
+    var carryPortal = new VortexDefinition("carry",new(4,0),new(4,0),.35f,new(30,10),
+        new Polyline(new Point2[]{default,new(26,10)}));
+    SearchRequest Cross(bool crystal, bool allow)
+    {
+        var start = Make(new[]{Herb("path",12,0,1,crystal)},new(2,0),tier:1,portals:new[]{carryPortal});
+        var extra = new[]{32,35}.Select(x=>new EffectGoal(
+            new EffectTarget("Water/t"+x,"t"+x,"t"+x,new(x,10),0,EffectDiscovery.Known),1,.4f));
+        return new SearchRequest(start.World,start.Snapshot,start.Target,.4f,Polyline.Empty,true,false,"midflight",
+            allowVortex:allow,maxTargetTier:1,compound:new CompoundSpec(new[]{new EffectGoal(start.Target,1,.4f)}.Concat(extra)));
+    }
+    var crossing = Cross(false,true);
+    var jumped = CompoundPlanner.Solve(crossing,new SearchOptions(.45,maxIngredients:1,workers:2,goldLimit:1));
+    Check(jumped.Candidates.Any(c=>c.Plan.IngredientCount==1 && c.Plan.UsesVortex &&
+        c.Plan.Steps.Count(s=>s.Action==RecipeAction.Collect)==3 &&
+        c.Plan.Steps.First(s=>s.Action==RecipeAction.Vortex).ExpectedRemainingPathLength > 7 &&
+        RecipeReplay.Run(crossing,c.Plan,correctFinalPour:false).Success),"one stroke collects, jumps and collects twice");
+    foreach (var impossible in new[]{Cross(true,true),Cross(false,false)})
+        Check(CompoundPlanner.Solve(impossible,new SearchOptions(.1,maxIngredients:1,workers:1)).Candidates.Count==0,
+            "no mid-flight crystal stop or disabled portal on a tour");
+}
 {
     var stroke = Make(new[]{Herb("long",10,0,1)}, new(4,0));
     var beyond = new EffectTarget("Water/Beyond", "Beyond", "Beyond", new(8,0), 0, EffectDiscovery.Known);

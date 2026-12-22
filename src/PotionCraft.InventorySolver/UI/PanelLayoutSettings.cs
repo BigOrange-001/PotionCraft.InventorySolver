@@ -17,8 +17,12 @@ internal sealed class PanelLayoutSettings
     private readonly ConfigEntry<bool> _exactGrind, _fastCooling;
     private readonly ConfigEntry<int> _seconds, _memoryMiB;
     private readonly ConfigEntry<bool> _segmented, _hybrid, _safeOnly, _allowVortex;
+    private readonly ConfigEntry<bool> _adaptiveStop;
+    private readonly ConfigEntry<int> _gapPercent;
 
-    public SearchBudget Budget => new SearchBudget(_seconds.Value, _segmented.Value, _memoryMiB.Value, _hybrid.Value);
+    public SearchBudget Budget => new SearchBudget(_seconds.Value, _segmented.Value, _memoryMiB.Value, _hybrid.Value,
+        _adaptiveStop.Value, _gapPercent.Value);
+    public void SetAdaptiveStop(bool enabled) => _adaptiveStop.Value = enabled;
     public void SetHybrid(bool enabled) => _hybrid.Value = enabled;
     public void SetSeconds(int seconds) => _seconds.Value = seconds;
     public void SetMemory(int memory) => _memoryMiB.Value = memory;
@@ -30,6 +34,8 @@ internal sealed class PanelLayoutSettings
         _memoryMiB = config.Bind("Solver", "FrontierMiB", SearchBudget.DefaultMemoryMiB,
             "Estimated search state budget across lanes (64-4096 MiB). Excludes game, map caches and scratch space.");
         _segmented = config.Bind("Solver", "Segmented", true, "Continue the search in five-second segments until a verified goal or the deadline.");
+        _adaptiveStop = config.Bind("Solver", "AdaptiveStop", true, "分段搜索达到成本下界或方案持续未改善时提前结束。");
+        _gapPercent = config.Bind("Solver", "GapPercent", 0, "允许距离成本下界的百分比（0 到 5），默认 0 不放宽。");
         _hybrid = config.Bind("Search", "EnableHybridAStar", false, "Also run the original Hybrid A* solver alongside geometric search.");
         _safeOnly = config.Bind("Search", "SafeOnly", SearchPolicy.SafeOnlyByDefault, "只选保留生命余量且通过操作误差检查的路线。");
         _allowVortex = config.Bind("Search", "AllowVortex", SearchPolicy.AllowVortexByDefault, "允许利用漩涡。");

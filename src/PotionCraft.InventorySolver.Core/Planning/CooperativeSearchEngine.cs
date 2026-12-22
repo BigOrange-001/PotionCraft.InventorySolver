@@ -150,7 +150,7 @@ public sealed class CooperativeSearchEngine
         var geometryDeadline = options.EnableHybridAStar && options.Workers == 1
             ? (clock.Elapsed.TotalSeconds + deadline) * .5 : deadline;
         var stopTicks = geometryDeadline * Stopwatch.Frequency;
-        var refitTicks = stopTicks * .81;
+        bool distant = groups >= 8 && request.Target.Position.DistanceTo(request.World.BasePosition) >= 28;
         void ProbeGeometry(int group)
         {
             if (haveGoal && (_geometry[group].Work==null || _geometry[group].Work is {Started:true,Open.Count:0}))
@@ -164,6 +164,11 @@ public sealed class CooperativeSearchEngine
             bool optimize = !options.EnableHybridAStar && options.MaxIngredients > 2 && goal == 3 &&
                 options.BudgetSeconds >= 1 && request.Compound == null;
             bool refining = false;
+            // Don't make all the refiners wait for the same incumbent. On
+            // long routes start some from earlier, different approaches.
+            // A smaller inventory without salt leaves fewer useful turns.
+            int stride = request.AllowRotationSalts && !constraints.ForbidsSalts ? 6 : 3;
+            var refitTicks = stopTicks * (distant && group % stride == 2 ? .60 : .81);
             bool ProbeExpired()
             {
                 cancellation.ThrowIfCancellationRequested();

@@ -180,7 +180,7 @@ internal sealed partial class ReachabilitySearch
         var cost = _prices.Estimate(actions);
         if (cost.Added > _options.GoldLimit || !_order.Accepts(_request, actions, _goal)) return false;
         var pieces=prefix.Count(s => s.Action == RecipeAction.Ingredient);
-        if ((_lane.Work != null || _refitting) && _lane.Shared.Pool is { } pool && !WorthTrying(pieces, cost.Added, pool))
+        if ((_lane.Work != null || _refitting || _joining) && _lane.Shared.Pool is { } pool && !WorthTrying(pieces, cost.Added, pool))
             return false;
         if (pieces==1) _stats.SingleReplays++;
         var result = Replay(actions);
@@ -261,7 +261,9 @@ internal sealed partial class ReachabilitySearch
                 }
             }
         }
-        if (_lane.Work != null || _refitting) return true;
+        // As in Wave, publish a fixed grind only after drift checks. Computing
+        // a wider manual interval must not hold up the first executable plan.
+        if (_lane.Work != null || _refitting || _joining) return true;
         var profiles = _materials.ToDictionary(m => m.Id, m => m.Path, StringComparer.Ordinal);
         try
         {

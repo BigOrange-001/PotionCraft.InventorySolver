@@ -61,6 +61,11 @@ internal sealed partial class ReachabilitySearch
         // advance the generation even when an earlier job hits the clock.
         var jobs=new List<Action>(15);
         bool rotate=request.AllowRotationSalts && !order.ForbidsSalts;
+        // A settled portal accepts any safe approach inside its entry disk.
+        // Refit it early, then let the other workers improve the new tail.
+        if (lane.Count >= 8 && lane.Index % 3 == 2 && request.AllowVortex &&
+            request.World.Map.Vortexes.Count > 0 && pass._target.DistanceTo(pass._world.BasePosition) >= 28)
+            jobs.Add(pass.Reenter);
         if (lane.Index%3==0 && rotate && request.AllowVortex) jobs.Add(pass.ResumeTransfer);
         if (rotate && lane.Index%6==1 && lane.Round>0 && request.AllowVortex && request.World.Map.Vortexes.Count>0)
             jobs.Add(()=>pass.TransitQueue(token));

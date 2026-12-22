@@ -29,6 +29,7 @@ internal sealed partial class ReachabilitySearch
     private readonly List<RecipeStep> _trace = new();
     private ObstaclePotential? _field;
     private SearchCandidate? _hit;
+    private bool _joining;
     private sealed class EndOfProbe : Exception { }
 
     internal sealed class Inputs
@@ -62,7 +63,7 @@ internal sealed partial class ReachabilitySearch
         internal bool Spare;
         internal List<Prefix>? Nodes;
         internal int Depth, Single, Pair;
-        internal bool PortalsChecked, ControlsChecked, PairsRotated;
+        internal bool PortalsChecked, ControlsChecked, PairsRotated, Joined;
         internal int Steering, GuidedSteering, Round, SteeringPass, Combinations;
         internal int OpeningPass, WaterPairs, MixPass, Discount, DrawRound, FanPass, TransitPass;
         internal Frontier(Inputs shared, int index, int count)
@@ -251,6 +252,18 @@ internal sealed partial class ReachabilitySearch
         if (_openings.Length == 0 && _materials.Length > 0)
             _openings = new[] { _materials[_lane.Index % _materials.Length] };
         if (_openings.Length == 0) return;
+        // Do not wait for the obstacle field or a first incumbent to start
+        // matching two reachability fronts. Keep the other lanes independent.
+        if (!_lane.Joined && !_lane.Spare && _lane.Work == null && _lane.Nodes == null &&
+            _goal == 3 && inputs.Pool != null && _options.MaxIngredients >= 4 &&
+            _lane.Count >= 4 && IsFrontLane && _options.BudgetSeconds >= .5 &&
+            _target.DistanceTo(root.Position) >= 28 && Math.Abs(TierRules.DeltaAngle(brew.Angle, _world.BaseAngle)) < .0001f)
+        {
+            _lane.Joined = true;
+            _joining = true;
+            try { JoinFronts(root); }
+            finally { _joining = false; }
+        }
         // On a large team, let one lane try a direct chain while the
         // others inspect short controls, rotations and portal entries.
         if (_lane.Index == 0 && _lane.Count >= 6 && _lane.Nodes == null && !_lane.ControlsChecked &&
@@ -396,7 +409,12 @@ internal sealed partial class ReachabilitySearch
                 }
                 if (refine)
                 {
-                    if (_field != null && _request.AllowRotationSalts && !_order.ForbidsSalts)
+                    // For distant goals keep the economy group expanding
+                    // cheap prefixes while count lanes try long salt turns.
+                    bool prioritizeCost = _request.Optimization == OptimizationMode.CostFirst &&
+                        !_order.PrefersCount && _lane.Count >= 8 && _lane.Index % 6 == 1 &&
+                        _target.DistanceTo(root.Position) >= 28;
+                    if (!prioritizeCost && _field != null && _request.AllowRotationSalts && !_order.ForbidsSalts)
                     {
                         SearchChords(root);
                         for (; _lane.GuidedSteering < _openings.Length; _lane.GuidedSteering++)

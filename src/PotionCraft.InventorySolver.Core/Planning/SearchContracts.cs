@@ -186,6 +186,9 @@ public sealed class SearchDiagnostics
     public int HybridLanes { get; internal set; }
     public int GeometryLanes { get; internal set; }
     public long GeometryPrefixes { get; internal set; }
+    public int[]? TourDepths { get; internal set; }
+    public int JoinOffers { get; internal set; }
+    public int JoinHits { get; internal set; }
     public int GeometryDepth { get; internal set; }
     public int GeometryIntersections { get; internal set; }
     public int GeometryReplays { get; internal set; }
@@ -329,6 +332,8 @@ public sealed class SearchDiagnostics
     internal void AccumulateGeometry(SearchDiagnostics other)
     {
         GeometryPrefixes += other.GeometryPrefixes;
+        JoinOffers += other.JoinOffers;
+        JoinHits += other.JoinHits;
         GeometryWorkerSeconds += other.GeometryMilliseconds*.001;
         GeometryDepth = Math.Max(GeometryDepth, other.GeometryDepth);
         GeometryIntersections += other.GeometryIntersections;
