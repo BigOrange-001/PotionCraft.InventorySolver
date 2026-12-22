@@ -93,6 +93,7 @@ internal sealed partial class SolverController : IDisposable
         if (world != null && !ReferenceEquals(world, _preparedWorld) && (_prepareWorld == null || _prepareWorld.IsCompleted))
         {
             _preparedWorld = world;
+            _log($"[Ingredients] base={snapshot.BaseId} registered={world.Ingredients.Count} sampledWithoutCache={world.Ingredients.Count(i => i.NativePoints != null)}");
             _prepareWorld = Task.Run(() =>
             {
                 try { world.PrepareStaticGeometry(); }
@@ -180,7 +181,7 @@ internal sealed partial class SolverController : IDisposable
         _segment = 1; _lastProgress = -100; _checkpointNote = ""; _fallback = _preview = null;
         _lastExpanded = -1; _stalledSegments = 0;
         _session.SetDeadline(_budget.Seconds - _elapsed.Elapsed.TotalSeconds);
-        var options = _budget.Options(_round, _elapsed.Elapsed.TotalSeconds);
+        var options = _budget.Options(_round, _elapsed.Elapsed.TotalSeconds, request);
         var resumed = more && _session.TryContinue(request!, options);
         if (!resumed) { panel.ClearPlan(); _session.Start(request!, options); _published = null; }
         _searching = true;
@@ -280,7 +281,7 @@ internal sealed partial class SolverController : IDisposable
         var advance = !final && _stalledSegments < 3 && !_session.DeadlineReached &&
             _budget.ShouldAdvance(_elapsed.Elapsed.TotalSeconds, status, rejected, statsNow?.DeferredEdges ?? 0,
                 statsNow?.GeometryTimedOut==true);
-        if (advance && _convergence.Observe(_budget, validation, verified?.Plan))
+        if (advance && _convergence.Observe(_budget, validation, verified?.Plan, _elapsed.Elapsed.TotalSeconds))
         {
             _checkpointNote += "  ·  " + _convergence.Reason;
             _log("[Search] " + _convergence.Reason);
@@ -289,7 +290,7 @@ internal sealed partial class SolverController : IDisposable
         if (advance)
         {
             var next = Math.Min(_round + 1, 3);
-            if (_session.TryContinue(completed.Request, _budget.Options(next, _elapsed.Elapsed.TotalSeconds)))
+            if (_session.TryContinue(completed.Request, _budget.Options(next, _elapsed.Elapsed.TotalSeconds, completed.Request)))
             {
                 if (verified != null)
                 {
@@ -354,7 +355,9 @@ internal sealed partial class SolverController : IDisposable
             panel.SetSolverStatus(rejected ? SolverStatus.BudgetExhausted : result.Status, message,
                 (message == result.Detail ? "" : result.Detail) + _checkpointNote);
         }
-        _log(string.Format(CultureInfo.InvariantCulture, "Search finished: {0}; {1:F3}s, segments={2}, layer={3}; {4}", result.Status, result.Seconds, result.Expanded, result.Depth, result.Detail));
+        _log(string.Format(CultureInfo.InvariantCulture,
+            "Search finished: {0}, total={1:F3}s, segments={2}, lastSegment={3:F3}s, expanded={4}, layer={5}, {6}",
+            result.Status, _elapsed.Elapsed.TotalSeconds, _segment, result.Seconds, result.Expanded, result.Depth, result.Detail));
         if (result.Diagnostics is { HybridLanes: > 0 } stats)
             _log(string.Format(CultureInfo.InvariantCulture,
                 "Hybrid A*: flow={0:F2}ms/{1}cells/{2}seeds, nodes={3}/{4}, deduplicated={5}, peakOpen={6}, templates={7}, polish={8}, weights={9}, firstCandidate={10:F4}s, firstGoal={11:F4}s, flowComplete={12}",

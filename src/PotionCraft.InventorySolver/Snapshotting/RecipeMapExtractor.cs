@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
-using System.Globalization;
 using System.Linq;
 using System.Reflection;
 using PathSystem;
@@ -29,7 +28,6 @@ internal sealed class RecipeMapExtractor
 {
     private static readonly FieldInfo? VortexCollider = typeof(VortexMapItem).GetField("vortexCollider", BindingFlags.Instance | BindingFlags.NonPublic);
     private static readonly FieldInfo? CurveLength = typeof(BezierCurve).GetField("_length", BindingFlags.Instance | BindingFlags.NonPublic);
-    private static readonly FieldInfo? CachedCommonPoints = typeof(EvenlySpacedPointsPath).GetField("cachedCommonPoints", BindingFlags.Instance | BindingFlags.NonPublic);
     private static readonly FieldInfo? MainPoints = typeof(EvenlySpacedPointsPath).GetField("evenlySpacedPointsMain", BindingFlags.Instance | BindingFlags.NonPublic);
     private readonly Stack<Transform> _pending = new Stack<Transform>();
     private readonly List<ZoneShape> _zones = new List<ZoneShape>();
@@ -113,25 +111,20 @@ internal sealed class RecipeMapExtractor
                 if (ingredient == null || ingredient.path?.path == null || ingredient.path.path.Count == 0) continue;
                 var category = ingredient.GetItemType().ToString();
                 if (!ingredient.isTeleportationIngredient && category != "Herb" && category != "Mushroom" && category != "Crystal") continue;
-                if (CurveLength == null || CachedCommonPoints == null) throw new InvalidOperationException("原版材料缓存字段不兼容。");
+                if (CurveLength == null) throw new InvalidOperationException("原版材料缓存字段不兼容。");
                 var basis = Managers.RecipeMap.path.thisTransform;
                 var axisX = ToPoint(root.InverseTransformVector(basis.TransformVector(Vector3.right)));
                 var axisY = ToPoint(root.InverseTransformVector(basis.TransformVector(Vector3.up)));
                 if (axisX.Length < 1e-6f || Math.Abs(axisX.Length - axisY.Length) > 0.0001f || Math.Abs(Point2.Dot(axisX, axisY)) > 0.0001f)
                     throw new InvalidOperationException("材料路径坐标系存在非均匀缩放/剪切，需单独校准。");
-                var curves = ingredient.path.path.Select(ReadIngredientCurve).ToArray();
-                if (curves[0].P0.Length > 0.0001f) throw new InvalidOperationException("材料路径起点非零，需校准：" + ingredient.name);
                 // TeleportationFixedHint moves the logical bottle along its graphics points.
                 var spacing = ingredient.isTeleportationIngredient ? ingredient.path.GetSpacingGraphics() : ingredient.path.GetSpacingPhysics();
-                var prefix = "True_" + Mathf.RoundToInt(spacing * 10000) + "_";
-                var key = prefix + Mathf.RoundToInt(ingredient.path.grindedPathStartsFrom * 10000);
-                var cache = CachedCommonPoints?.GetValue(ingredient.path) as Dictionary<string, EvenlySpacedPoints>;
-                if (cache == null || !cache.TryGetValue(key, out var native) || native?.points == null || native.points.Length < 2)
-                    throw new InvalidOperationException("材料原版物理等距缓存尚未初始化：" + ingredient.name);
-                var caches = cache.Where(pair => pair.Key.StartsWith(prefix, StringComparison.Ordinal)).Select(pair =>
-                    new PathSamplingCache(int.Parse(pair.Key.Substring(prefix.Length), CultureInfo.InvariantCulture), pair.Value.points.Select(ToPoint))).ToArray();
+                var (fullPath, caches) = NativeIngredientPath.Capture(ingredient.path, spacing, ingredient.name);
+                // Native sampling may have initialized the lazy curve lengths used by exact grinding.
+                var curves = ingredient.path.path.Select(ReadIngredientCurve).ToArray();
+                if (curves[0].P0.Length > 0.0001f) throw new InvalidOperationException("材料路径起点非零，需校准：" + ingredient.name);
                 _ingredients.Add(new IngredientDefinition(ingredient.name, ingredient.GetLocalizedTitleText(), curves,
-                    spacing, ingredient.path.grindedPathStartsFrom, axisX: axisX, axisY: axisY, caches: caches,
+                    spacing, ingredient.path.grindedPathStartsFrom, nativePoints: fullPath, axisX: axisX, axisY: axisY, caches: caches,
                     isTeleportation: ingredient.isTeleportationIngredient));
                 _materialSources.Add(ingredient); _materialStamps[ingredient.name] = MaterialStamp(ingredient);
             }
@@ -253,7 +246,7 @@ internal sealed class RecipeMapExtractor
     private void BeginMaterialRefresh()
     {
         World = null; _ingredients.Clear(); _materialSources.Clear(); _materialStamps.Clear(); _ingredientIndex = 0; _stampCursor = 0; _version++;
-        Status = "原版材料路径/采样缓存已变化，正在分帧刷新；请稍后重新求解。";
+        Status = "材料路径/采样缓存已变化，正在分帧刷新；请稍后重新求解。";
     }
     private static MaterialRevision MaterialStamp(Ingredient ingredient)
     {
@@ -269,7 +262,7 @@ internal sealed class RecipeMapExtractor
         var geometry = value;
         foreach (var curve in ingredient.path.path)
             Float(CurveLength?.GetValue(curve) is float length ? length : -1);
-        var cache = CachedCommonPoints?.GetValue(ingredient.path) as Dictionary<string, EvenlySpacedPoints>;
+        var cache = NativeIngredientPath.Cache(ingredient.path);
         if (cache != null) foreach (var pair in cache)
         {
             foreach (var ch in pair.Key) Hash(ch);

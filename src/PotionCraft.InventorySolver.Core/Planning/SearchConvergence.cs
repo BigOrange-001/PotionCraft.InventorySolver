@@ -9,6 +9,7 @@ public sealed class SearchConvergence
 {
     private RecipePlan? _best;
     private int _idle;
+    private double _lastChange;
     private (int Pieces, double Gold)? _floor;
     public string Reason { get; private set; } = "";
 
@@ -27,7 +28,7 @@ public sealed class SearchConvergence
         return new ReachabilityFloor(request, offers).From(request.World.BasePosition);
     }
 
-    public bool Observe(SearchBudget budget, SearchRequest request, RecipePlan? plan)
+    public bool Observe(SearchBudget budget, SearchRequest request, RecipePlan? plan, double elapsedSeconds)
     {
         Reason = "";
         if (!budget.AdaptiveStop || !budget.Segmented || plan == null || plan.IsFallback ||
@@ -54,15 +55,25 @@ public sealed class SearchConvergence
         if (_best == null || Changed(plan, _best))
         {
             _best = plan;
+            _lastChange = elapsedSeconds;
             _idle = 0;
             return false;
         }
         _idle++;
-        bool complex = request.Compound != null || count >= 7 || plan.UsesVortex ||
-            request.Target.Position.DistanceTo(request.World.BasePosition) >= 28;
-        int patience = complex ? 3 : count <= 3 ? 1 : 2;
+        // A long route can improve after several flat slices. Count elapsed
+        // time across this click, not the duration of the most recent worker.
+        var distance = SearchBudget.DistanceToGoal(request);
+        bool outer = distance >= 48 || count >= 10 && (plan.UsesVortex || plan.SaltGrains > 0);
+        bool complex = outer || distance >= 28 || count >= 7 || request.Compound != null;
+        var patience = complex || plan.UsesVortex ? 3 : count <= 3 ? 1 : 2;
         if (_idle < patience) return false;
-        Reason = $"连续 {_idle} 段方案未改善，可继续搜索";
+        if (complex)
+        {
+            var minimum = Math.Min(budget.Seconds * .75, outer ? 120 : 40);
+            var quiet = Math.Min(budget.Seconds * .4, outer ? 45 : 20);
+            if (elapsedSeconds < minimum || elapsedSeconds - _lastChange < quiet) return false;
+        }
+        Reason = $"已搜索 {elapsedSeconds:F1} 秒，连续 {_idle} 段方案未改善，可继续搜索";
         return true;
     }
 

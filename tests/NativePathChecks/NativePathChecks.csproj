@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net9.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Managed>$(GameDirectory)\Potion Craft_Data\Managed</Managed>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../src/PotionCraft.InventorySolver.Core/PotionCraft.InventorySolver.Core.csproj" />
+    <Compile Include="../../src/PotionCraft.InventorySolver/Snapshotting/NativeIngredientPath.cs" Link="NativeIngredientPath.cs" />
+    <Reference Include="PotionCraft.Scripts" HintPath="$(Managed)\PotionCraft.Scripts.dll" />
+    <Reference Include="UnityEngine.CoreModule" HintPath="$(Managed)\UnityEngine.CoreModule.dll" />
+    <Reference Include="UnityEngine" HintPath="$(Managed)\UnityEngine.dll" />
+  </ItemGroup>
+</Project>

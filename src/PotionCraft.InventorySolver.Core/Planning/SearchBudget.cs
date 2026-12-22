@@ -24,8 +24,23 @@ public sealed class SearchBudget
     public int GapPercent { get; }
     public int MemoryMiB { get; }
 
-    public SearchOptions Options(int round, double elapsed) => new SearchOptions(
-        Math.Max(0, Math.Min(Segmented ? SegmentSeconds : Seconds, Seconds - elapsed -
+    internal static float DistanceToGoal(SearchRequest request) =>
+        request.Target.Position.DistanceTo(request.Snapshot.Brew?.Position ?? request.World.BasePosition);
+
+    // Check cheap, unrotated targets sooner. If two short passes don't settle
+    // the problem, restore the normal slice so deeper work can still progress.
+    private double SliceSeconds(int round, SearchRequest? request)
+    {
+        if (!Segmented) return Seconds;
+        if (AdaptiveStop && round < 2 && request != null && request.Compound == null &&
+            DistanceToGoal(request) <= 18 &&
+            Math.Abs(Simulation.TierRules.DeltaAngle(request.Snapshot.Brew?.Angle ?? request.World.BaseAngle,
+                request.Target.Rotation)) < 1) return 2;
+        return SegmentSeconds;
+    }
+
+    public SearchOptions Options(int round, double elapsed, SearchRequest? request = null) => new SearchOptions(
+        Math.Max(0, Math.Min(SliceSeconds(round, request), Seconds - elapsed -
             Math.Min(0.25, Math.Max(0.14,(Seconds - elapsed) * 0.12)))),
         round <= 0 ? 64 : round == 1 ? 192 : 384, !EnableHybridAStar ? SharedParetoPool.MaxCount : round <= 0 ? 15 : round == 1 ? 18 : 24,
         memoryMiB: MemoryMiB, checkpoint: Segmented && round > 0, enableHybridAStar: EnableHybridAStar);

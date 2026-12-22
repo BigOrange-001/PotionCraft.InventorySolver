@@ -113,16 +113,16 @@ static SearchRequest Make(IngredientDefinition[] items, Point2 goal, int stock =
         new(1, "Water/Test", Enumerable.Repeat(new RecipeStep("east","east",1,"",null),n),"",tier,health,
             materialCost:new MaterialCost(0,cost,complete:complete), optimization:mode);
     var progress = new SearchConvergence();
-    Check(!progress.Observe(active,shortGoal,null) && !progress.Observe(active,shortGoal,Plan(1,1,tier:2)) &&
-        !progress.Observe(active,shortGoal,Plan(1,1,complete:false)), "no early stop for missing, fallback or unpriced plans");
-    Check(!progress.Observe(new SearchBudget(300,adaptiveStop:false),shortGoal,Plan(1,1)) &&
-        !progress.Observe(new SearchBudget(300,segmented:false),shortGoal,Plan(1,1)), "fixed searches stay fixed");
-    Check(progress.Observe(active,shortGoal,Plan(1,1)) && progress.Reason.Contains("下界"), "verified price floor stops");
-    Check(!new SearchConvergence().Observe(active,shortGoal,Plan(1.02,1)) &&
-        new SearchConvergence().Observe(new SearchBudget(300,gapPercent:3),shortGoal,Plan(1.02,1)),
+    Check(!progress.Observe(active,shortGoal,null,2) && !progress.Observe(active,shortGoal,Plan(1,1,tier:2),4) &&
+        !progress.Observe(active,shortGoal,Plan(1,1,complete:false),9), "no early stop for missing, fallback or unpriced plans");
+    Check(!progress.Observe(new SearchBudget(300,adaptiveStop:false),shortGoal,Plan(1,1),10) &&
+        !progress.Observe(new SearchBudget(300,segmented:false),shortGoal,Plan(1,1),12), "fixed searches stay fixed");
+    Check(progress.Observe(active,shortGoal,Plan(1,1),15) && progress.Reason.Contains("下界"), "verified price floor stops");
+    Check(!new SearchConvergence().Observe(active,shortGoal,Plan(1.02,1),2) &&
+        new SearchConvergence().Observe(new SearchBudget(300,gapPercent:3),shortGoal,Plan(1.02,1),2),
         "near-bound stop requires explicit tolerance");
     Check(!new SearchConvergence().Observe(new SearchBudget(300,gapPercent:3),shortGoal,
-        Plan(1.02,2,mode:OptimizationMode.CountFirst)), "cost gap alone cannot finish count mode");
+        Plan(1.02,2,mode:OptimizationMode.CountFirst),2), "cost gap alone cannot finish count mode");
     Check(SearchConvergence.LowerBound(distantGoal).Pieces==7, "unobstructed optimistic reach bound");
     var shortcut = new VortexDefinition("short",new(2,0),new(2,0),.3f,new(32,0),
         new Polyline(new Point2[] {default,new(30,0)}));
@@ -131,16 +131,34 @@ static SearchRequest Make(IngredientDefinition[] items, Point2 goal, int stock =
         SearchConvergence.LowerBound(Make(new[]{ Herb("east",5,0) },new(32,0),pending:true)).Pieces==0,
         "do not charge for free jumps or a paid tail");
     var patience = new SearchConvergence();
-    Check(!patience.Observe(active,distantGoal,Plan(15,9)) &&
-        !patience.Observe(active,distantGoal,Plan(15,9)) && !patience.Observe(active,distantGoal,Plan(15,9)) &&
-        !patience.Observe(active,distantGoal,Plan(14.99,9)) && !patience.Observe(active,distantGoal,Plan(14.99,9)) &&
-        !patience.Observe(active,distantGoal,Plan(14.99,8)) && !patience.Observe(active,distantGoal,Plan(14.99,8,health:.7f)) &&
-        !patience.Observe(active,distantGoal,Plan(14.99,8,health:.7f)) &&
-        !patience.Observe(active,distantGoal,Plan(14.99,8,health:.7f)) &&
-        patience.Observe(active,distantGoal,Plan(14.99,8,health:.7f)) && patience.Reason.Contains("未改善"),
+    Check(!patience.Observe(active,distantGoal,Plan(15,9),30) &&
+        !patience.Observe(active,distantGoal,Plan(14.99,9),40) &&
+        !patience.Observe(active,distantGoal,Plan(14.99,8),50) &&
+        !patience.Observe(active,distantGoal,Plan(14.99,8,health:.7f),60) &&
+        !patience.Observe(active,distantGoal,Plan(14.99,8,health:.7f),65) &&
+        !patience.Observe(active,distantGoal,Plan(14.99,8,health:.7f),70) &&
+        !patience.Observe(active,distantGoal,Plan(14.99,8,health:.7f),75) &&
+        patience.Observe(active,distantGoal,Plan(14.99,8,health:.7f),80) && patience.Reason.Contains("未改善"),
         "cost, count and safety improvements reset outer patience");
-    Check(!patience.Observe(active,distantGoal,null) && !patience.Observe(active,distantGoal,Plan(14.99,8)),
+    Check(!patience.Observe(active,distantGoal,null,85) && !patience.Observe(active,distantGoal,Plan(14.99,8),90),
         "a rejected segment breaks the streak");
+    var far = Make(new[] { Herb("east",5,0) },new(45,42),stock:20,rotation:255);
+    Check(active.Options(0,0,shortGoal).BudgetSeconds == 2 && active.Options(1,2,shortGoal).BudgetSeconds == 2 &&
+        active.Options(2,4,shortGoal).BudgetSeconds == 5 && active.Options(0,0,far).BudgetSeconds == 5 &&
+        new SearchBudget(300,adaptiveStop:false).Options(0,0,shortGoal).BudgetSeconds == 5 &&
+        new SearchBudget(300,segmented:false).Options(0,0,shortGoal).BudgetSeconds > 299,
+        "only the first two adaptive inner slices are shortened");
+    Check(new SearchConvergence().Observe(active,far,Plan(13,13),5),
+        "even a distant goal can stop immediately at the proven material bound");
+    var outer = new SearchConvergence();
+    foreach (var t in new[]{ 5, 10, 15, 20, 40, 60, 84, 90, 100, 115, 120, 128 })
+        Check(!outer.Observe(active,far,Plan(t < 84 ? 205.4 : 200.8,13),t),
+            "outer search survives a long plateau and a late saving at second " + t);
+    Check(outer.Observe(active,far,Plan(200.8,13),129), "outer search stops after both time windows");
+    var limited = new SearchConvergence();
+    foreach (var t in new[]{ 5, 10, 15, 20, 25 })
+        Check(limited.Observe(new SearchBudget(32),far,Plan(150,12),t) == (t == 25),
+            "a short player budget scales the outer search window");
 }
 {
     var settings = new ParallelOptions { MaxDegreeOfParallelism = 5 };
@@ -649,6 +667,32 @@ for (var i = 0; i < 512; i++)
 }
 
 var east = Herb("east", 4, 0);
+{
+    // A mod registers its own namespaced ID after the vanilla materials. Only the last
+    // entry can reach this target, even with the rest of the inventory available.
+    const string id = "BigOrangeOrchard.STAR_ANISE";
+    var items = Enumerable.Range(0, 97).Select(i => Herb("away" + i, -2, 0))
+        .Append(Herb(id, 6, 0, .178f)).ToArray();
+    var request = Make(items, new(6, 0));
+    var candidate = Probe(request, 1);
+    Check(candidate?.Plan.Steps.Single(s => s.Action == RecipeAction.Ingredient).IngredientId == id,
+        "late namespaced ingredient survives search and replay");
+    var used = new IngredientUsage(new Dictionary<string,int>(), items.Select(i => i.Id).ToArray());
+    var added = used.Add(id);
+    Check(!used.ContainsKey(id) && added[id] == 1 && added.AddedKinds == 1 && !added.ContainsKey("away0"),
+        "modded stock use is isolated from the parent and other ingredients");
+}
+{
+    foreach (var size in new[] { 72, 73, 98, 126, 127 })
+    {
+        var initial = new PackedInventory(Enumerable.Repeat(40, size).ToArray());
+        var branch = initial;
+        for (var i = 0; i < size; ++i)
+            for (var use = 0; use < i % 37; ++use) branch = branch.Take(i);
+        Check(Enumerable.Range(0, size).All(i => initial[i] == 40 && branch[i] == 40 - i % 37),
+            "inline and overflow stock retain exact independent counts at size " + size);
+    }
+}
 {
     var far=Make(new[]{Herb("tiny",1,0)},new(36,0),stock:36);
     var opt=new SearchBudget(2).Options(0,0);
@@ -2128,9 +2172,9 @@ foreach (var mode in new[] { OptimizationMode.CountFirst, OptimizationMode.CostF
     var convergence = new SearchConvergence();
     var budget = new SearchBudget(300);
     var nearby = Make(new[] {Herb("east",5,0)},new(4,0), stock:20);
-    Check(!convergence.Observe(budget,nearby,Ranked("ab",10,grind:.6f).Plan) &&
-        !convergence.Observe(budget,nearby,Ranked("aa",10,grind:.6f).Plan) &&
-        convergence.Observe(budget,nearby,Ranked("aa",10).Plan),"fewer kinds reset patience, easier grinds do not");
+    Check(!convergence.Observe(budget,nearby,Ranked("ab",10,grind:.6f).Plan,2) &&
+        !convergence.Observe(budget,nearby,Ranked("aa",10,grind:.6f).Plan,4) &&
+        convergence.Observe(budget,nearby,Ranked("aa",10).Plan,9),"fewer kinds reset patience, easier grinds do not");
 }
 var queued = Make(new[]{east},new(5,0), pending:true, stock:2);
 var selector = new CooperativeSearchEngine();
