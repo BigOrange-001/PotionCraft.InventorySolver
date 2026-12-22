@@ -267,7 +267,7 @@ internal sealed partial class SolverController : IDisposable
             if (completed.Request.AllowVortex)
                 _log($"[Vortex] full={statsNow.VortexSimulations}, cached={statsNow.VortexCacheHits}, pruned={statsNow.VortexPruned}");
             if (statsNow.GeometryMilliseconds > 0)
-                _log(FormattableString.Invariant($"[Geometry] ms={statsNow.GeometryMilliseconds:F2} solved={statsNow.GeometrySolved} timeout={statsNow.GeometryTimedOut} depth={statsNow.GeometryDepth} joins={statsNow.GeometryIntersections} replays={statsNow.GeometryReplays} frontOffers={statsNow.JoinOffers} frontHits={statsNow.JoinHits}"));
+                _log(FormattableString.Invariant($"[Geometry] ms={statsNow.GeometryMilliseconds:F2} solved={statsNow.GeometrySolved} timeout={statsNow.GeometryTimedOut} depth={statsNow.GeometryDepth} joins={statsNow.GeometryIntersections} replays={statsNow.GeometryReplays} frontOffers={statsNow.JoinOffers} frontHits={statsNow.JoinHits} bestRayGap={statsNow.BestRayGap:F2} maxStalled={statsNow.StagnantLayers} landings={statsNow.BeamLandings} repeats={statsNow.RepeatedLandings} skipped={statsNow.SkippedLandings}"));
             if (verified != null)
                 _log(FormattableString.Invariant($"[Search] approved tier={verified.Plan.PredictedTier} cost={verified.Plan.MaterialCost?.Added:F2} ingredients={verified.Plan.IngredientCount} minimumHealth={verified.Plan.MinimumHealth:F4}"));
         }

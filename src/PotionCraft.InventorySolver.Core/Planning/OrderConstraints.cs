@@ -26,6 +26,7 @@ public sealed class OrderConstraints
     public bool ForbidsSalts => _requirements.Any(r => r.Type == "QuestRequirementNoSalts");
     public string StateSignature(IReadOnlyDictionary<string, int> used)
     {
+        if (_requirements.Count == 0) return string.Empty;
         var parts = _requirements.Where(r => r.Type == "QuestRequirementNeedOneParticularIngredient" || r.Type == "QuestRequirementMainIngredient")
             .Select(r => r.ItemId + ":" + (used.TryGetValue(r.ItemId, out var count) ? count : 0));
         var key = string.Join(";", parts);

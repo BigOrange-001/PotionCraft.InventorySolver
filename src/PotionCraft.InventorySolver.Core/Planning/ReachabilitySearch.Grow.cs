@@ -76,16 +76,58 @@ internal sealed partial class ReachabilitySearch
         return false;
     }
 
+    // Compare only arrivals at the same exit. Never discard the last
+    // copy of a scarce ingredient or progress on an order constraint.
+    internal static bool CoversLanding(Prefix a, Prefix b, Material[] materials, int cap, OrderConstraints order) =>
+        a.Position.X == b.Position.X && a.Position.Y == b.Position.Y && a.Health >= b.Health &&
+        CoversResources(a, b, materials, cap, order);
+
+    private static bool CoversResources(Prefix a, Prefix b, Material[] materials, int cap, OrderConstraints order)
+    {
+        if (a.Angle != b.Angle || a.Tail != b.Tail || a.Depth != b.Depth || a.Cost > b.Cost) return false;
+        if (ReferenceEquals(a.Used, b.Used)) return true;
+        int left = cap - a.Depth;
+        foreach (var m in materials)
+        {
+            a.Used.TryGetValue(m.Id, out int x);
+            if (m.Limit - x >= left) continue;
+            b.Used.TryGetValue(m.Id, out int y);
+            if (x > y) return false;
+        }
+        return order.StateSignature(a.Used) == order.StateSignature(b.Used);
+    }
+
     private List<Prefix> Grow(List<Prefix> frontier, int depth)
     {
         var moves = new List<Move>();
         var local = new List<Move>();
         var cheapest = Math.Max(.01, _materials[0].Price);
+        // Walk and teleport are separate decisions. Only a successful
+        // simulation is allowed to compete from the far side of a gate.
+        // The static field can lead back to the same portal. Rotate
+        // priorities among lanes when neither field nor ray improves.
+        int mode = _lane.Stagnant < 3 ? 0 : 1 + (_lane.Index + _lane.Stagnant / 3 - 1) % 3;
+        var visited = mode == 0 ? null : new HashSet<(int,int)>(frontier.Select(p => Bucket(p.Position)));
+        static (int,int) Bucket(Point2 p) => ((int)Math.Floor(p.X), (int)Math.Floor(p.Y));
+        float Rank(Point2 end, double cost)
+        {
+            var gap = RayGap(end);
+            var walk = mode == 1 || mode == 3 ? float.PositiveInfinity :
+                _field?.DistanceAt(end, mode == 2 ? .35f : 1f) ?? float.PositiveInfinity;
+            float score = mode switch
+            {
+                1 => .6f * end.DistanceTo(_target) + .4f * gap,
+                3 => gap,
+                _ => float.IsFinite(walk) ? .78f * walk + .22f * gap : gap
+            };
+            if (visited != null && visited.Contains(Bucket(end))) score += 6;
+            return score + (float)(.025 * Math.Log(1 + cost / cheapest));
+        }
         foreach (var prefix in frontier)
         {
             Check();
             local.Clear();
-            var aim = _field?.TurningWaypoint(prefix.Position, 4) ?? _target;
+            var aim = mode == 1 ? _target : _field?.TurningWaypoint(prefix.Position, 4) ?? _target;
             foreach (var m in depth == 0 ? _openings : _materials)
             {
                 Check();
@@ -96,13 +138,7 @@ internal sealed partial class ReachabilitySearch
                     for (var j = start; j < local.Count; j++)
                         if (Math.Abs(local[j].Grind - grind) < .0001f) return;
                     var end = prefix.Position + m.Path.EndAtGrind(grind);
-                    var gap = RayGap(end);
-                    var distance = _field?.DistanceAt(end) ?? float.PositiveInfinity;
-                    var score = float.IsInfinity(distance) ? gap : .78f * distance + .22f * gap;
-                    if (_request.AllowVortex && _sim.TouchingVortex(end, _request.Snapshot.Brew!.Angle, 0) is { } vortex)
-                        score = Math.Min(score, RayGap(vortex.ExitCenter));
-                    // Price is a weak preference until we have a first solution.
-                    score += (float)(.025 * Math.Log(1 + (prefix.Cost + m.Price) / cheapest));
+                    var score = Rank(end, prefix.Cost + m.Price);
                     local.Add(new Move(prefix, m, grind, end, score));
                 }
                 Offer(Project(m.Path, aim - prefix.Position));
@@ -124,6 +160,7 @@ internal sealed partial class ReachabilitySearch
         // bucket is for scheduling only: a failed trajectory never claims it.
         var next = new List<Prefix>(_width);
         var seen = new HashSet<(int, int, string)>();
+        var landings = new Dictionary<VortexDefinition,List<Prefix>>();
         var openings = new HashSet<(string, string)>();
         var deferred = new List<Move>();
         var limit = depth < 2 ? _width / 2 : _width / 5;
@@ -141,6 +178,36 @@ internal sealed partial class ReachabilitySearch
             Check();
             TryMove(move);
         }
+        if (landings.Count != 0)
+        {
+            // Compete on actual endpoints, never on the predicted value
+            // of the entrance. Keep the relative order of walks. Offer
+            // each distinct portal before its other inventory variants.
+            var ranked = landings.Values.SelectMany(group => group
+                .Select(p => (stop:p, score:Rank(p.Position, p.Cost)))
+                .OrderBy(x => x.score).ThenByDescending(x => x.stop.Health)
+                .Select((x, index) => (x.stop, x.score, index)))
+                .OrderBy(x => x.index).ThenBy(x => x.score);
+            var scores = next.Select(p => Rank(p.Position, p.Cost)).ToList();
+            int admitted = 0;
+            foreach (var x in ranked)
+            {
+                if (next.Count == _width)
+                {
+                    int worst = -1;
+                    for (int i = 0; i < scores.Count; ++i)
+                        if (scores[i] > (worst < 0 ? x.score : scores[worst])) worst = i;
+                    if (worst < 0) continue;
+                    next.RemoveAt(worst);
+                    scores.RemoveAt(worst);
+                }
+                int at = scores.FindIndex(s => x.score < s);
+                if (at < 0) at = next.Count;
+                next.Insert(at, x.stop);
+                scores.Insert(at, x.score);
+                if (++admitted >= _width / 4) break;
+            }
+        }
         return next;
 
         bool TryMove(Move move)
@@ -151,10 +218,27 @@ internal sealed partial class ReachabilitySearch
             if (result == null) return false;
             next.Add(result);
             seen.Add(cell);
-            if (_request.AllowVortex && next.Count < _width &&
-                _sim.TouchingVortex(result.Position, result.Angle, -.0001f) is { } vortex &&
-                ThroughPortal(result, vortex) is { } exit)
-                next.Add(exit);
+            if (!_request.AllowVortex ||
+                _sim.TouchingVortex(result.Position, result.Angle, -.0001f) is not { } vortex) return true;
+
+            // At the base heading, stirring and a corrective pull cannot
+            // change the angle. Even a perfect crossing cannot improve on
+            // an equivalent arrival with full health. Keep the walk above.
+            int cap = Math.Min(_options.MaxIngredients, SharedParetoPool.MaxCount);
+            landings.TryGetValue(vortex, out var group);
+            if (group != null && result.Angle == _world.BaseAngle && result.Tail == null &&
+                group.Any(p => p.Health >= 1 && CoversResources(p, result, _materials, cap, _order)))
+            {
+                _stats.SkippedLandings++;
+                return true;
+            }
+            if (ThroughPortal(result, vortex) is not { } exit) return true;
+            _stats.BeamLandings++;
+            if (group == null) landings[vortex] = group = new List<Prefix>();
+            else _stats.RepeatedLandings++;
+            if (group.Any(p => CoversLanding(p, exit, _materials, cap, _order))) return true;
+            group.RemoveAll(p => CoversLanding(exit, p, _materials, cap, _order));
+            group.Add(exit);
             return true;
         }
     }

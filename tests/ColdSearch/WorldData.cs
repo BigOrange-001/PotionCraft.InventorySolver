@@ -30,7 +30,7 @@ static class WorldData
     // Only the raw scene and material fixtures are accepted. No game settings,
     // previous outputs, benchmarks or player recipes are loaded by the worker.
     public static SearchRequest Load(string directory, string mapId, string effect, int tier, string stock,
-        OptimizationMode mode, bool allowVortex)
+        OptimizationMode mode, bool allowVortex, bool safeOnly = SearchPolicy.SafeOnlyByDefault)
     {
         if (mapId is not ("Water" or "Oil" or "Wine") || tier is < 1 or > 3) throw new ArgumentException("map or tier");
         var common = JsonSerializer.Deserialize<J>(File.ReadAllBytes(Path.Combine(directory, "common.json")));
@@ -93,6 +93,17 @@ static class WorldData
         var radius = physics.Radius + points.Single(e => Id(e) == effect).GetProperty("radius").GetSingle();
         Dictionary<string,int>? limited = stock switch {
             "full" or "extended" or "nosalt" or "organic" => null,
+            // Water/Fear field report. Only the 39 ingredients, no salts or recipes.
+            "fear" => new() { ["CloudCrystal"]=4, ["FireCitrine"]=2, ["FrostSapphire"]=2, ["LifeCrystal"]=6,
+                ["Coldleaf"]=7, ["DruidsRosemary"]=21, ["Firebell"]=1136, ["Fluffbloom"]=16,
+                ["Goldthorn"]=70, ["Goodberry"]=32, ["GraspingRoot"]=55, ["HairyBanana"]=229,
+                ["Icefruit"]=122, ["Lavaroot"]=39, ["Lifeleaf"]=115, ["Tangleweed"]=1244,
+                ["Terraria"]=864, ["Thornstick"]=27, ["ThunderThistle"]=206, ["Waterbloom"]=832,
+                ["Windbloom"]=576, ["DryadsSaddle"]=1269, ["FoggyParasol"]=77, ["GoblinMushroom"]=121,
+                ["KrakenMushroom"]=28, ["LustMushroom"]=2, ["MadMushroom"]=597, ["Marshroom"]=78,
+                ["MossShroom"]=144, ["Mudshroom"]=854, ["PhantomSkirt"]=75, ["Poopshroom"]=70,
+                ["RainbowCap"]=17, ["ShadowChanterelle"]=94, ["StinkMushroom"]=871, ["SulphurShelf"]=572,
+                ["Watercap"]=73, ["Weirdshroom"]=115, ["WitchMushroom"]=673 },
             // Water, five resistances. Inventory only, without routes or waypoints.
             "water5" => new() { ["Firebell"]=267, ["Goldthorn"]=34, ["Goodberry"]=19, ["HairyBanana"]=33,
                 ["Icefruit"]=6, ["Lifeleaf"]=14, ["Tangleweed"]=105, ["Terraria"]=334, ["ThunderThistle"]=29,
@@ -122,6 +133,6 @@ static class WorldData
         var brew = new BrewSnapshot(world.BasePosition,world.BaseAngle,1,0,0,"",0,"",0,[],[],new BrewMotion(0));
         var snapshot = new GameSnapshot(1,SnapshotAvailability.Ready,"",mapId,mapId,null,brew,inventory,targets);
         return new SearchRequest(world,snapshot,target,radius,Polyline.Empty,true,false,$"{target.Id}/{tier}/{stock}/{mode}",
-            allowRotationSalts:stock is "full" or "extended",allowVortex:allowVortex,optimization:mode,maxTargetTier:tier);
+            allowRotationSalts:stock is "full" or "extended",allowVortex:allowVortex,optimization:mode,maxTargetTier:tier,safeOnly:safeOnly);
     }
 }

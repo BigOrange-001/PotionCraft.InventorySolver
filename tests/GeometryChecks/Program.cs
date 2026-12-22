@@ -437,6 +437,55 @@ SearchCandidate? Probe(SearchRequest r, int max = 15, double gold = double.Posit
     }
 }
 
+// Many distinct ingredients can all reach the same gate. The exit must
+// remain available, but a full queue of identical landings cannot replace
+// all walks. This target requires three more strokes after the teleport.
+{
+    var gate = new VortexDefinition("jump", new(2,0), new(2,0), .35f, new(17,0),
+        new Polyline(new Point2[]{default,new(15,0)}));
+    var items = Enumerable.Range(0,12).Select(i=>Herb("line"+i,2,0,1)).ToArray();
+    var query = Make(items,new(23.32f,0),stock:8,tier:1,portals:new[]{gate});
+    var stats = new SearchDiagnostics();
+    var order = new OrderConstraints(null,false);
+    var lane = new ReachabilitySearch.Frontier(new ReachabilitySearch.Inputs(),0,1);
+    var answer = ReachabilitySearch.Find(query,new SearchOptions(3,beamWidth:8,maxIngredients:4),
+        stats,1,order,()=>false,default,lane);
+    Check(answer!=null && answer.Plan.IngredientCount==4 && answer.Plan.Steps.Count(s=>s.Action==RecipeAction.Vortex)==1 &&
+        RecipeReplay.Run(query,answer.Plan,correctFinalPour:false).Success,"one real portal and three strokes beyond it");
+    Check(stats.SkippedLandings>0 && stats.BeamLandings>0 && lane.Nodes!.Count<=8,
+        "redundant full-health portal simulations skipped without losing the exit");
+
+    var used = new IngredientUsage(new Dictionary<string,int>(),items.Select(i=>i.Id).ToArray());
+    var materials = items.Select((m,i)=>new ReachabilitySearch.Material(m,query.Snapshot.Inventory[i],used,new(1,0))).ToArray();
+    ReachabilitySearch.Prefix Hit(string id,double price=1,float hp=1,float angle=0,ReachabilitySearch.Remainder? tail=null)
+        => new(gate.ExitCenter,Array.Empty<RecipeStep>(),used.Add(id),price,hp,angle,1,tail);
+    var low = Hit("line0");
+    var high = Hit("line1",price:2);
+    bool Covers(ReachabilitySearch.Prefix a,ReachabilitySearch.Prefix b,OrderConstraints? constraints=null)
+        => ReachabilitySearch.CoversLanding(a,b,materials,4,constraints??order);
+    Check(Covers(low,high) && !Covers(high,low),"cheaper equivalent exit can cover the expensive one");
+    Check(!Covers(Hit("line0",hp:.6f),high) && !Covers(Hit("line0",angle:20),high) &&
+        !Covers(low,Hit("line1",tail:new ReachabilitySearch.Remainder(materials[1],0,.5f))),
+        "preserve health, angle and unspent stroke on exit");
+    var mandatory = new CustomerOrder("need",new[]{"Test"},
+        new[]{new RequirementSnapshot("QuestRequirementNeedOneParticularIngredient","",true,true,"line1",1)});
+    Check(!Covers(low,high,new OrderConstraints(mandatory,true)),"same portal but different mandatory ingredient");
+    var scarce = Make(items,new(23.32f,0),stock:1);
+    materials[0] = new ReachabilitySearch.Material(items[0],scarce.Snapshot.Inventory[0],used,new(1,0));
+    Check(!Covers(low,high),"cheaper arrival already spent the only remaining copy");
+}
+{
+    // A motion away from the target makes no radial progress. Continuation
+    // must retain the history and must not equate a stall with success.
+    var away = Make(new[]{Herb("east",1,0,1)},new(-20,0),stock:10,tier:1);
+    var lane = new ReachabilitySearch.Frontier(new ReachabilitySearch.Inputs(),0,1);
+    var stats = new SearchDiagnostics();
+    foreach (var cap in new[]{5,9})
+        Check(ReachabilitySearch.Find(away,new SearchOptions(2,maxIngredients:cap),stats,1,
+            new OrderConstraints(null,false),()=>false,default,lane)==null,"stall keeps physical checks "+cap);
+    Check(stats.StagnantLayers>=6 && lane.Depth==8 && stats.BestRayGap==20,"stall persists across checkpoints");
+}
+
 {
     var goal=new Point2(2.88f,0)+new Point2(2.74f,0).Rotate(20);
     var r=Make(new[]{Herb("short",3,0,.91f)},goal,stock:2,rotation:90,salt:90);
