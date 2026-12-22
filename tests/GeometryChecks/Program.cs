@@ -874,6 +874,15 @@ Check(!bendSim.FollowArc(bend,default,0,1,1).Success,"arc must start inside the 
     Check(!ReachabilitySearch.WaterJoint(start,start,pivot,default,1.94f,decay,
         (_,_,_)=>true,()=>false),"a zero-progress spiral loop is rejected");
 }
+{
+    var dose=new RecipeStep("Sun","",0,"",default,RecipeAction.Salt,amount:5);
+    var throwIn=new RecipeStep("herb","",1,"",default);
+    RecipeStep Portal(float left) => new("vortex:1","",0,"",default,RecipeAction.Vortex,expectedRemainingPathLength:left);
+    int Start(params RecipeStep[] sequence) => ReachabilitySearch.DriftStart(new RecipePlan(1,"Water/Test",sequence,""));
+    Check(Start(throwIn,Portal(0),throwIn)==2,"a settled portal resets the position");
+    Check(Start(throwIn,Portal(.25f),throwIn)==0,"a portal retains earlier grind error in the paid tail");
+    Check(Start(dose,Portal(0),throwIn)==0,"teleportation cannot clear a prior rotation");
+}
 var hooked = Herb("hook",4,2,native:new Point2[]{default,new(4,0),new(4,2)});
 var midway = Make(new[]{hooked},new(2,2));
 var split = new CooperativeSearchEngine().Search(midway,new SearchOptions(1,maxIngredients:1,workers:1));

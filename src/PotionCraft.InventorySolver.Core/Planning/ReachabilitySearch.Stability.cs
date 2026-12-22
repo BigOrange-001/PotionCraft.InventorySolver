@@ -12,6 +12,22 @@ internal sealed partial class ReachabilitySearch
     internal static float HealthReserve(PhysicsSettings p) =>
         p.ColdStirArc*Math.Abs(p.Strong)*(p.InstantRegeneration ? 1 : 2);
 
+    // Teleportation sets the position but does not reset a paid tail or
+    // a heading modified by earlier pours. Drop earlier controls only
+    // after landing with an empty queue and no previous salt rotations.
+    internal static int DriftStart(RecipePlan plan)
+    {
+        int start=0;
+        for (int i=0;i<plan.Steps.Count;i++)
+        {
+            var s=plan.Steps[i];
+            if (s.Action==RecipeAction.Salt) break;
+            if (s.Action==RecipeAction.Vortex && s.ExpectedRemainingPathLength is <=.00001f)
+                start=i+1;
+        }
+        return start;
+    }
+
     // A finite stress screen, independent of the interval certificate. Use
     // fixed-distance pours even when replay could automatically re-aim one.
     internal static bool ToleratesDrift(SearchRequest request, RecipePlan plan, Func<bool> expired,
@@ -160,9 +176,11 @@ internal sealed partial class ReachabilitySearch
         // a grade boundary, measure the response of each input in isolation,
         // then align the errors along several axes and replay those corners.
         var end = steps[^1];
+        var longTail=steps.Count>14 && (steps.Count(s=>s.Action==RecipeAction.Salt)>=4 ||
+            steps.Any(s=>s.Action==RecipeAction.Vortex && s.ExpectedRemainingPathLength is >.0001f));
         if (end.ExpectedPosition is { } center && plan.PredictedTier==3 &&
-            request.World.Tiers.RawPower(center.DistanceTo(request.Target.Position)+.016f,
-                TierRules.DeltaAngle(end.ExpectedAngle,request.Target.Rotation))<1)
+            (longTail || request.World.Tiers.RawPower(center.DistanceTo(request.Target.Position)+.016f,
+                TierRules.DeltaAngle(end.ExpectedAngle,request.Target.Rotation))<1))
         {
             var changes=new Point2[steps.Count];
             var distances=new Point2[steps.Count];
@@ -174,8 +192,7 @@ internal sealed partial class ReachabilitySearch
                     g,simulator:simulator,checkpoint:checkpoint,correctFinalPour:false);
             var nominal=Run(false);
             if (!Safe(nominal)) return false;
-            int start=steps.Count-1;
-            while (start>0 && steps[start-1].Action!=RecipeAction.Vortex) start--;
+            int start=DriftStart(plan);
             for (int i=start;i<steps.Count;i++)
             {
                 if (expired()) return false;

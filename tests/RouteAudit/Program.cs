@@ -81,7 +81,12 @@ foreach (var pair in meta["cases"]!.AsArray())
             if (!cost.Complete || Math.Abs(cost.Added-entry["cost"]!.GetValue<double>())>.00001 ||
                 plan.SaltGrains!=entry["salt"]!.GetValue<int>() || plan.IngredientCount!=entry["count"]!.GetValue<int>())
                 throw new InvalidDataException(name+" ledger mismatch");
-            checkedPlans.Add(JsonSerializer.SerializeToNode(Stress.Evaluate(request,plan,tier,vortex,samples)));
+            var evidence=JsonSerializer.SerializeToNode(Stress.Evaluate(request,plan,tier,vortex,samples))!;
+            // Independent outcomes stay untouched, including failures.
+            // This second field checks whether current admission would
+            // still let a historical candidate through.
+            evidence["screen"]=ReachabilitySearch.ToleratesDrift(request,plan,()=>false);
+            checkedPlans.Add(evidence);
             replay++;
         }
         bool Valid(JsonNode? plan) => plan!["robust"]!.GetValue<bool>();
