@@ -718,6 +718,17 @@ Check(Probe(Make(new[]{east}, new(10,0), portals:new[]{portal}), 1)?.Plan.UsesVo
         quick.EndPosition.DistanceTo(new(4,3))<.00001f,
         "two render inputs queue before the first physics tick at 400 Hz");
     Check(!batch.Success,"the driver cannot assume a regeneration frame in a narrow gap");
+    var close=new Point2(-1,.506f);
+    var normal=sim.WithSpoonFrames(60).StirPhysical(close,stroke,0,1);
+    var margin=sim.WithBoneMargin(60,0,.003f).StirPhysical(close,stroke,0,1);
+    Check(normal.Minimum==1 && margin.Minimum<.8f &&
+        sim.WithSpoonFrames(60).StirPhysical(close,stroke,0,1).Minimum==1,
+        "an expanded wall probe does not alter live collision radii");
+    Check(sim.SpoonScale(new(-.08f,0),0,1f/30)<sim.SpoonScale(new(-.2f,0),0,1f/30),
+        "narrower input around the actual wall edge");
+    foreach (int hz in new[]{30,60,90,120,144,165,240})
+        Check(sim.WithSpoonFrames(hz,.3f).StirPhysical(new(-1,0),stroke,0,1).Success,
+            "resolve safe gap with different spoon frame rates");
     Check(sim.SpoonScale(new(-1,0),0,1f/30)==1 && sim.SpoonScale(new(-.2f,0),0,1f/30)<.16f,
         "precision is localized to the approach to the bone wall");
     foreach (var rate in new[]{30,60,90,120,144,165,200,210,240,300,360})

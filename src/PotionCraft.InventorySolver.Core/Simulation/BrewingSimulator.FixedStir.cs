@@ -8,6 +8,17 @@ public sealed partial class BrewingSimulator
 {
     private float _renderHz, _renderPhase;
     private bool _spoonFrames,_brakeAtWalls;
+    private float _boneMargin;
+
+    // Additional stress probe for cold stirring only. Leave the nominal
+    // simulator, steering speed, portal activation and healing unchanged.
+    internal BrewingSimulator WithBoneMargin(float hz,float phase,float margin)
+    {
+        if (!(margin>0 && margin<=.02f)) throw new ArgumentOutOfRangeException(nameof(margin));
+        var other=WithSpoonFrames(hz,phase);
+        other._boneMargin=margin;
+        return other;
+    }
 
     // Alternate schedule for the real spoon driver. One input is queued
     // per render frame. Several physics ticks can erase the path before
@@ -36,6 +47,8 @@ public sealed partial class BrewingSimulator
     private const float Approach=.51f;
     private const float SwampApproach=.24f;
     private const float SwampTicks=.32f;
+    private const float BoneApproach=.14f;
+    private const float BoneTicks=.4f;
     public float SpoonScale(Point2 position,float angle,float dt)
     {
         if (dt<=0 || _settings.FixedDeltaTime<=0 || dt<=_settings.FixedDeltaTime*SwampTicks)
@@ -53,7 +66,7 @@ public sealed partial class BrewingSimulator
     private float EdgeTicks(Point2 center,bool walls)
     {
         bool nearSwamp=false,deepSwamp=false,nearWall=false,deepWall=false;
-        bool close=false,inside=false;
+        bool close=false,inside=false,boneEdge=false,boneInterior=false;
         foreach (var zone in _nearby)
         {
             bool swamp=zone.Kind==ZoneKind.Swamp && _settings.SwampPathDeletion>0;
@@ -69,9 +82,21 @@ public sealed partial class BrewingSimulator
                 close|=zone.IntersectsCircle(center,radius+SwampApproach);
                 inside|=radius>SwampApproach && zone.IntersectsCircle(center,radius-SwampApproach);
             }
-            else { nearWall=true; deepWall=deep; }
+            else
+            {
+                nearWall=true;
+                deepWall=deep;
+                if (_settings.InstantRegeneration)
+                {
+                    boneEdge|=zone.IntersectsCircle(center,radius+BoneApproach);
+                    boneInterior|=radius>BoneApproach && zone.IntersectsCircle(center,radius-BoneApproach);
+                }
+            }
         }
         if (close && !inside) return SwampTicks;
+        // A short gap resets damage only if the health observer sees
+        // it. Keep the fast input in deep contact and in open ground.
+        if (boneEdge && !boneInterior) return BoneTicks;
         return nearSwamp && !deepSwamp || nearWall && !deepWall ? 1 : float.PositiveInfinity;
     }
 
@@ -98,7 +123,7 @@ public sealed partial class BrewingSimulator
         var maxStep = tick * Math.Max(1, ratio)*MathF.Ceiling(ticksPerFrame)*1.2f;
         if (ticksPerFrame<1) maxStep=Math.Max(maxStep,tick*Math.Max(1,ratio)*2);
         var guard = _settings.Radius + _settings.Clearance;
-        var reach = _settings.Radius + Math.Max(_settings.Clearance, _settings.BoxSkin);
+        var reach = _settings.Radius + Math.Max(_settings.Clearance, _settings.BoxSkin) + _boneMargin;
         var origin = path.Points[0];
         var pos = start;
         var priorCenter = pos + offset;
@@ -194,6 +219,7 @@ public sealed partial class BrewingSimulator
                 if (zone.Kind == ZoneKind.Swamp) continue;
                 var hard = zone.Kind == ZoneKind.ForcefieldEdge || zone.Kind == ZoneKind.Excluded;
                 var r = hard ? guard : ContactRadius(zone);
+                if (zone.Kind is ZoneKind.Weak or ZoneKind.Strong) r+=_boneMargin;
                 if (!hard && _settings.UseTriggerUpdates)
                 {
                     // Two fixed ticks at the same rendered position permit

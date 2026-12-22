@@ -114,7 +114,12 @@ public sealed class CooperativeSearchEngine
             foreach (var lane in _geometry)
                 if (lane.Work is { } work && work.ChangeApproach(lane.Index,lane.Count))
                 {
-                    int attempt=work.Exploration+1;
+                    // Stagger the first retry by worker group. This covers
+                    // different terrain and price policies in the same slice.
+                    // Odd lanes are the scouts. Some workers run only the
+                    // layered opening pass and never own a wave.
+                    int slot=(lane.Index/2+1)%4;
+                    int attempt=work.Exploration>0 ? work.Exploration+1 : 1+3*slot;
                     lane.Work=new ReachabilitySearch.Wave { Exploration=attempt,
                         Variant=attempt%3==1 ? 0 : attempt };
                     diagnostics.DiversifiedLanes++;

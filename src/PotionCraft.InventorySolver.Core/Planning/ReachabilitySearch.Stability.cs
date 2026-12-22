@@ -42,8 +42,10 @@ internal sealed partial class ReachabilitySearch
             rejected?.Invoke(new RecipeReplayResult(false,default,0,plan.MinimumHealth,0,"Reserve"));
             return false;
         }
+        float low=plan.MinimumHealth;
         bool Safe(RecipeReplayResult result)
         {
+            low=Math.Min(low,result.MinimumHealth);
             if (result.Success && result.Tier==plan.PredictedTier && result.MinimumHealth>reserve) return true;
             rejected?.Invoke(result);
             return false;
@@ -72,6 +74,25 @@ internal sealed partial class ReachabilitySearch
                 // supplies the spoon movement, including zero-tick frames.
                 int fast=hz switch { 30=>240,60=>360,90=>200,120=>300,_=>0 };
                 if (fast>0 && (expired() || !TestFrame(simulator.WithSpoonFrames(fast,phase),fast))) return false;
+            }
+        }
+        // A small position shift can remove a single clear frame between
+        // two bone patches. Probe a wider contact band on a separate
+        // simulator, especially at low FPS with several ticks per frame.
+        var physics=request.World.Physics;
+        if (simulator!=null && physics.UseTriggerUpdates && physics.InstantRegeneration &&
+            low<.14f && steps.Count>4)
+        {
+            float margin=Math.Min(.005f,.001f+.00016f*plan.IngredientCount);
+            foreach (int hz in new[] {30,60,144,240})
+            for (int phase=0;phase<5;phase++)
+            {
+                if (expired()) return false;
+                var probe=simulator.WithBoneMargin(hz,(phase+.25f)/5,margin);
+                var stressed=RecipeReplay.Run(request,plan,simulator:probe,checkpoint:checkpoint,
+                    pulseDelta:(_,_)=>1f/hz,pulseTiming:phase%2==0 ? PulseTiming.AfterCooling : PulseTiming.WithCooling,
+                    correctFinalPour:false);
+                if (!Safe(stressed)) return false;
             }
         }
         var g = new float[steps.Count];
@@ -119,7 +140,7 @@ internal sealed partial class ReachabilitySearch
             s.MinimumGrind,s.IsTeleportation,s.Amount,s.TargetHeat,s.ExpectedRemainingPathLength,s.GrindInterval,
             s.PositionTolerance,s.AdaptiveStir,s.QueueOnly);
         bool fragileHealth=request.World.Physics.UseTriggerUpdates &&
-            !request.World.Physics.InstantRegeneration && plan.MinimumHealth<.20f;
+            !request.World.Physics.InstantRegeneration && low<.20f;
         if (swamp || fragileHealth || steps.Any(Sensitive))
         {
             var altered = steps.ToArray();

@@ -212,7 +212,7 @@ public sealed partial class BrewingSimulator
 
     public bool IsContactFree(Point2 start, Bounds2 relativeBounds, float angle, bool includeVortices = true)
     {
-        var bounds = relativeBounds.Translate(start + _settings.Offset.Rotate(angle)).Expand(_settings.Radius + Math.Max(_settings.Clearance, _settings.BoxSkin));
+        var bounds = relativeBounds.Translate(start + _settings.Offset.Rotate(angle)).Expand(_settings.Radius + Math.Max(_settings.Clearance, _settings.BoxSkin) + _boneMargin);
         if (!_map.Bounds.Contains(new Point2(bounds.MinX, bounds.MinY)) || !_map.Bounds.Contains(new Point2(bounds.MaxX, bounds.MaxY)) || !_map.Contains(start)) return false;
         _index.Query(bounds, _nearby, _seen);
         if (_nearby.Count > 0) return false;
