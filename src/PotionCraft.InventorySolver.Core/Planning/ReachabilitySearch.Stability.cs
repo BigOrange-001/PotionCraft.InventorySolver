@@ -51,6 +51,12 @@ internal sealed partial class ReachabilitySearch
             return false;
         }
         var steps = plan.Steps;
+        // A compound recipe can collect its primary effect first. The
+        // terminal margin then belongs to a different target and grade.
+        var lastGoal = request.Compound != null && steps.Count > 0
+            ? request.Compound.Find(steps[^1].IngredientId) : null;
+        var finalTarget = lastGoal?.Target ?? request.Target;
+        var finalTier = lastGoal?.Tier ?? plan.PredictedTier;
         bool swamp=false;
         if (request.World.Physics.UseTriggerUpdates && request.World.Physics.FixedDeltaTime>0 &&
             steps.Any(s=>s.Action==RecipeAction.Ingredient && !s.IsTeleportation || s.Action==RecipeAction.Stir))
@@ -123,11 +129,11 @@ internal sealed partial class ReachabilitySearch
         // while an arc is still moving. Require a small positional margin
         // at the actual final angle, including turns made before the stop.
         bool hot=bends && steps.Any(s=>s.Action==RecipeAction.VortexArc);
-        if (hot && plan.PredictedTier==3 && steps[^1].ExpectedPosition is {} at)
+        if (hot && finalTier==3 && steps[^1].ExpectedPosition is {} at)
         {
             var angle=steps[^1].ExpectedAngle;
-            if (request.World.Tiers.RawPower(at.DistanceTo(request.Target.Position)+.004f,
-                TierRules.DeltaAngle(angle,request.Target.Rotation))<1)
+            if (request.World.Tiers.RawPower(at.DistanceTo(finalTarget.Position)+.004f,
+                TierRules.DeltaAngle(angle,finalTarget.Rotation))<1)
             {
                 rejected?.Invoke(new RecipeReplayResult(false,at,angle,plan.MinimumHealth,0,"Collect"));
                 return false;
@@ -171,10 +177,10 @@ internal sealed partial class ReachabilitySearch
                     pulseDelta:!bends ? null : (step,frame) =>
                         (1 + .16f * MathF.Sin(step*3.31f+frame*1.61f+seed)) / fps);
                 if (!Safe(result)) return false;
-                if (probe==null || plan.PredictedTier!=3) return true;
+                if (probe==null || finalTier!=3) return true;
                 var allowance=swamp ? .006f : .002f;
-                if (request.World.Tiers.RawPower(result.Position.DistanceTo(request.Target.Position)+allowance,
-                    TierRules.DeltaAngle(result.Angle,request.Target.Rotation))>=1) return true;
+                if (request.World.Tiers.RawPower(result.Position.DistanceTo(finalTarget.Position)+allowance,
+                    TierRules.DeltaAngle(result.Angle,finalTarget.Rotation))>=1) return true;
                 rejected?.Invoke(new RecipeReplayResult(false,result.Position,result.Angle,result.MinimumHealth,0,"Collect"));
                 return false;
             }
@@ -234,9 +240,9 @@ internal sealed partial class ReachabilitySearch
         var end = steps[^1];
         var longTail=steps.Count>14 && (steps.Count(s=>s.Action==RecipeAction.Salt)>=4 ||
             steps.Any(s=>s.Action==RecipeAction.Vortex && s.ExpectedRemainingPathLength is >.0001f));
-        if (end.ExpectedPosition is { } center && plan.PredictedTier==3 &&
-            (longTail || request.World.Tiers.RawPower(center.DistanceTo(request.Target.Position)+.016f,
-                TierRules.DeltaAngle(end.ExpectedAngle,request.Target.Rotation))<1))
+        if (end.ExpectedPosition is { } center && finalTier==3 &&
+            (longTail || request.World.Tiers.RawPower(center.DistanceTo(finalTarget.Position)+.016f,
+                TierRules.DeltaAngle(end.ExpectedAngle,finalTarget.Rotation))<1))
         {
             var changes=new Point2[steps.Count];
             var distances=new Point2[steps.Count];
@@ -248,7 +254,7 @@ internal sealed partial class ReachabilitySearch
                     g,simulator:simulator,checkpoint:checkpoint,correctFinalPour:false);
             var nominal=Run(false);
             if (!Safe(nominal)) return false;
-            int start=DriftStart(plan);
+            int start=request.Compound==null ? DriftStart(plan) : 0;
             for (int i=start;i<steps.Count;i++)
             {
                 if (expired()) return false;

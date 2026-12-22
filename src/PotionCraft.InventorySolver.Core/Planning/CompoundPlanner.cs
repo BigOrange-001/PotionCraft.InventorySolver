@@ -51,7 +51,7 @@ public sealed class CompoundSpec
     }
 }
 
-public static class CompoundPlanner
+public static partial class CompoundPlanner
 {
     internal sealed class Frontier
     {
@@ -87,7 +87,8 @@ public static class CompoundPlanner
         Run(request, options, token, revision, expected, null, new Frontier());
 
     internal static SearchOutcome Run(SearchRequest request, SearchOptions options, CancellationToken token,
-        SearchRevision? revision, long expected, RecipeRouteLibrary? library, Frontier frontier)
+        SearchRevision? revision, long expected, RecipeRouteLibrary? library, Frontier frontier,
+        Action<SearchRequest, SearchCandidate>? firstSolution = null)
     {
         var clock = Stopwatch.StartNew();
         var spec = request.Compound!;
@@ -96,6 +97,7 @@ public static class CompoundPlanner
         var rules = new OrderConstraints(state.Order, request.RespectOrder);
         var results = frontier.Results;
         var round = frontier.Round++;
+        var previousBest = results.FirstOrDefault();
         // Half the estimate is for retained compound prefixes. Only one
         // temporary single-effect search is live at a time.
         var memory = frontier.Memory;
@@ -107,14 +109,18 @@ public static class CompoundPlanner
             memory.Reset(share);
         }
         var stats = new SearchDiagnostics { WorkerBudget = options.Workers };
-        var width = Math.Min(12, 2 + round * 2);
+        var width = Math.Min(12, 4 + round * 2);
         var poolSize = Math.Min(160, 16 + round * 24);
         var firstMs = frontier.FirstMs;
         long expanded = 0;
         SearchOutcome Finish(SolverStatus status, string detail)
         {
             stats.SearchLanes = stats.GeometryLanes + stats.HybridLanes;
-            stats.PeakWorkers = stats.SearchLanes > 0 ? 1 : 0;
+            // Once a complete recipe is available, widen the waypoint beam
+            // while the best is improving.
+            if (results.Count > 0 && options.EnableReachability && !memory.Full &&
+                (round < 2 || previousBest == null || CandidateVerification.Compare(results[0], previousBest) < 0))
+                stats.DeferredEdges = Math.Max(1, frontier.Branches.Values.Sum(b => Math.Max(0, b.Children.Count - width)));
             stats.FrontierBytes += memory.Used;
             stats.MemoryLimited |= memory.Full;
             return new SearchOutcome(status, detail, results, expanded, spec.Goals.Count,
@@ -174,37 +180,24 @@ public static class CompoundPlanner
         var simulator = new BrewingSimulator(world.Map, world.Physics, token, request.AllowVortex, world.SpatialIndex, false);
         var root = new Node("", state, request.PendingSegments.ToArray(), Array.Empty<RecipeStep>(), 0);
         var ranked = paths.OrderBy(Estimate).ToArray();
-        var risks = new Dictionary<string, double>();
-        double ReturnRisk(EffectGoal goal)
-        {
-            if (risks.TryGetValue(goal.Target.Id, out var known)) return known;
-            var back = simulator.Pour(goal.Target.Position, home, home, goal.Target.Rotation, world.BaseAngle,
-                world.PourDegreesPerUnit, 1, out var finalAngle);
-            var risk = goal.Target.Position.DistanceTo(home) +
-                (!back.Success || Math.Abs(TierRules.DeltaAngle(finalAngle, world.BaseAngle)) > .01f ? 1000 : 20 * (1 - back.Minimum));
-            return risks[goal.Target.Id] = risk;
-        }
         bool Expired()
         {
             token.ThrowIfCancellationRequested();
             revision?.Check(expected, token);
             return memory.Full || Left() <= .008;
         }
-        var baseline = ranked.OrderBy(path => path.Select((g, i) => (path.Length - 1 - i) * ReturnRisk(g)).Sum()).ToArray();
         var prepared = new HashSet<string>();
-        var quick = true;
-        bool Stop() => Expired() || quick && clock.Elapsed.TotalMilliseconds > 300;
         void Visit(EffectGoal[] path)
         {
             var beam = new List<Node> { root };
-            for (int i = 0; i < path.Length && !Stop(); i++)
+            for (int i = 0; i < path.Length && !Expired(); i++)
             {
                 var goal = path[i];
                 var last = i == path.Length - 1;
                 var next = new List<Node>();
                 foreach (var parent in beam)
                 {
-                    if (Stop()) break;
+                    if (Expired()) break;
                     var current = parent.State;
                     var pending = parent.Pending;
                     var steps = parent.Steps;
@@ -229,7 +222,7 @@ public static class CompoundPlanner
                     var start = current.Brew!;
                     bool Accept(IReadOnlyList<RecipeStep> proposal)
                     {
-                        if (Stop()) return false;
+                        if (Expired()) return false;
                         expanded++;
                         var plan = new RecipePlan(state.Sequence, goal.Target.Id, proposal, "", goal.Tier, goalTier: goal.Tier);
                         var health = start.Health;
@@ -243,7 +236,9 @@ public static class CompoundPlanner
                             "确认等级后拉风箱，待冷却再继续", replay.Position, RecipeAction.Collect, replay.Angle,
                             amount: goal.Tier, expectedRemainingPathLength: tail.Sum(s => s.Path.Length));
                         var all = steps.Concat(trace).ToArray();
+                        if (all.Count(s => s.Action == RecipeAction.Ingredient) > options.MaxIngredients) return false;
                         var cost = ledger.Estimate(all);
+                        if (cost.Added > options.GoldLimit) return false;
                         if (!last)
                         {
                             if (branch.Children.Any(n => n.State.Brew!.Position.DistanceTo(replay.Position) < .001f &&
@@ -256,7 +251,6 @@ public static class CompoundPlanner
                             return true;
                         }
                         if (!rules.Accepts(request, all, tier)) return false;
-                        if (cost.Added > options.GoldLimit) return false;
                         RecipePlan Plan(float minimum) => new RecipePlan(state.Sequence, request.Target.Id, all, PlanSummary.Consumption(all),
                             tier, minimum, true, all.Where(s => s.Action == RecipeAction.Salt).Sum(s => s.Amount),
                             all.Any(s => s.Action is RecipeAction.Vortex or RecipeAction.VortexPulse or RecipeAction.VortexArc),
@@ -264,15 +258,81 @@ public static class CompoundPlanner
                         if (results.Any(c => c.Plan.Steps.Count == all.Length && c.Plan.Steps.Zip(all, (a, b) =>
                             a.IngredientId == b.IngredientId && a.Action == b.Action && a.GrindFraction == b.GrindFraction &&
                             Nullable.Equals(a.ExpectedPosition, b.ExpectedPosition) && a.Amount == b.Amount).All(equal => equal))) return false;
-                        var full = RecipeReplay.Run(request, Plan(1), simulator: simulator);
+                        // Do not spend the remainder of the time slice stress-testing
+                        // a more expensive reset that is already beaten on both axes.
+                        var provisional = Plan(1);
+                        if (results.Any(c => CandidateVerification.Covers(c.Plan, provisional) &&
+                            (c.Plan.IngredientCount < provisional.IngredientCount ||
+                             c.Plan.MaterialCost!.Added < cost.Added - .00001))) return false;
+                        var full = RecipeReplay.Run(request, provisional, simulator: simulator);
                         if (!full.Success) return false;
-                        results.Add(GrindRobustness.Exact(new SearchCandidate(Plan(full.MinimumHealth), full.Position, full.Angle, 0), request));
-                        if (firstMs < 0) frontier.FirstMs = firstMs = clock.ElapsedMilliseconds;
+                        var recipe = Plan(full.MinimumHealth);
+                        if (!ReachabilitySearch.ToleratesDrift(request, recipe, Expired, simulator))
+                        {
+                            stats.RejectedIntervals++;
+                            return false;
+                        }
+                        var verified = GrindRobustness.Exact(new SearchCandidate(recipe, full.Position, full.Angle, 0), request);
+                        results.RemoveAll(c => CandidateVerification.Covers(verified.Plan, c.Plan) &&
+                            CandidateVerification.Compare(verified, c) < 0);
+                        results.Add(verified);
+                        if (firstMs < 0)
+                        {
+                            frontier.FirstMs = firstMs = clock.ElapsedMilliseconds;
+                            stats.FirstGoalSeconds = clock.Elapsed.TotalSeconds;
+                            firstSolution?.Invoke(request, verified);
+                        }
                         return true;
                     }
 
-                    // Drain precisely the remaining cold path before resetting. The next
-                    // segment replay evaluates the real drain endpoint, pour, angle and HP.
+                    if (!branch.DirectChecked && !Expired())
+                    {
+                        if (!last && options.EnableReachability && pending.Length == 0)
+                            ThroughStroke(segment, goal, Accept, Expired);
+                        foreach (var direct in Direct(segment, goal, Expired).Take(width * 2))
+                            Accept(direct.Plan.Steps);
+                        branch.DirectChecked = !Expired();
+                    }
+                    bool Offer(IReadOnlyList<RecipeStep> candidate)
+                    {
+                        if (!Accept(candidate)) return false;
+                        if (last || !options.EnableReachability || Expired()) return true;
+                        var trace = branch.Children[^1].Steps;
+                        int k = trace.Length - 2;
+                        while (k >= steps.Length && trace[k].Action is RecipeAction.Pour or RecipeAction.Salt) k--;
+                        if (k < steps.Length || trace[k].Action != RecipeAction.Ingredient ||
+                            !trace[k].StirToEnd || trace[k].IsTeleportation || trace[k].QueueOnly ||
+                            trace[k].GrindFraction >= .999f || trace[k].TravelDistance <= .001f ||
+                            (k == steps.Length ? pending.Length > 0 : trace[k-1].ExpectedRemainingPathLength > .0001f))
+                            return true;
+                        // The same first waypoint can be reached by stopping
+                        // a longer stroke. Replay any intervening pour/salt
+                        // so the tail has the correct position and rotation.
+                        var alternate = trace.Skip(steps.Length).ToArray();
+                        var stroke = trace[k];
+                        alternate[k - steps.Length] = new RecipeStep(stroke.IngredientId, stroke.Name, 1,
+                            "搅到标记处，保留余路", stroke.ExpectedPosition, expectedAngle: stroke.ExpectedAngle,
+                            travelDistance: stroke.TravelDistance, stirToEnd: false);
+                        Accept(alternate);
+                        return true;
+                    }
+                    if (branch.OnlineRound < round && !Expired())
+                    {
+                        branch.OnlineRound = round;
+                        int leftCount = options.MaxIngredients - steps.Count(s => s.Action == RecipeAction.Ingredient);
+                        var budget = Math.Min(Left() / (path.Length - i), .20 + .16 * round);
+                        if (budget > .012 && leftCount >= 0)
+                        {
+                            SearchOptions ForSegment(double seconds) => new SearchOptions(seconds, options.BeamWidth, leftCount,
+                                goldLimit: Math.Max(0, options.GoldLimit - parent.Cost), memoryMiB: share,
+                                workers: options.Workers, enableReachability: options.EnableReachability,
+                                enableHybridAStar: options.EnableHybridAStar);
+                            expanded += ContinuePath(segment, goal, options, budget, ForSegment,
+                                simulator, stats, Expired, Offer, token, revision, expected);
+                        }
+                    }
+                    // Only a stored recipe needs the original starting point.
+                    // Its reset competes with continuations on whole-pot cost.
                     if (library != null && Math.Abs(TierRules.DeltaAngle(start.Angle, world.BaseAngle)) < .001f)
                     {
                         var id = goal.Target.Id + ":" + goal.Tier;
@@ -280,9 +340,9 @@ public static class CompoundPlanner
                             frontier.Cuts[id] = cuts = new List<RecipeStep[]>();
                         if (prepared.Add(id))
                         {
-                            var batch = library.CompoundTemplates(request, goal, poolSize, Stop).ToList();
+                            var batch = library.CompoundTemplates(request, goal, poolSize, Expired).ToList();
                             if (batch.Count > cuts.Count && memory.Admit(batch.Sum(c => 64L + c.Length * 256L))) { cuts.Clear(); cuts.AddRange(batch); }
-                            if (Stop()) prepared.Remove(id);
+                            if (Expired()) prepared.Remove(id);
                         }
                         var connector = new List<RecipeStep>();
                         var pos = start.Position;
@@ -296,73 +356,18 @@ public static class CompoundPlanner
                             connector.Add(new RecipeStep("base:" + state.BaseId, "倒基底液回原点", 0,
                                 "倒至原点，确认角度归零后停手", home, RecipeAction.Pour, world.BaseAngle, pos.DistanceTo(home), false));
                         var accepted = 0;
-                        while (branch.CatalogIndex < cuts.Count && !Stop() && (last || branch.Children.Count < (quick ? 1 : width)))
+                        while (branch.CatalogIndex < cuts.Count && !Expired() && (last || branch.Children.Count < width))
                         {
                             var cut = cuts[branch.CatalogIndex++];
-                            if (Accept(connector.Concat(cut).ToArray()) && ++accepted >= (quick ? 1 : width)) break;
-                        }
-                    }
-                    if (!branch.DirectChecked && !Stop() && (!quick || branch.Children.Count == 0 && (!last || results.Count == 0)))
-                    {
-                        foreach (var direct in Direct(segment, goal, Stop).Take(width * 2))
-                            if (Accept(direct.Plan.Steps) && quick) break;
-                        branch.DirectChecked = !Stop();
-                    }
-                    var nearby = start.Position.DistanceTo(goal.Target.Position) < home.DistanceTo(goal.Target.Position) * .98f;
-                    if (!quick && branch.OnlineRound < round && !Stop() &&
-                        (nearby || (last ? results.Count == 0 : branch.Children.Count == 0) || round > 0))
-                    {
-                        branch.OnlineRound = round;
-                        var budget = Math.Min(Left() / (path.Length - i), .055 + .055 * round);
-                        var startTime = clock.Elapsed.TotalSeconds;
-                        SearchOptions ForSegment(double seconds) => new SearchOptions(seconds,
-                            options.BeamWidth + 32 * Math.Min(12, round), Math.Min(36, options.MaxIngredients + 2 * round),
-                            memoryMiB: share, workers: 1, enableHybridAStar: options.EnableHybridAStar);
-                        if (options.EnableReachability && pending.Length == 0)
-                        {
-                            var until = startTime + (options.EnableHybridAStar ? budget * .5 : budget);
-                            var geometry = new SearchDiagnostics();
-                            var hit = ReachabilitySearch.Find(segment, ForSegment(budget), geometry, goal.Tier,
-                                new OrderConstraints(order, true), () => Stop() || clock.Elapsed.TotalSeconds >= until, token);
-                            stats.GeometryLanes = 1;
-                            stats.AccumulateGeometry(geometry);
-                            stats.GeometryMilliseconds += (clock.Elapsed.TotalSeconds - startTime) * 1000;
-                            stats.FrontierBytes = Math.Max(stats.FrontierBytes, geometry.FrontierBytes);
-                            expanded += geometry.GeometryPrefixes;
-                            if (hit != null) Accept(hit.Plan.Steps);
-                        }
-                        var left = startTime + budget - clock.Elapsed.TotalSeconds;
-                        if (options.EnableHybridAStar && left > 0 && !Stop())
-                        {
-                            stats.HybridLanes = 1;
-                            var online = new HybridAStarSearch().Search(segment, ForSegment(left), token, revision, expected);
-                            if (online.Diagnostics is { } sub)
-                            {
-                                stats.FrontierBytes = Math.Max(stats.FrontierBytes, sub.FrontierBytes);
-                                stats.MemoryLimited |= sub.MemoryLimited;
-                            }
-                            expanded += online.Expanded;
-                            foreach (var hit in online.Candidates.Where(c => c.Plan.PredictedTier == goal.Tier)
-                                .OrderBy(c => c.Plan.MaterialCost?.Added).Take(width))
-                                Accept(hit.Plan.Steps);
+                            if (Accept(connector.Concat(cut).ToArray()) && ++accepted >= width) break;
                         }
                     }
                     next.AddRange(branch.Children);
-                    if (quick && results.Count != 0) return;
                 }
                 if (next.Count == 0) break;
-                beam = next.OrderBy(n => n.Cost).ThenBy(n => n.Pending.Length)
-                    .ThenByDescending(n => n.State.Brew!.Health).Take(quick ? 1 : width).ToList();
+                if (!last) beam = RankHandoffs(next, path[i + 1], home, request.Optimization, width);
             }
         }
-        if (round == 0)
-            foreach (var path in baseline)
-            {
-                if (Stop() || results.Count != 0) break;
-                Visit(path);
-            }
-        quick = false;
-        if (round == 0 && results.Count == 0 && !Expired()) Visit(baseline[0]);
         var startIndex = frontier.Cursor;
         for (int k = 0; k < ranked.Length && !Expired(); k++)
         {
@@ -373,7 +378,8 @@ public static class CompoundPlanner
         }
         results.Sort((a, b) => {
             var cost = Nullable.Compare(a.Plan.MaterialCost?.Added, b.Plan.MaterialCost?.Added);
-            return spec.Auto && cost != 0 ? cost : CandidateVerification.Compare(a, b);
+            return spec.Auto && request.Optimization == OptimizationMode.CostFirst && cost != 0
+                ? cost : CandidateVerification.Compare(a, b);
         });
         return results.Count == 0 ? Finish(SolverStatus.BudgetExhausted, "未找到完整多效方案，可继续扩大搜索。") :
             Finish(SolverStatus.OrderPlanReady, $"多效首解 {firstMs} ms，候选宽度 {width}，按顺序收效并等待冷却。");

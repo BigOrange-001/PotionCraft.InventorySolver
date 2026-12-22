@@ -20,7 +20,7 @@ public sealed class BonusAwareSearch
         _request = request; _effective = CustomerBonuses.Apply(request);
         if (_effective.Compound != null)
             return CompoundPlanner.Run(_effective, options, cancellation, revision, expectedVersion, _routes,
-                _compound = new CompoundPlanner.Frontier());
+                _compound = new CompoundPlanner.Frontier(), FirstSolution);
         _engine = new CooperativeSearchEngine(_routes) { FirstSolution = FirstSolution };
         return WithValidationRequest(_engine.Search(_effective, options, cancellation, revision, expectedVersion));
     }
@@ -30,7 +30,7 @@ public sealed class BonusAwareSearch
         if (_request == null) throw new InvalidOperationException("No retained bonus search.");
         _engine.FirstSolution = FirstSolution;
         if (_effective?.Compound != null)
-            return CompoundPlanner.Run(_effective, options, cancellation, revision, expectedVersion, _routes, _compound);
+            return CompoundPlanner.Run(_effective, options, cancellation, revision, expectedVersion, _routes, _compound, FirstSolution);
         return WithValidationRequest(_engine.Continue(options, cancellation, revision, expectedVersion));
     }
 

@@ -1133,10 +1133,56 @@ var mixBase = Make(new[] { east,up }, diagonal.Target.Position, stock:4);
 var compound = new SearchRequest(mixBase.World,mixBase.Snapshot,diagonal.Target,.4f,Polyline.Empty,true,false,"mix",
     compound:new CompoundSpec(new[]{ new EffectGoal(diagonal.Target,3,.4f), new EffectGoal(side,2,.4f) }));
 var multi = new BonusAwareSearch(null).Search(compound, new SearchOptions(.45,workers:2));
-Check(multi.Diagnostics is { GeometryLanes:1, HybridLanes:0, GeometryReplays: > 0 },
+Check(multi.Diagnostics is { GeometryLanes: > 0, HybridLanes:0, GeometryReplays: > 0 } &&
+    multi.Diagnostics.GeometryLanes == Math.Min(2, new SearchOptions(workers: 2).Workers),
     "compound planner uses geometric segments");
 Check(multi.Candidates.Any(c=>c.Plan.Steps.Count(s=>s.Action==RecipeAction.Collect)==2 &&
     RecipeReplay.Run(compound,c.Plan).Success), "both effects replay in geometry-only mode");
+{
+    var stroke = Make(new[]{Herb("long",10,0,1)}, new(4,0));
+    var beyond = new EffectTarget("Water/Beyond", "Beyond", "Beyond", new(8,0), 0, EffectDiscovery.Known);
+    var pair = new SearchRequest(stroke.World, stroke.Snapshot, stroke.Target, .4f, Polyline.Empty, true, false, "carry",
+        compound:new CompoundSpec(new[]{new EffectGoal(stroke.Target,3,.4f),new EffectGoal(beyond,2,.4f)}));
+    var planner = new BonusAwareSearch();
+    int previews = 0;
+    planner.FirstSolution = (validation, c) =>
+    {
+        Check(RecipeReplay.Run(validation, c.Plan).Success && c.Plan.Steps.Count(s=>s.Action==RecipeAction.Collect)==2,
+            "only preview a complete multi-effect pot");
+        previews++;
+    };
+    var result = planner.Search(pair, new SearchOptions(.55, workers:2, maxIngredients:1, goldLimit:1));
+    var bestPair = result.Candidates.FirstOrDefault()?.Plan;
+    Check(bestPair != null && bestPair.IngredientCount==1 && bestPair.Steps.All(s=>s.Action!=RecipeAction.Pour) &&
+        bestPair.Steps.First(s=>s.Action==RecipeAction.Collect).ExpectedRemainingPathLength > 5 &&
+        bestPair.Steps.Last().Amount==2 && RecipeReplay.Run(pair,bestPair).Success,
+        "collect on a stroke and use its tail without buying a second item");
+    Check(previews==1 && result.Diagnostics?.FirstGoalSeconds != null, "single complete preview");
+    var tight = CompoundPlanner.Solve(pair,new SearchOptions(.15,workers:1,maxIngredients:1,goldLimit:.5));
+    Check(tight.Candidates.Count==0,"the cost cap covers the whole chain");
+    var way = Make(new[]{Herb("ahead",4,0),Herb("upward",0,4)}, new(2,0));
+    var upper = new EffectTarget("Water/Upper", "Upper", "Upper", new(4,4),0,EffectDiscovery.Known);
+    var carry = new SearchRequest(way.World,way.Snapshot,way.Target,.4f,Polyline.Empty,true,false,"next",
+        compound:new CompoundSpec(new[]{new EffectGoal(way.Target,3,.4f),new EffectGoal(upper,2,.4f)}));
+    var turn = CompoundPlanner.Solve(carry,new SearchOptions(.6,workers:2,maxIngredients:2));
+    Check(turn.Candidates.Any(c => c.Plan.IngredientCount==2 && RecipeReplay.Run(carry,c.Plan).Success &&
+        c.Plan.Steps.Any(s=>s.Action==RecipeAction.Stir) && !c.Plan.Steps.Any(s=>s.Action==RecipeAction.Pour &&
+            s.ExpectedPosition?.DistanceTo(default)<.001f)), "restart geometry at the drained tail, not at home");
+    Check(CompoundPlanner.Solve(carry,new SearchOptions(.2,workers:2,maxIngredients:1)).Candidates.Count==0,
+        "material limit spans both goals");
+
+    // The potion is east of the target and can only move north. Stirring through
+    // the entire remainder misses it, and a full reset loses the x offset.
+    var fromEast = Make(new[]{Herb("spare",0,1)}, new(3,2),stock:0,start:new(4,0));
+    var slide = new SearchRequest(fromEast.World,fromEast.Snapshot,fromEast.Target,.4f,
+        new Polyline(new Point2[]{default,new(0,4)}),true,false,"slide",
+        compound:new CompoundSpec(new[] {new EffectGoal(fromEast.Target,3,.4f)}));
+    var slideResult = CompoundPlanner.Solve(slide,new SearchOptions(.4,workers:2));
+    Check(slideResult.Candidates.Any(c=>c.Plan.IngredientCount==0 && RecipeReplay.Run(slide,c.Plan).Success &&
+        c.Plan.Steps.Any(s=>s.Action==RecipeAction.Pour && Math.Abs(s.TravelDistance-1)<.001f) &&
+        c.Plan.Steps.Any(s=>s.Action==RecipeAction.Stir && !s.StirToEnd)),
+        "partial pour followed by a partial stir closes the next goal with empty inventory");
+}
 using (var session = new SearchSession())
 {
     session.Start(diagonal, new SearchOptions(.5, maxIngredients:2, workers:2));
