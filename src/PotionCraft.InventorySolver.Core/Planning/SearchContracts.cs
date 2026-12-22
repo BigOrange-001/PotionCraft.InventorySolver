@@ -189,6 +189,10 @@ public sealed class SearchDiagnostics
     public int[]? TourDepths { get; internal set; }
     public int OrdinaryTours { get; internal set; }
     public int FreeMoves { get; internal set; }
+    public int ExitOptions { get; internal set; }
+    public int DrawTransfers { get; internal set; }
+    public int SlideTransfers { get; internal set; }
+    public int StirTransfers { get; internal set; }
     public int JoinOffers { get; internal set; }
     public int JoinHits { get; internal set; }
     public int GeometryDepth { get; internal set; }
@@ -201,6 +205,8 @@ public sealed class SearchDiagnostics
     public int DeferredEdges { get; internal set; }
     public int RefitTrials { get; internal set; }
     public int RefitWins { get; internal set; }
+    public int GateRefitWins { get; internal set; }
+    public double GateRefitSavings { get; internal set; }
     public int StitchWins { get; internal set; }
     public int RebuildTrials { get; internal set; }
     public int RebuildWins { get; internal set; }
@@ -349,7 +355,13 @@ public sealed class SearchDiagnostics
         RefitTrials += other.RefitTrials;
         OrdinaryTours += other.OrdinaryTours;
         FreeMoves += other.FreeMoves;
+        ExitOptions += other.ExitOptions;
+        DrawTransfers += other.DrawTransfers;
+        SlideTransfers += other.SlideTransfers;
+        StirTransfers += other.StirTransfers;
         RefitWins += other.RefitWins;
+        GateRefitWins += other.GateRefitWins;
+        GateRefitSavings += other.GateRefitSavings;
         ReverseWindows+=other.ReverseWindows;
         ReverseAttempts+=other.ReverseAttempts;
         ReverseWins+=other.ReverseWins;

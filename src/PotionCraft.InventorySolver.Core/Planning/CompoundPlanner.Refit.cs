@@ -18,6 +18,8 @@ public static partial class CompoundPlanner
             internal readonly RecipeStep? Collect;
             internal readonly List<Stop> Edits = new();
             internal int Trials;
+            internal VortexDefinition? Gate;
+            internal Point2 Entry;
 
             internal Window(int start, int end, int count, double price, RecipeStep? collect)
             { Start = start; End = end; Count = count; Price = price; Collect = collect; }
@@ -45,8 +47,7 @@ public static partial class CompoundPlanner
             for (int start = 0; start < steps.Length; start++)
             {
                 if (steps[start].Action != RecipeAction.Ingredient ||
-                    start > 0 && (steps[start-1].ExpectedRemainingPathLength is not <= .0001f ||
-                        Math.Abs(TierRules.DeltaAngle(_angle,steps[start-1].ExpectedAngle)) > .0001f)) continue;
+                    start > 0 && steps[start-1].ExpectedRemainingPathLength is not <= .0001f) continue;
                 double price = 0;
                 int count = 0;
                 RecipeStep? collect = null;
@@ -63,6 +64,20 @@ public static partial class CompoundPlanner
                     else if (s.Action != RecipeAction.Stir && s.Action != RecipeAction.Pour) break;
                     if (s.Action == RecipeAction.Collect || s.ExpectedRemainingPathLength is not <= .0001f ||
                         count > 4 && (collect != null || (round+start+count)%3!=0)) continue;
+                    if (collect == null && count <= 5 && end + 1 < steps.Length)
+                    {
+                        int portal = end + 1;
+                        var incoming = steps[portal];
+                        if (incoming.Action == RecipeAction.Ingredient && !incoming.QueueOnly &&
+                            !incoming.AdaptiveStir && incoming.ExpectedPosition.HasValue) portal++;
+                        if (portal < steps.Length && steps[portal].Action == RecipeAction.Vortex &&
+                            _gates.FirstOrDefault(g => "vortex:" + g.Id == steps[portal].IngredientId) is { } gate)
+                        {
+                            var shift = steps[portal-1].ExpectedPosition!.Value - s.ExpectedPosition.Value;
+                            var center = gate.ColliderCenter - _world.Physics.Offset.Rotate(s.ExpectedAngle) - shift;
+                            windows.Add(new Window(start,end,count,price,null) { Gate = gate, Entry = center });
+                        }
+                    }
                     if (price > _stock[0].Item.BasePrice * 2 + .0001 && winner.IngredientCount + 2 - count <= _options.MaxIngredients)
                         windows.Add(new Window(start,end,count,price,collect));
                 }
@@ -73,9 +88,14 @@ public static partial class CompoundPlanner
                 if (stopProbing()) return;
                 var pos = window.Start == 0 ? _request.Snapshot.Brew!.Position : steps[window.Start-1].ExpectedPosition;
                 if (!pos.HasValue) return;
-                var root = new Stop(pos.Value, health[window.Start]);
+                var root = new Stop(pos.Value, health[window.Start], angle:window.Start==0 ? _angle : steps[window.Start-1].ExpectedAngle);
                 var goal = steps[window.End].ExpectedPosition!.Value;
                 var local = new LegSearch(this, stopProbing, 0, 0, window.Price, false, false);
+                if (window.Gate is { } gate)
+                {
+                    local.FitEntry(root,window,window.Entry,gate.ColliderRadius + _world.Physics.Radius - .18f,round);
+                    return;
+                }
                 if (window.Collect == null && window.Count >= 3 && (window.Count>4 || round%2==1))
                     Stitch(steps,root,window,local,tracks,pairs,byId,round,stopProbing);
                 if (window.Count>4 || stopProbing()) return;
@@ -145,6 +165,11 @@ public static partial class CompoundPlanner
                 steps = changed;
                 countNow += edit.Count-window.Count;
                 if (edit.Count>2) stats.StitchWins++;
+                if (window.Gate != null)
+                {
+                    stats.GateRefitWins++;
+                    stats.GateRefitSavings += window.Price - edit.Cost;
+                }
                 stats.RefitWins++;
                 applied.Add((window, replacement.Length - (window.End+1-window.Start)));
             }
@@ -152,6 +177,74 @@ public static partial class CompoundPlanner
 
         private sealed partial class LegSearch
         {
+            // Unlike an ordinary splice, a teleport erases the entry error.
+            // Match a safe disk, not the exact point of the previous plan.
+            // A partial last stroke stays unchanged outside the window, so
+            // the paid remainder after the portal is still exactly the same.
+            internal void FitEntry(Stop root, Window window, Point2 center, float radius, int round)
+            {
+                if (radius <= 0) return;
+                bool Accept(Stop? s)
+                {
+                    if (s == null || s.At.DistanceTo(center) > radius + .0001f) return false;
+                    window.Edits.Add(s);
+                    return true;
+                }
+                Accept(root);
+                Accept(Pour(root, _tour.ClosestPour(root.At, center)));
+                var first = new List<Stop>();
+                float reach = _tour._stock.Max(m => m.Reach);
+                var starts = new List<Stop> { root };
+                float home = root.At.DistanceTo(_home);
+                if (home > .2f)
+                {
+                    var dir = (_home - root.At) / home;
+                    float near = Math.Clamp(Point2.Dot(center - root.At, dir), 0, home);
+                    foreach (var pull in new[]{ near, Math.Max(0,near-3), Math.Min(home,near+2) })
+                        if (pull > .05f && Pour(root, root.At + dir * pull) is { } start)
+                            starts.Add(start);
+                }
+                bool Finish(Stop p, Material item)
+                {
+                    var path = item.Profile.Full;
+                    if (p.At.DistanceTo(center) > item.Reach + radius) return false;
+                    float min = path.Length * item.Profile.Definition.UngroundFraction;
+                    return ReachabilitySearch.InsideDisk(path, center - p.At, radius, min, path.Length, arc =>
+                    {
+                        window.Trials++;
+                        return Accept(Travel(p, item, item.Profile.GrindAtArc(arc)));
+                    });
+                }
+                foreach (var item in _tour._stock)
+                {
+                    if (_expired() || window.Edits.Count >= 6) return;
+                    if (item.Item.BasePrice >= window.Price - .0001) break;
+                    foreach (var start in starts)
+                        if (Finish(start, item)) break;
+                    // A full first stroke followed by a pull can reach the
+                    // disk directly or shift a second stroke into its chord.
+                    foreach (var grind in new[]{ 1f, (round % 7 + 1) / 8f })
+                    {
+                        var end = root.At + item.Profile.EndAtGrind(grind);
+                        var aim = _tour.ClosestPour(end, center);
+                        if (aim.DistanceTo(center) > radius + reach) continue;
+                        var at = Travel(root, item, grind);
+                        if (at == null) continue;
+                        if (at.At.DistanceTo(center) <= radius) continue;
+                        if (at.At.DistanceTo(aim) > .03f && Pour(at, aim) is { } bent && !Accept(bent))
+                            first.Add(bent);
+                        first.Add(at);
+                    }
+                }
+                foreach (var p in first)
+                    foreach (var item in _tour._stock)
+                    {
+                        if (_expired() || window.Edits.Count >= 10) return;
+                        if (p.Cost + item.Item.BasePrice >= window.Price - .0001) break;
+                        if (p.Available(item)) Finish(p, item);
+                    }
+            }
+
             // Allow a collect on either ingredient, including a point
             // before its minimum grind. The unspent suffix is still paid.
             internal Stop? Connect(Stop root, Material a, float x, float fraction, Material b, float y, RecipeStep? collect)
@@ -162,13 +255,13 @@ public static partial class CompoundPlanner
                     var grind = m.Profile.GrindAtArc(arc);
                     if (!take) return Travel(p,m,grind);
                     if (goal == null || collect == null || m.Profile.Definition.IsTeleportation) return null;
-                    float radius = AimRadius(_world, goal, _angle, out _);
+                    float radius = AimRadius(_world, goal, p.Angle, out _);
                     Stop? found = null;
                     ReachabilitySearch.InsideDisk(m.Profile.Full, goal.Target.Position - p.At, radius, .02f, arc, cut =>
                     {
                         var at = Travel(p,m,grind,cut);
                         if (at == null || Math.Abs(at.At.DistanceTo(goal.Target.Position)-radius) > .04f ||
-                            _sim.TouchingVortex(at.At, _angle) != null) return false;
+                            _sim.TouchingVortex(at.At, at.Angle) != null) return false;
                         var stop = new Stop(at.At, at.Health, at, collect, tail:at.Tail);
                         found = stop.Tail == null ? stop : Travel(stop,null);
                         return found != null;

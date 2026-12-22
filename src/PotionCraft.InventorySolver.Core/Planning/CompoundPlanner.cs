@@ -24,8 +24,11 @@ public sealed class CompoundSpec
     public IReadOnlyList<EffectGoal> Goals { get; }
     public IReadOnlyList<EffectGoal> Compatible { get; }
     public bool Auto { get; }
-    public CompoundSpec(IEnumerable<EffectGoal> goals, IEnumerable<EffectGoal>? compatible = null)
+    public bool FixedOrder { get; }
+    public CompoundSpec(IEnumerable<EffectGoal> goals, IEnumerable<EffectGoal>? compatible = null, bool fixedOrder = false)
     {
+        if (fixedOrder && compatible != null) throw new ArgumentException("Fixed order requires explicit goals.");
+        FixedOrder = fixedOrder;
         Goals = Frozen.Copy(goals);
         Auto = compatible != null;
         Compatible = Frozen.Copy(compatible ?? Array.Empty<EffectGoal>());
@@ -34,10 +37,13 @@ public sealed class CompoundSpec
     public bool Matches(SearchRequest request, IEnumerable<RecipeStep> steps)
     {
         var seen = request.Snapshot.Brew!.CollectedEffects.GroupBy(id => id).ToDictionary(g => g.Key, g => g.Count());
+        var remaining = FixedOrder ? Goals.Where(g => !seen.ContainsKey(g.Target.EffectId)).ToArray() : null;
+        int index = 0;
         foreach (var step in steps.Where(s => s.Action == RecipeAction.Collect))
         {
             var goal = Find(step.IngredientId);
             if (goal == null || seen.ContainsKey(goal.Target.EffectId) || step.Amount != goal.Tier) return false;
+            if (remaining != null && (index >= remaining.Length || remaining[index++] != goal)) return false;
             seen.Add(goal.Target.EffectId, step.Amount);
         }
         if (request.RespectOrder && request.Snapshot.Order != null)
@@ -163,6 +169,7 @@ public static partial class CompoundPlanner
                 !fixedGoals.Any(x => x.Target.EffectId == g.Target.EffectId)))
                 Permute(fixedGoals.Concat(new[] { side }).ToArray(), 0);
         }
+        else if (spec.FixedOrder) paths.Add(fixedGoals);
         else Permute(fixedGoals, 0);
         if (paths.Count == 0) return Finish(SolverStatus.KnownImpossible, "当前基底没有兼容副效。");
         double Estimate(EffectGoal[] goals)
@@ -250,7 +257,7 @@ public static partial class CompoundPlanner
             double Limit() => results.Count == 0 ? options.GoldLimit :
                 Math.Min(options.GoldLimit, results.Min(c => c.Plan.MaterialCost!.Added));
             expanded += tours.Run(paths, round, parallel, () => Expired() || clock.Elapsed.TotalSeconds >= until,
-                Limit, Submit, stats);
+                Limit, Submit, stats, Expired);
             if (rebuild && !Expired())
                 tours.Rebuild(results.OrderBy(c => c.Plan.MaterialCost!.Added).First().Plan, round, parallel, stats,
                     () => Expired() || clock.Elapsed.TotalSeconds >= options.BudgetSeconds * .73,
