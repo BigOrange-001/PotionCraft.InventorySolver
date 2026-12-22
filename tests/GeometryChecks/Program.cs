@@ -243,6 +243,14 @@ SearchCandidate? Probe(SearchRequest r, int max = 15, double gold = double.Posit
         Point2 Split(float s,float t) => start+(path.AtDistance(s)-start).Rotate(firstAngle)
             +(path.AtDistance(t)-path.AtDistance(s)).Rotate(angle);
         var splitGoal=Split(a,b);
+        foreach (bool rotates in new[]{false,true})
+        {
+            Point2 Undo(float s,float t)=>(start+(path.AtDistance(s)-start).Rotate(angle))*keep+
+                (path.AtDistance(t)-path.AtDistance(s)).Rotate(rotates ? angle*keep : angle);
+            var corrected=Undo(a,b);
+            Check(ReachabilitySearch.DrawHinges(path,corrected,r,angle,keep,rotates,(s,t)=>
+                s>r && t>s && Undo(s,t).DistanceTo(corrected)<.0001f),"turn then draw "+i);
+        }
         var o=new Point2(-1.25f,1.75f);
         var z=new Point2(2.14f,3.5f);
         var initial=i%2==0 ? firstAngle : 0;

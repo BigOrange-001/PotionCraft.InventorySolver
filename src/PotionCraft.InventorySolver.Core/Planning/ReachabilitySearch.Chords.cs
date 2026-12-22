@@ -36,9 +36,26 @@ internal sealed partial class ReachabilitySearch
         }
     }
 
+    // Retain broad, inexpensive turns after finding a one-item recipe.
+    // Only a subset of lanes continue this objective. Other workers can
+    // still use an expensive turn to establish feasibility quickly.
+    private void ReduceSteering()
+    {
+        var shared=_lane.Shared;
+        var incumbent=shared.Pool!.At(1)?.Plan;
+        if (incumbent==null || incumbent.PredictedTier!=3 || incumbent.SaltGrains<=1 ||
+            shared.Field==null || _materials.Length==0) return;
+        _field=shared.Field;
+        var brew=_request.Snapshot.Brew!;
+        var stock=new IngredientUsage(brew.UsedComponents.Where(i=>i.IsIngredient)
+            .ToDictionary(i=>i.Id,i=>i.Count),_materials.Select(m=>m.Id).ToArray());
+        var root=new Prefix(brew.Position,Array.Empty<RecipeStep>(),stock,0,brew.Health,brew.Angle);
+        SearchChords(root,retry:1+_lane.Discount++,allowance:Math.Min(.58,_options.BudgetSeconds*.115),discount:true);
+    }
+
     // A lower-cost or shorter route can be hidden behind a bend. Search
     // orientation and remaining contour together, paying only for actual salt.
-    private void SearchChords(Prefix root, bool replacing=false,int retry=0,double allowance=double.PositiveInfinity)
+    private void SearchChords(Prefix root, bool replacing=false,int retry=0,double allowance=double.PositiveInfinity,bool discount=false)
     {
         if (_field == null || !_request.AllowRotationSalts || _order.ForbidsSalts || _options.MaxIngredients < 1) return;
         var salts = _world.Salts;
@@ -53,7 +70,7 @@ internal sealed partial class ReachabilitySearch
         var vitality=Recovery();
         bool retrySingle=retry>0 && (_lane.Index/6+retry)%3!=0 &&
             _materials.Any(m=>!m.Path.Definition.IsTeleportation && m.Path.Full.Length>range+.1f);
-        bool pair=!replacing && _options.MaxIngredients>=2 && _lane.Count>2 && !retrySingle && (_lane.Index%5==2 || retry>0) && range>=12;
+        bool pair=!discount && !replacing && _options.MaxIngredients>=2 && _lane.Count>2 && !retrySingle && (_lane.Index%5==2 || retry>0) && range>=12;
         var available = _materials.Where(m => !m.Path.Definition.IsTeleportation &&
             (m.Path.Full.Length > range+.1f || portals && m.Path.Full.Length > range*.65f || pair)
             && CanAdd(root.Used,m,root.Cost) &&
@@ -64,12 +81,20 @@ internal sealed partial class ReachabilitySearch
         var n = Math.Max(1,_lane.Count - _lane.Count / 6);
         var stopwatch = Stopwatch.StartNew();
         var seconds = Math.Min(allowance, Math.Min(_options.BudgetSeconds*(retry>0 ? .52 : .32),6));
-        int work = pair || replacing ? 1 : Math.Min(available.Length, Math.Max(1,(available.Length+n-1)/n));
+        int work = discount || pair || replacing ? 1 : Math.Min(available.Length, Math.Max(1,(available.Length+n-1)/n));
         for (int attempt=0; attempt<work && stopwatch.Elapsed.TotalSeconds < seconds; attempt++)
         {
             var id = index + attempt*n;
             Material first=available[replacing ? _lane.Index%3==1 && available.Length>1 ? 1 : 0 : id % available.Length];
             if (retrySingle) first=available[(_lane.Index/6+retry/3)%Math.Min(available.Length,3)];
+            if (discount)
+            {
+                var prior=pool.At(1)?.Plan.Steps.FirstOrDefault(x=>x.Action==RecipeAction.Ingredient)?.IngredientId;
+                Material? known=available.FirstOrDefault(m=>m.Id==prior);
+                var sorted=available.OrderBy(m=>m.Price+.75*Math.Max(0,range-m.Path.Full.Length)).ToArray();
+                int choose=(_lane.Index/4+retry*3)%sorted.Length;
+                first=known!=null && (retry+index)%3==1 ? known : sorted[choose];
+            }
             Material? second=null,third=null;
             if (pair)
             {
@@ -159,6 +184,16 @@ internal sealed partial class ReachabilitySearch
             var weight = guided ? .00015f : (index % 3) switch { 0 => .002f, 1 => .015f, _ => .045f };
             var factor = retry>0 ? .03f+retry%4*.075f : guided ? .115f : index % 4 == 1 ? .64f : index % 4 == 2 ? .86f : .28f;
             var resolution = retry>0 ? 1.2f+(retry+index%2)%4*.6f : index % 3 == 2 ? 1.5f : 2.5f;
+            if (discount)
+            {
+                weight=(retry+index)%3==0 ? .09f : (retry+index)%3==1 ? .22f : .42f;
+                factor=.079f;
+            }
+            int Heading(float degrees)
+            {
+                if (!discount) return 0;
+                return (int)Math.Floor((TierRules.DeltaAngle(0,degrees)+180)/12);
+            }
             var widths = new[] { .85f,1.45f,2.3f,3.75f,5.9f,8.4f };
             if (trackMud && retry>1)
             {
@@ -178,7 +213,7 @@ internal sealed partial class ReachabilitySearch
                     var exit=ThroughPortal(parent,v);
                     if (exit!=null)
                     {
-                        var key=Cell(exit.Position,from.Cursor,exit.Health);
+                        var key=Cell(exit.Position,from.Cursor,exit.Health,exit.Angle-root.Angle);
                         var score=Spent(from.Cursor,exit.Cost);
                         if (!visited.TryGetValue(key,out var price) || score<price)
                         {
@@ -230,7 +265,7 @@ internal sealed partial class ReachabilitySearch
                     if (!float.IsFinite(priority)) return;
                     if (terminal) priority -= 6;
                     if (trackMud) priority+=from.Spread*55;
-                    var key = ((int)(end.X*5),(int)(end.Y*5),(int)(arc*3),band);
+                    var key = ((int)(end.X*5),(int)(end.Y*5),(int)(arc*3),band+Heading(spin)*8);
                     if (strokeCost.TryGetValue(key,out var best) && priority >= best-.0001f) return;
                     if (queue.Count >= capacity) queue.KeepBest(capacity/2);
                     strokeCost[key] = priority;
@@ -280,6 +315,13 @@ internal sealed partial class ReachabilitySearch
                     Suggest(delta,next,unitGuide.Rotate(63));
                     Suggest(delta,next,unitGuide.Rotate(-63));
                     Suggest(delta,next,delta.Rotate(from.Spin));
+                    if (discount)
+                    {
+                        var step=(retry%3) switch { 0=>4.32f, 1=>10.8f, _=>19.44f };
+                        Suggest(delta,next,delta.Rotate(from.Spin+step));
+                        Suggest(delta,next,delta.Rotate(from.Spin-step));
+                        Suggest(delta,next,delta.Rotate(TierRules.DeltaAngle(root.Angle,_request.Target.Rotation)));
+                    }
                 }
             }
             bool bridge=pair && !replacing && range>32 && root.Depth+3<=_options.MaxIngredients &&
@@ -293,7 +335,7 @@ internal sealed partial class ReachabilitySearch
                 Check();
                 if (!WorthTrying(count,s.Cost,pool)) continue;
                 var from = s.From;
-                var before = Cell(s.End,s.Arc,1f);
+                var before = Cell(s.End,s.Arc,1f,s.Spin);
                 var spent = Spent(s.Arc,s.Cost);
                 if (!conservative && !_hasSwamp && !heal && visited.TryGetValue(before,out var old) && old <= spent) continue;
                 // Rebuild just this chord. Final verification reconstructs the
@@ -338,7 +380,7 @@ internal sealed partial class ReachabilitySearch
                 }
                 if (!moved.Success || !_sim.InitialPositionAllowed(moved.EndPosition)) continue;
                 var pos = moved.EndPosition;
-                var key = Cell(pos,s.Arc,moved.Health);
+                var key = Cell(pos,s.Arc,moved.Health,s.Spin);
                 if (visited.TryGetValue(key,out old) && old <= spent) continue;
                 Point2[]? offsets=null;
                 float spread=0;
@@ -378,13 +420,23 @@ internal sealed partial class ReachabilitySearch
                 var steps=dose==null ? (recovery==null ? Append(from.Steps,stir) : Append(from.Steps,recovery,stir))
                     : recovery==null ? Append(from.Steps,dose,stir) : Append(from.Steps,dose,recovery,stir);
                 _stats.ChordMoves++;
+                if (discount) _stats.PriceStrokes++;
                 var gap=RayGap(pos);
                 if (!replacing && count==1) _stats.OneGap=Math.Min(_stats.OneGap ?? float.MaxValue,gap);
                 else if (!replacing) _stats.PairGap=Math.Min(_stats.PairGap ?? float.MaxValue,gap);
                 if (gap < .055f)
                 {
                     _stats.ChordFinishes++;
-                    if (Finish(steps,pos,angle)) Publish();
+                    if (discount) _stats.PriceStops++;
+                    if (Finish(steps,pos,angle))
+                    {
+                        if (discount && _hit!=null)
+                        {
+                            if (pool.Publish(_request,_hit)) _stats.PriceWins++;
+                            _hit=null;
+                        }
+                        else Publish();
+                    }
                     else if (chain.Count>1) TryIndependent(root,chain,steps);
                 }
                 if (visited.Count > capacity/2) break;
@@ -410,8 +462,8 @@ internal sealed partial class ReachabilitySearch
                 }
             }
 
-            (int,int,int,int) Cell(Point2 p, float arc, float health) =>
-                ((int)MathF.Floor(p.X*resolution),(int)MathF.Floor(p.Y*resolution),(int)arc,(int)(health*(conservative ? 10 : 4)));
+            (int,int,int,int) Cell(Point2 p, float arc, float health,float heading) =>
+                ((int)MathF.Floor(p.X*resolution),(int)MathF.Floor(p.Y*resolution),(int)arc,(int)(health*(conservative ? 10 : 4))+Heading(heading)*16);
         }
     }
 }

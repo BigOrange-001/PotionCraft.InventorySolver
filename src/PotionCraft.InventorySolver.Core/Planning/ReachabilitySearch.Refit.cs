@@ -61,6 +61,8 @@ internal sealed partial class ReachabilitySearch
         // advance the generation even when an earlier job hits the clock.
         var jobs=new List<Action>(15);
         bool rotate=request.AllowRotationSalts && !order.ForbidsSalts;
+        if (lane.Index%4==3 && rotate) jobs.Add(pass.ReduceSteering);
+        if (lane.Index%4==1 && rotate && !pass._hasSwamp) jobs.Add(pass.PriceDraws);
         if (lane.Index%2==0 && !request.World.Physics.InstantRegeneration) jobs.Add(pass.SearchMixtures);
         if (lane.Index%3==0 && !request.World.Physics.InstantRegeneration) jobs.Add(pass.ReverseWine);
         if (lane.Index%3==1 && request.AllowVortex && request.World.Map.Vortexes.Count>0)

@@ -250,6 +250,11 @@ public sealed class SearchDiagnostics
     public int SweepOriginWins { get; internal set; }
     public int SweepHeadDraws { get; internal set; }
     public int SweepHeadDrawWins { get; internal set; }
+    public int PriceStrokes { get; internal set; }
+    public int PriceStops { get; internal set; }
+    public int PriceWins { get; internal set; }
+    public int UndoDraws { get; internal set; }
+    public int UndoWins { get; internal set; }
     public int BalanceTests { get; internal set; }
     public int BalanceWins { get; internal set; }
     public int RecastTests { get; internal set; }
@@ -350,6 +355,11 @@ public sealed class SearchDiagnostics
         SweepOriginWins+=other.SweepOriginWins;
         SweepHeadDraws+=other.SweepHeadDraws;
         SweepHeadDrawWins+=other.SweepHeadDrawWins;
+        PriceStrokes+=other.PriceStrokes;
+        PriceStops+=other.PriceStops;
+        PriceWins+=other.PriceWins;
+        UndoDraws+=other.UndoDraws;
+        UndoWins+=other.UndoWins;
         BalanceTests+=other.BalanceTests;
         BalanceWins+=other.BalanceWins;
         RecastTests+=other.RecastTests;
