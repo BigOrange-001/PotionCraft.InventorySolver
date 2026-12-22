@@ -1,7 +1,10 @@
 namespace PotionCraftInventorySolver.Integrations;
 
+internal enum FertilizerUse { Skip, IncreaseYield, Accelerate }
+
 internal static class GardenPolicy
 {
+    public const float SmallScale = 1f / 3f;
     public const int Tier = 3;
     public const string Growth = "WildGrowth";
     public const string Stone = "StoneSkin";
@@ -10,7 +13,9 @@ internal static class GardenPolicy
     public static bool PureFertilizer(int count, string? first, string? second, string? third) =>
         count == Tier && first is Growth or Stone && first == second && first == third;
 
-    public static bool CanIncreaseYield(int phase, int phaseCount, bool fertilized, bool usedToday) =>
-        !fertilized && !usedToday && phase >= 0 && phaseCount > 0 &&
-        phase < phaseCount && phaseCount - 1 - phase <= Tier;
+    public static FertilizerUse Classify(int phase, int phaseCount, bool fertilized, bool usedToday)
+    {
+        if (fertilized || usedToday || phase < 0 || phase >= phaseCount) return FertilizerUse.Skip;
+        return phaseCount - 1 - phase <= Tier ? FertilizerUse.IncreaseYield : FertilizerUse.Accelerate;
+    }
 }

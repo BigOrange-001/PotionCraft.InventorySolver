@@ -25,7 +25,7 @@ public sealed class Plugin : BaseUnityPlugin
 {
     public const string PluginGuid = "dev.potioncraft.inventorysolver";
     public const string PluginName = "Potion Craft Inventory Solver";
-    public const string PluginVersion = "0.9.4";
+    public const string PluginVersion = "0.9.5";
     private readonly NativeAssets _assets = new NativeAssets();
     private readonly RuntimeStartupGate _startup = new RuntimeStartupGate();
     private GameSnapshotReader _reader = null!;
@@ -36,6 +36,7 @@ public sealed class Plugin : BaseUnityPlugin
     private PointerInputGuard? _inputGuard;
     private InventoryPanel? _panel;
     private GardenToolbar? _garden;
+    private ConfigEntry<bool> _superGarden = null!;
     private float _nextGardenAttempt;
     private GameObject? _ownedEventSystem;
     private InputSystemUIInputModule? _addedInputModule;
@@ -64,6 +65,8 @@ public sealed class Plugin : BaseUnityPlugin
         CooperativeSearchEngine.PreferredWorkers = Config.Bind("Search", "Workers", 0,
             "搜索并行度。0 自动使用约 80% 逻辑处理器，正数指定上限（最多 32）。").Value;
         _layout = new PanelLayoutSettings(Config);
+        _superGarden = Config.Bind("Garden", "SuperGarden", false,
+            "缩小作物的贴图和种植半径至原来的 1/3。关闭不移动已种植的作物，密植区域可能重叠。");
         _logSnapshots = Config.Bind("Diagnostics", "LogSnapshots", true, "Log customer/inventory changes and a bottle-position sample every two seconds.");
         Logger.LogInfo(PluginName + " " + PluginVersion + ": waiting for Unity PlayerInput and loaded game; native hooks deferred.");
     }
@@ -82,6 +85,7 @@ public sealed class Plugin : BaseUnityPlugin
         _traderTooltips ??= new TraderStockTooltips(() => _layout.TraderStock, message => Logger.LogWarning(message));
         _traderTooltips.Install();
         _autoHaggle ??= new AutoHaggleController(message => Logger.LogWarning(message), message => Logger.LogInfo(message));
+        if (_superGarden.Value) SuperGarden.Set(true, message => Logger.LogWarning(message));
         Logger.LogInfo("Runtime ready: PlayerInput actions and game objects available; native hooks initialized.");
     }
 
@@ -180,7 +184,12 @@ public sealed class Plugin : BaseUnityPlugin
             {
                 var skin = RuntimeSkin.TryResolve();
                 if (skin == null) { _nextGardenAttempt = Time.unscaledTime + 1; return; }
-                _garden = new GardenToolbar(skin, message => Logger.LogInfo(message));
+                _garden = new GardenToolbar(skin, message => Logger.LogInfo(message), enabled =>
+                {
+                    if (!SuperGarden.Set(enabled, message => Logger.LogWarning(message))) return false;
+                    _superGarden.Value = enabled;
+                    return true;
+                });
             }
             _garden.Show();
         }
@@ -330,6 +339,7 @@ public sealed class Plugin : BaseUnityPlugin
 
     private void OnDestroy()
     {
+        SuperGarden.Dispose();
         _autoHaggle?.Reset(); _autoHaggle = null;
         _traderTooltips?.Dispose(); _traderTooltips = null;
         _solver?.Dispose();

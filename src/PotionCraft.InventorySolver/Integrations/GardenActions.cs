@@ -127,17 +127,32 @@ internal static class GardenActions
             (effects[0].name == GardenPolicy.Growth ? growth : stone).Enqueue(potion);
         }
 
-        int usedGrowth = 0, usedStone = 0, lackGrowth = 0, lackStone = 0, locked = 0;
+        // Preserve the game's order within each group, across all four rooms.
+        var priority = new List<GrowingSpotController>();
+        var seedlings = new List<GrowingSpotController>();
+        foreach (var spot in spots)
+        {
+            var handler = Plant.Handler(spot);
+            if (handler == null) continue;
+            var state = handler.Growth;
+            switch (GardenPolicy.Classify(state.Value, Fertilizer.Phases(handler), state.IsFertilized, state.HasAppliedPotion))
+            {
+                case FertilizerUse.IncreaseYield: priority.Add(spot); break;
+                case FertilizerUse.Accelerate: seedlings.Add(spot); break;
+            }
+        }
+        priority.AddRange(seedlings);
+        int usedGrowth = 0, usedStone = 0, accelerated = 0, lackGrowth = 0, lackStone = 0, locked = 0;
         bool changed = false;
         try
         {
-            foreach (var spot in spots)
+            foreach (var spot in priority)
             {
                 var handler = Plant.Handler(spot);
                 var applier = Fertilizer.Applier(spot);
                 if (handler == null || applier == null) continue;
                 var state = handler.Growth;
-                if (!GardenPolicy.CanIncreaseYield(state.Value, Fertilizer.Phases(handler), state.IsFertilized, state.HasAppliedPotion)) continue;
+                if (state.IsFertilized || state.HasAppliedPotion) continue;
                 if (!applier.HasTalent()) { locked++; continue; }
                 if (!Fertilizer.Ready(applier) || !applier.CanApply(handler, GardenPolicy.Tier)) continue;
                 var type = spot.Ingredient.GetItemType();
@@ -156,6 +171,7 @@ internal static class GardenActions
                 // Same growth transition as PotionApplier.TryApply, without grabbing a bottle,
                 // moving the cursor or spawning particles. Refresh the full inventory only once.
                 bool mature = Plant.Grown(handler);
+                int phase = state.Value;
                 int before = inventory.GetItemCount(bottle);
                 if (before <= 0) continue;
                 inventory.RemoveItem(bottle, 1, false);
@@ -165,26 +181,27 @@ internal static class GardenActions
                 {
                     state.HasAppliedPotion = true;
                     Fertilizer.Apply(handler, GardenPolicy.Tier, true, true);
-                    if (!state.IsFertilized) throw new InvalidOperationException("未获得增产加成");
+                    if (!state.IsFertilized && state.Value <= phase) throw new InvalidOperationException("未获得增产或生长进度");
                 }
                 catch
                 {
-                    if (!state.IsFertilized)
+                    if (!state.IsFertilized && state.Value <= phase)
                     {
                         state.HasAppliedPotion = false;
                         inventory.AddItem(bottle, 1, true, false);
                     }
                     throw;
                 }
-                if (!mature) Managers.Room.plants.AddExperience(type, ExperienceCategory.GrowingPlant);
+                if (!mature && Plant.Grown(handler)) Managers.Room.plants.AddExperience(type, ExperienceCategory.GrowingPlant);
+                if (!state.IsFertilized) accelerated++;
                 if (crystal) usedStone++; else usedGrowth++;
             }
         }
         finally { if (changed) inventory.onItemChanged.Invoke(false); }
 
         if (usedGrowth + usedStone + lackGrowth + lackStone == 0)
-            return locked > 0 ? "尚未解锁对应的施肥天赋" : "暂无可用三级药水增产的作物";
-        var result = $"施肥 {usedGrowth + usedStone} 处   疯长 {usedGrowth} 瓶   石化 {usedStone} 瓶";
+            return locked > 0 ? "尚未解锁对应的施肥天赋" : "暂无可施肥或催生的作物";
+        var result = $"增产 {usedGrowth + usedStone - accelerated}   催生 {accelerated}   疯长 {usedGrowth} 瓶   石化 {usedStone} 瓶";
         if (lackGrowth > 0) result += $"   缺疯长 {lackGrowth}";
         if (lackStone > 0) result += $"   缺石化 {lackStone}";
         return result;
