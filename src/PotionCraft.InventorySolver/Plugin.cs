@@ -52,7 +52,11 @@ public sealed class Plugin : BaseUnityPlugin
 
     private void Awake()
     {
-        _shortcut = Config.Bind("Panel", "ToggleKey", Key.F8, "Fold to the top bookmark, or restore the last Full/Compact view.");
+        const Key defaultToggle = Key.Insert;
+        _shortcut = Config.Bind("Panel", "ToggleKey", defaultToggle,
+            "Fold or restore the panel. None disables the shortcut. F8 is reserved for quick load.");
+        // BepInEx keeps the old default in existing installations.
+        if (_shortcut.Value == Key.F8) _shortcut.Value = defaultToggle;
         CooperativeSearchEngine.PreferredWorkers = Config.Bind("Search", "Workers", 0,
             "搜索并行度。0 自动使用约 80% 逻辑处理器，正数指定上限（最多 32）。").Value;
         _layout = new PanelLayoutSettings(Config);
@@ -113,7 +117,9 @@ public sealed class Plugin : BaseUnityPlugin
         _runtimeActive = true;
         var panelVisible = GameUiState.ShowPanelInCurrentRoom;
         _panel?.SetSceneVisible(panelVisible);
-        if (panelVisible && Application.isFocused && Keyboard.current != null && Keyboard.current[_shortcut.Value].wasPressedThisFrame)
+        var toggleKey = _shortcut.Value;
+        if (panelVisible && Application.isFocused && toggleKey is not (Key.None or Key.F8) &&
+            Keyboard.current is { } keyboard && keyboard[toggleKey].wasPressedThisFrame)
         {
             if (_panel != null) _panel.Toggle(); else _startCollapsed = !_startCollapsed;
         }

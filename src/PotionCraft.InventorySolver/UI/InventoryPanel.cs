@@ -367,8 +367,8 @@ internal sealed partial class InventoryPanel : IDisposable
             ClampPosition();
             _lastCanvasSize = _canvas.rect.size;
         }
-        if (!guardReady) _statusLabel.text = "输入保护未就绪；控件已停用，F8 仍可折叠。";
-        else if (!inputReady) _statusLabel.text = "原生 UGUI 输入模块未就绪；F8 仍可折叠。";
+        if (!guardReady) _statusLabel.text = "输入保护未就绪，暂时无法点击面板。";
+        else if (!inputReady) _statusLabel.text = "游戏输入模块未就绪，暂时无法点击面板。";
         else if (!allow) _statusLabel.text = "游戏拖拽进行中；放下手中物品后可操作手札。";
     }
 

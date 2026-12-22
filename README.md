@@ -14,7 +14,7 @@
 
 适用 Windows x64、Potion Craft 2.0.2.0。先安装 [BepInEx 5 Mono x64](https://github.com/BepInEx/BepInEx/releases/tag/v5.4.23.2)。退出游戏，把安装包里的 `BepInEx` 文件夹合并到游戏目录。可选路线库见[原作者安装包](https://github.com/Augustus-novem/PotionCraft.InventorySolver/releases/download/v0.7.0-beta.1/PotionCraft.InventorySolver-0.7.0-beta.1.zip)。
 
-在炼金室按 **F8** 收起或展开面板。清空研钵，等锅冷却，选好目标后点「一键求解」。完整和精简面板右上角都能求解、取消和执行。超时可点「继续」。
+在炼金室按 **Insert** 收起或展开面板。清空研钵，等锅冷却，选好目标后点「一键求解」。完整和精简面板右上角都能求解、取消和执行。超时可点「继续」。
 
 点「自动执行」才会消耗材料。收起面板后仍能启动、看进度和停止。拖动地图和普通点击不打断执行。手动接管炼药、按 **F10** 或 **Esc** 会停止后续操作。已触发的传送仍会完成。收效后自行装瓶。
 
@@ -23,6 +23,8 @@
 自己选的药效不符合当前订单时，取消勾选「遵守顾客限制」即可求解。
 
 自动议价和本地诊断日志默认开启，可在 `BepInEx/config/dev.potioncraft.inventorysolver.cfg` 关闭 `AutoHaggle` 和 `LogSnapshots`。
+
+在 `[Panel]` 下改 `ToggleKey` 可更换面板快捷键，设为 `None` 可关闭快捷键。旧配置中的 F8 会自动改成 Insert，避免触发游戏读档。
 
 同一文件的 `[Search]` 下，`Workers = 0` 自动使用约 80% 的逻辑处理器。正数指定并行上限，最多 32。游戏掉帧时可以调低。
 
