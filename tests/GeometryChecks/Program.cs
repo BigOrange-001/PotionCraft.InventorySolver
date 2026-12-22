@@ -1477,6 +1477,14 @@ if (index >= 0)
     Check(ReachabilitySearch.ClosestPour(near,default,new(1,1),2).arc<0,"exhausted contour");
 }
 
+{
+    var track=new Polyline(new Point2[]{default,new(-1,0),new(-1,1),new(1,1),new(0,0)});
+    Check(ReachabilitySearch.GateChord(track,2,new(2,1),.01f,out var x,out var y)
+        && Math.Abs(x-1)<.0001f && Math.Abs(y-4)<.0001f,"full reset exposes a longer chord");
+    Check(!ReachabilitySearch.GateChord(track,2,new(-2,-1),.01f,out _,out _),"ordered chord cannot run backwards");
+    Check(!ReachabilitySearch.GateChord(track,5,new(2,1),.01f,out _,out _),"respect minimum grind after reset");
+}
+
 Console.WriteLine($"PASS {passed} geometry and search checks.");
 
 void Bench(string label, SearchRequest request)

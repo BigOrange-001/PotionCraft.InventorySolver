@@ -277,6 +277,9 @@ public sealed class SearchDiagnostics
     public int SuffixPrograms { get; internal set; }
     public int SuffixTrials { get; internal set; }
     public int SuffixWins { get; internal set; }
+    public int GateChords { get; internal set; }
+    public int GateQueues { get; internal set; }
+    public int GateQueueWins { get; internal set; }
     public int BalanceTests { get; internal set; }
     public int BalanceWins { get; internal set; }
     public int RecastTests { get; internal set; }
@@ -404,6 +407,9 @@ public sealed class SearchDiagnostics
         SuffixPrograms+=other.SuffixPrograms;
         SuffixTrials+=other.SuffixTrials;
         SuffixWins+=other.SuffixWins;
+        GateChords+=other.GateChords;
+        GateQueues+=other.GateQueues;
+        GateQueueWins+=other.GateQueueWins;
         BalanceTests+=other.BalanceTests;
         BalanceWins+=other.BalanceWins;
         RecastTests+=other.RecastTests;
