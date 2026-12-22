@@ -183,7 +183,8 @@ internal sealed partial class InverseRouteSearch
             usesVortex: _trace.Any(s => s.Action == RecipeAction.Vortex || s.Action == RecipeAction.VortexPulse),
             mandatoryTier: _order.MandatoryTier, materialCost: cost,
             optimization: _order.PrefersCount ? OptimizationMode.CountFirst : _request.Optimization);
-        return _pool.Publish(_request, new SearchCandidate(plan, arrival.Position, angle, power));
+        return ReachabilitySearch.ToleratesDrift(_request, plan, _expired, _sim) &&
+            _pool.Publish(_request, new SearchCandidate(plan, arrival.Position, angle, power));
     }
 
     private bool Close(List<RecipeStep> steps)

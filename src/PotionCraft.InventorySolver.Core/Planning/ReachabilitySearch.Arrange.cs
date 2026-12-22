@@ -66,7 +66,7 @@ internal sealed partial class ReachabilitySearch
             }
         }
         int work=0;
-        float reserve=HealthReserve(_world.Physics);
+        float reserve=RequiredReserve;
         _stats.ArrangeTests++;
         float AdvanceOrder(int mask,int i,float hp)
         {

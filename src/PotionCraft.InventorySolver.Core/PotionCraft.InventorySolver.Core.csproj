@@ -6,6 +6,7 @@
   </PropertyGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="GeometryChecks" />
+    <InternalsVisibleTo Include="CompoundSearch" />
     <InternalsVisibleTo Include="RouteAudit" />
   </ItemGroup>
 </Project>

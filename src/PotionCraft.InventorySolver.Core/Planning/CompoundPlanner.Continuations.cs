@@ -45,13 +45,32 @@ public static partial class CompoundPlanner
         var cheap = estimates.Keys.OrderBy(n => mode == OptimizationMode.CountFirst
             ? n.Steps.Count(s => s.Action == RecipeAction.Ingredient) : n.Cost).ThenBy(n => estimates[n]);
         var close = estimates.Keys.OrderBy(n => estimates[n]).ThenBy(n => n.Cost);
-        return cheap.Zip(close, (a, b) => new[] { a, b }).SelectMany(x => x).Distinct().Take(width).ToList();
+        var ranked = cheap.Zip(close, (a, b) => new[] { a, b }).SelectMany(x => x).Distinct();
+        // Reordering ingredients often yields almost the same starting
+        // point for the next search. Give distinct handoffs the first
+        // slots, then fill spare slots with the alternative histories.
+        var cells = new HashSet<(int, int, int, int, int, int)>();
+        var first = new List<Node>();
+        var rest = new List<Node>();
+        foreach (var node in ranked)
+        {
+            var brew = node.State.Brew!;
+            var end = brew.Position;
+            foreach (var part in node.Pending) end += part.Path.End;
+            static int Bin(float x) => (int)Math.Round(x * 50);
+            var cell = (Bin(brew.Position.X), Bin(brew.Position.Y), Bin(end.X), Bin(end.Y),
+                Bin(brew.Angle), Bin(brew.Health));
+            if (cells.Add(cell)) first.Add(node);
+            else rest.Add(node);
+            if (first.Count == width) return first;
+        }
+        return first.Concat(rest).Take(width).ToList();
     }
 
     // Intersect an oriented stroke with the desired grade disk, rather
     // than the much larger contact collider. The final replay checks the
     // inner boundary as well (a stronger effect can invalidate the order).
-    private static float AimRadius(WorldSnapshot world, EffectGoal goal, float angle, out float outer)
+    internal static float AimRadius(WorldSnapshot world, EffectGoal goal, float angle, out float outer)
     {
         float contact = goal.Radius + world.Physics.Offset.Length;
         var delta = TierRules.DeltaAngle(angle, goal.Target.Rotation);
@@ -167,7 +186,7 @@ public static partial class CompoundPlanner
     // every bridging input for validation against the unmodified parent.
     private static long ContinuePath(SearchRequest segment, EffectGoal goal, SearchOptions options,
         double budget, Func<double, SearchOptions> forSegment, BrewingSimulator simulator, SearchDiagnostics stats, Func<bool> expired,
-        Func<IReadOnlyList<RecipeStep>, bool> accept, CancellationToken token, SearchRevision? revision, long expected)
+        Func<IReadOnlyList<RecipeStep>, bool> accept, CancellationToken token, SearchRevision? revision, long expected, bool quick)
     {
         var clock = Stopwatch.StartNew();
         var state = segment.Snapshot;
@@ -201,7 +220,7 @@ public static partial class CompoundPlanner
                             RecipeAction.Collect, brew.Angle, amount: goal.Tier)
                     }).ToArray());
                 });
-                if (options.EnableReachability && !expired())
+                if (!quick && options.EnableReachability && !expired())
                     PourThrough(world, goal, position, brew.Angle, path, bridge, accept, expired);
                 var move = RecipeReplay.Stir(world.Physics, simulator, position, path, brew.Angle, health, null);
                 if (!move.Success) return 0;
@@ -219,7 +238,22 @@ public static partial class CompoundPlanner
                 state.Order, after, state.Inventory, state.Targets);
             segment = new SearchRequest(world, snapshot, goal.Target, goal.Radius, Polyline.Empty,
                 segment.RotatePathOnPour, true, segment.Revision, segment.AllowRotationSalts, segment.AllowVortex,
-                optimization: segment.Optimization, maxTargetTier: goal.Tier);
+                optimization: segment.Optimization, maxTargetTier: goal.Tier, safeOnly: segment.SafeOnly);
+        }
+        if (quick)
+        {
+            var limits = forSegment(budget);
+            return StrokeSweep.Find(segment, goal, limits, simulator, expired, (strokes, finish, at) =>
+            {
+                var proposal = new List<RecipeStep>(bridge);
+                proposal.AddRange(strokes);
+                var distance = finish.DistanceTo(at);
+                if (distance > .001f) proposal.Add(new RecipeStep("base:" + state.BaseId,
+                    "倒基底液", 0, "加水至标记点", at, RecipeAction.Pour, brew.Angle, distance));
+                proposal.Add(new RecipeStep("effect:" + goal.Target.EffectId, goal.Target.Name, 0,
+                    "", at, RecipeAction.Collect, brew.Angle, amount: goal.Tier));
+                return accept(proposal);
+            });
         }
         var remaining = budget - clock.Elapsed.TotalSeconds;
         if (expired() || remaining <= .006 || (!options.EnableReachability && !options.EnableHybridAStar)) return 0;

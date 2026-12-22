@@ -251,6 +251,24 @@ internal sealed partial class ReachabilitySearch
         if (_openings.Length == 0 && _materials.Length > 0)
             _openings = new[] { _materials[_lane.Index % _materials.Length] };
         if (_openings.Length == 0) return;
+        // On a large team, let one lane try a direct chain while the
+        // others inspect short controls, rotations and portal entries.
+        if (_lane.Index == 0 && _lane.Count >= 6 && _lane.Nodes == null && !_lane.ControlsChecked &&
+            _lane.Work == null && !_lane.Spare && _goal == 3 && inputs.Pool != null &&
+            _options.BudgetSeconds >= .5 && _options.MaxIngredients > 2 && _target.DistanceTo(root.Position) >= 9)
+        {
+            var timer = System.Diagnostics.Stopwatch.StartNew();
+            var limit = Math.Min(.18, _options.BudgetSeconds * .1);
+            StrokeSweep.Find(_request, new EffectGoal(_request.Target, _goal, _request.ContactRadius), _options,
+                _sim, () => _expired() || timer.Elapsed.TotalSeconds >= limit,
+                (steps, from, stop) =>
+                {
+                    if (!WorthTrying(steps.Length, _prices.Estimate(steps).Added, inputs.Pool) ||
+                        !TryStop(steps, from, brew.Angle, stop)) return false;
+                    Publish();
+                    return true;
+                }, hitLimit: 1, maxDepth: 12, canTurnAtEnd: _request.AllowRotationSalts && !_order.ForbidsSalts);
+        }
         if (_lane.Spare)
         {
             _field=inputs.Field;

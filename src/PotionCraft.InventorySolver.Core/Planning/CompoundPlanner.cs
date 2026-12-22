@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
 using System.Threading;
+using System.Threading.Tasks;
 using PotionCraftInventorySolver.Core.Geometry;
 using PotionCraftInventorySolver.Core.Model;
 using PotionCraftInventorySolver.Core.Simulation;
@@ -178,16 +179,19 @@ public static partial class CompoundPlanner
         var world = request.World;
         var home = world.BasePosition;
         var simulator = new BrewingSimulator(world.Map, world.Physics, token, request.AllowVortex, world.SpatialIndex, false);
+        var parallel = new ParallelOptions { MaxDegreeOfParallelism = options.Workers, CancellationToken = token };
         var root = new Node("", state, request.PendingSegments.ToArray(), Array.Empty<RecipeStep>(), 0);
         var ranked = paths.OrderBy(Estimate).ToArray();
+        var quickDeadline = Math.Min(.45, options.BudgetSeconds * .35);
+        var opening = false;
         bool Expired()
         {
             token.ThrowIfCancellationRequested();
             revision?.Check(expected, token);
-            return memory.Full || Left() <= .008;
+            return memory.Full || Left() <= .008 || opening && clock.Elapsed.TotalSeconds >= quickDeadline;
         }
         var prepared = new HashSet<string>();
-        void Visit(EffectGoal[] path)
+        void Visit(EffectGoal[] path, bool quick = false)
         {
             var beam = new List<Node> { root };
             for (int i = 0; i < path.Length && !Expired(); i++)
@@ -218,7 +222,8 @@ public static partial class CompoundPlanner
                         order, current.Brew, current.Inventory, state.Targets);
                     var segment = new SearchRequest(request.World, snapshot, goal.Target, goal.Radius,
                         pending.Length == 0 ? Polyline.Empty : pending[0].Path, request.RotatePathOnPour, true, request.Revision + key,
-                        request.AllowRotationSalts, request.AllowVortex, pending, request.Optimization, maxTargetTier: goal.Tier);
+                        request.AllowRotationSalts, request.AllowVortex, pending, request.Optimization, maxTargetTier: goal.Tier,
+                        safeOnly: request.SafeOnly);
                     var start = current.Brew!;
                     bool Accept(IReadOnlyList<RecipeStep> proposal)
                     {
@@ -267,7 +272,8 @@ public static partial class CompoundPlanner
                         var full = RecipeReplay.Run(request, provisional, simulator: simulator);
                         if (!full.Success) return false;
                         var recipe = Plan(full.MinimumHealth);
-                        if (!ReachabilitySearch.ToleratesDrift(request, recipe, Expired, simulator))
+                        if (!ReachabilitySearch.ToleratesDrift(request, recipe, Expired, simulator,
+                            parallel: parallel, minimum: low => recipe = Plan(low)))
                         {
                             stats.RejectedIntervals++;
                             return false;
@@ -316,9 +322,9 @@ public static partial class CompoundPlanner
                         Accept(alternate);
                         return true;
                     }
-                    if (branch.OnlineRound < round && !Expired())
+                    if ((quick || branch.OnlineRound < round) && !Expired())
                     {
-                        branch.OnlineRound = round;
+                        if (!quick) branch.OnlineRound = round;
                         int leftCount = options.MaxIngredients - steps.Count(s => s.Action == RecipeAction.Ingredient);
                         var budget = Math.Min(Left() / (path.Length - i), .20 + .16 * round);
                         if (budget > .012 && leftCount >= 0)
@@ -328,12 +334,12 @@ public static partial class CompoundPlanner
                                 workers: options.Workers, enableReachability: options.EnableReachability,
                                 enableHybridAStar: options.EnableHybridAStar);
                             expanded += ContinuePath(segment, goal, options, budget, ForSegment,
-                                simulator, stats, Expired, Offer, token, revision, expected);
+                                simulator, stats, Expired, Offer, token, revision, expected, quick);
                         }
                     }
                     // Only a stored recipe needs the original starting point.
                     // Its reset competes with continuations on whole-pot cost.
-                    if (library != null && Math.Abs(TierRules.DeltaAngle(start.Angle, world.BaseAngle)) < .001f)
+                    if (!quick && library != null && Math.Abs(TierRules.DeltaAngle(start.Angle, world.BaseAngle)) < .001f)
                     {
                         var id = goal.Target.Id + ":" + goal.Tier;
                         if (!frontier.Cuts.TryGetValue(id, out var cuts))
@@ -365,8 +371,16 @@ public static partial class CompoundPlanner
                     next.AddRange(branch.Children);
                 }
                 if (next.Count == 0) break;
-                if (!last) beam = RankHandoffs(next, path[i + 1], home, request.Optimization, width);
+                if (!last) beam = RankHandoffs(next, path[i + 1], home, request.Optimization, quick ? 10 : width);
             }
+        }
+        // Give the whole chain a chance before spending a search slice
+        // on any one handoff. The normal lanes still explore every order.
+        if (round == 0 && options.EnableReachability && ranked[0].Length > 1 && !Expired())
+        {
+            opening = true;
+            Visit(ranked[0], quick: true);
+            opening = false;
         }
         var startIndex = frontier.Cursor;
         for (int k = 0; k < ranked.Length && !Expired(); k++)

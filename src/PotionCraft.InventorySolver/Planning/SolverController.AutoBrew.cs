@@ -127,7 +127,7 @@ internal sealed partial class SolverController
                 var rebound = new AutoBrewGuard(plan, request.Snapshot.Brew!, request.PendingSegments.Count(s => s.IsTeleportation),
                     isCompound: request.Compound != null);
                 _brewGuard = rebound;
-                _choices = PlanAlternative.Select(new[] { candidate });
+                _choices = PlanAlternative.Select(new[] { candidate }, request.SafeOnly);
                 _publishedTechDetail = "已根据漩涡实际落点重新计算后续步骤";
                 ShowChoice(panel, request, 0, completed: index);
                 _log($"[AutoBrew] vortex resumed next={index + 2}/{plan.Steps.Count} tier={plan.PredictedTier}");
@@ -136,7 +136,7 @@ internal sealed partial class SolverController
             {
                 if (!_map.TryCreateRequest(now, request.Target, request.RespectOrder, request.AllowRotationSalts,
                     request.AllowVortex, out var live, out var failure, request.Optimization, request.SelectedBonuses,
-                    request.MaxTargetTier, request.Compound?.Goals))
+                    request.MaxTargetTier, request.Compound?.Goals, request.SafeOnly))
                     throw new InvalidOperationException("漩涡落点重算失败：" + failure);
                 var step = plan.Steps[index];
                 var frame = Mathf.Clamp(Time.smoothDeltaTime, .0001f, .25f);

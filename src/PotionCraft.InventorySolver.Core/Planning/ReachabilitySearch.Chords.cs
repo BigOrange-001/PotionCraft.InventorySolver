@@ -143,7 +143,7 @@ internal sealed partial class ReachabilitySearch
             // the lowest surviving health, before inserting into visited.
             // Keep the other lanes independent: the worst phases of successive
             // strokes need not coincide. Finish still replays every schedule.
-            bool conservative=_world.Physics.UseTriggerUpdates && _world.Physics.FixedDeltaTime>0 &&
+            bool conservative=_request.SafeOnly && _world.Physics.UseTriggerUpdates && _world.Physics.FixedDeltaTime>0 &&
                 (retry>0 ? (index+_lane.Index/6)%4!=0 : index%4!=1);
             var probes=conservative ? new[]
             {
@@ -158,7 +158,7 @@ internal sealed partial class ReachabilitySearch
                 _sim.WithSpoonFrames((retry&1)==0 ? 360 : 60,.31f)
             } : Array.Empty<BrewingSimulator>();
             float spreadLimit=.023f+.006f*((index+retry)%4);
-            float reserve=HealthReserve(_world.Physics);
+            float reserve=RequiredReserve;
             StirResult Cross(Point2 at,Polyline curve,float angle,float health)
             {
                 var main=conservative ? _sim : _routing;
@@ -447,7 +447,7 @@ internal sealed partial class ReachabilitySearch
                 if (visited.Count > capacity/2) break;
                 if (strokeCost.Count > capacity*3) strokeCost.Clear();
                 var pivot=new Joint(pos,s.Arc,s.Spin,moved.Health,total,steps) { Offsets=offsets, Spread=spread };
-                if (bridge && gap<range-10 && gap>4 && pivot.Health>.22f)
+                if (bridge && gap<range-10 && gap>4 && (!_request.SafeOnly || pivot.Health>.22f))
                 {
                     var bin=((int)Math.Floor(pos.X),(int)Math.Floor(pos.Y),item);
                     if (!ledges.TryGetValue(bin,out var previous) || gap<RayGap(previous.P))

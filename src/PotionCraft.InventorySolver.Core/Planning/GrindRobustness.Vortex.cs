@@ -43,7 +43,7 @@ public static partial class GrindRobustness
             snapshot.Order, brew, inventory, snapshot.Targets);
         var suffixRequest = new SearchRequest(request.World, state, request.Target, request.ContactRadius, Polyline.Empty,
             request.RotatePathOnPour, request.RespectOrder, request.Revision, request.AllowRotationSalts, request.AllowVortex, optimization: request.Optimization,
-            maxTargetTier: request.MaxTargetTier);
+            maxTargetTier: request.MaxTargetTier, safeOnly: request.SafeOnly);
         var p = candidate.Plan;
         var suffix = new RecipePlan(p.SnapshotSequence, p.TargetId, steps.Skip(last + 1), p.Consumption, p.PredictedTier, p.MinimumHealth,
             p.MeetsOrder, p.SaltGrains, false, p.GoalTier, p.MandatoryTier, materialCost: p.MaterialCost, optimization: p.Optimization);

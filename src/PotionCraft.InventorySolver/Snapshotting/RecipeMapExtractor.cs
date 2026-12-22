@@ -313,7 +313,8 @@ internal sealed class RecipeMapExtractor
 
     public bool TryCreateRequest(GameSnapshot snapshot, EffectTarget target, bool respect, bool allowRotationSalts, bool allowVortex,
         out SearchRequest? request, out string reason, OptimizationMode optimization = OptimizationMode.CostFirst,
-        IEnumerable<string>? selectedBonuses = null, int maxTargetTier = 3, IReadOnlyList<EffectGoal>? goals = null)
+        IEnumerable<string>? selectedBonuses = null, int maxTargetTier = 3, IReadOnlyList<EffectGoal>? goals = null,
+        bool safeOnly = SearchPolicy.SafeOnlyByDefault)
     {
         request = null; reason = Status;
         if (World == null || !snapshot.IsReady || snapshot.Brew == null || !BeamSearch.IsSupportedBase(snapshot.BaseId) || _baseId != snapshot.BaseId)
@@ -408,7 +409,7 @@ internal sealed class RecipeMapExtractor
             { reason = "目标药效碰撞体偏心，当前接触模型需校准。"; return false; }
             var bonuses = (selectedBonuses ?? Array.Empty<string>()).Distinct().OrderBy(k => k, StringComparer.Ordinal).ToArray();
             var revision = SnapshotRevisionKey.Create(snapshot, target.Id, respect, World.Map.Version, remaining, path.rotateFixedHints,
-                allowRotationSalts, allowVortex, pendingSegments, optimization, bonuses, maxTargetTier);
+                allowRotationSalts, allowVortex, pendingSegments, optimization, bonuses, maxTargetTier, safeOnly);
             CompoundSpec? compound = null;
             var active = respect && snapshot.Order != null ? snapshot.Order.Requirements
                 .Where(r => r.Mandatory || bonuses.Contains(CustomerBonuses.Key(r))).ToArray() : Array.Empty<RequirementSnapshot>();
@@ -448,7 +449,7 @@ internal sealed class RecipeMapExtractor
                 revision += "/multi/" + string.Join("|", resolved.Select(g => g.Target.Id + ":" + g.Tier)) + (auto ? "/auto" : "");
             }
             request = new SearchRequest(World, snapshot, target, contact, remaining, path.rotateFixedHints, respect, revision,
-                allowRotationSalts, allowVortex, pendingSegments, optimization, bonuses, maxTargetTier, compound);
+                allowRotationSalts, allowVortex, pendingSegments, optimization, bonuses, maxTargetTier, compound, safeOnly);
             reason = ""; return true;
         }
         catch (Exception ex) { reason = "求解快照失败：" + ex.GetBaseException().Message; return false; }

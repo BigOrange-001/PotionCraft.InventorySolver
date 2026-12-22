@@ -149,6 +149,8 @@ public sealed class CooperativeSearchEngine
         // With one worker reserve a slice for the explicitly requested second algorithm.
         var geometryDeadline = options.EnableHybridAStar && options.Workers == 1
             ? (clock.Elapsed.TotalSeconds + deadline) * .5 : deadline;
+        var stopTicks = geometryDeadline * Stopwatch.Frequency;
+        var refitTicks = stopTicks * .81;
         void ProbeGeometry(int group)
         {
             if (haveGoal && (_geometry[group].Work==null || _geometry[group].Work is {Started:true,Open.Count:0}))
@@ -166,9 +168,9 @@ public sealed class CooperativeSearchEngine
             {
                 cancellation.ThrowIfCancellationRequested();
                 revision?.Check(expected, cancellation);
-                var seconds = clock.Elapsed.TotalSeconds;
-                return seconds >= geometryDeadline ||
-                    (optimize && !refining && (haveGoal || Volatile.Read(ref reported) != 0) && seconds >= geometryDeadline * .81);
+                var ticks = clock.ElapsedTicks;
+                return ticks >= stopTicks ||
+                    (ticks >= refitTicks && optimize && !refining && (haveGoal || Volatile.Read(ref reported) != 0));
             }
             var stats = geometricStats[group];
             var hit = ReachabilitySearch.Find(request, options, stats, goal, constraints, ProbeExpired, cancellation, _geometry[group]);
@@ -305,7 +307,7 @@ public sealed class CooperativeSearchEngine
         {
             var polished=PlanShrinkPass.Optimize(request,candidates[0],()=>clock.Elapsed.TotalSeconds>=polishDeadline);
             if (polished != null && CandidateVerification.Compare(polished,candidates[0])<0 &&
-                (goal != 3 || ReachabilitySearch.ToleratesDrift(request, polished.Plan, () => clock.Elapsed.TotalSeconds >= polishDeadline)))
+                ReachabilitySearch.ToleratesDrift(request, polished.Plan, () => clock.Elapsed.TotalSeconds >= polishDeadline))
             { candidates.Add(polished); candidates.Sort(CandidateVerification.Compare); }
         }
         candidates.RemoveAll(c => !constraints.Accepts(request, c.Plan.Steps, c.Plan.PredictedTier));
@@ -332,7 +334,7 @@ public sealed class CooperativeSearchEngine
         lane == 0 ? OptimizationMode.CostFirst :
             lane == 1 && !r.AllowVortex || lane == 3 && new OrderConstraints(r.Snapshot.Order,r.RespectOrder).MaxIngredientTypes != 1
                 ? OptimizationMode.CountFirst : r.Optimization,
-        r.SelectedBonuses,r.MaxTargetTier);
+        r.SelectedBonuses,r.MaxTargetTier,safeOnly:r.SafeOnly);
     private static SearchCandidate Rebind(SearchCandidate candidate,SearchRequest r)
     {
         var p=candidate.Plan;var mode=new OrderConstraints(r.Snapshot.Order,r.RespectOrder).PrefersCount?OptimizationMode.CountFirst:r.Optimization;

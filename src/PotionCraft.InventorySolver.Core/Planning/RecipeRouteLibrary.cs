@@ -170,6 +170,7 @@ public sealed partial class RecipeRouteLibrary
                 var checkedReplay = RecipeReplay.Run(request, executed, simulator: simulator, checkpoint: Check);
                 if (!checkedReplay.Success || checkedReplay.Position.DistanceTo(replay.Position) > .0001f ||
                     Math.Abs(TierRules.DeltaAngle(checkedReplay.Angle, replay.Angle)) > .0001f) continue;
+                if (!ReachabilitySearch.ToleratesDrift(request, executed, () => timeExpired?.Invoke() == true, simulator, Check)) continue;
                 var power = request.World.Tiers.RawPower(checkedReplay.Position.DistanceTo(request.Target.Position),
                     Math.Abs(TierRules.DeltaAngle(checkedReplay.Angle, request.Target.Rotation)));
                 results.Add(GrindRobustness.Exact(new SearchCandidate(executed, checkedReplay.Position, checkedReplay.Angle, power), request));

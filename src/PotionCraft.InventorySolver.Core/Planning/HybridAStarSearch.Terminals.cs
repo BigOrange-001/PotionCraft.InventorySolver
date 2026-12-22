@@ -226,6 +226,8 @@ public sealed partial class HybridAStarSearch
         var candidate = new SearchCandidate(plan, node.Position, node.Angle, power);
         if (_candidates.Any(c => c.Plan.PredictedTier == tier && c.Plan.Steps.Count == plan.Steps.Count && c.Position.DistanceTo(node.Position) < 0.0001f &&
             c.Plan.Consumption == consumption && Math.Abs(TierRules.DeltaAngle(c.Angle, node.Angle)) < 0.01f && SameGrinding(c.Plan.Steps, steps))) return;
+        if (!ReachabilitySearch.ToleratesDrift(_request, plan, () => _watch.Elapsed.TotalSeconds >= _sliceEnd,
+            checkpoint: Check)) return;
         _candidates.Add(candidate);
         _options.SharedPool?.Publish(_request,candidate);
         if (!_diagnostics.FirstCandidateSeconds.HasValue) _diagnostics.FirstCandidateSeconds = _watch.Elapsed.TotalSeconds;

@@ -204,11 +204,14 @@ public sealed class SpatialHash
         }
     }
     private int Cell(float n) => (int)Math.Floor(n / _cell);
-    private static long Key(int x, int y) => ((long)x << 32) ^ (uint)y;
+    // Int64.GetHashCode folds the halves with XOR. Without mixing, all
+    // diagonal cells collide. An odd multiplier is bijective modulo 2^32.
+    private static long Key(int x, int y) => unchecked(((long)(x * 2654435761u) << 32) | (uint)y);
     public void Query(Bounds2 bounds, List<ZoneShape> result, HashSet<int> seen)
     {
         result.Clear(); seen.Clear();
-        for (var x = Cell(bounds.MinX); x <= Cell(bounds.MaxX); x++) for (var y = Cell(bounds.MinY); y <= Cell(bounds.MaxY); y++)
+        int minY = Cell(bounds.MinY), maxY = Cell(bounds.MaxY), maxX = Cell(bounds.MaxX);
+        for (var x = Cell(bounds.MinX); x <= maxX; x++) for (var y = minY; y <= maxY; y++)
             if (_cells.TryGetValue(Key(x, y), out var list)) foreach (var i in list)
                 if (seen.Add(i) && _shapes[i].Bounds.Overlaps(bounds)) result.Add(_shapes[i]);
     }

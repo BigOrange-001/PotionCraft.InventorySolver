@@ -72,6 +72,7 @@ internal sealed partial class InventoryPanel : IDisposable
     private readonly Toggle _allowRotationSalts;
     private readonly TextMeshProUGUI _allowRotationSaltsLabel;
     private readonly Toggle _allowVortex;
+    private readonly Toggle _safeOnly;
     private readonly Toggle _showMapMarkers;
     private readonly List<Action<BrewSnapshot?>> _stepUpdates = new List<Action<BrewSnapshot?>>();
     private readonly List<RectTransform> _stepCards = new List<RectTransform>();
@@ -113,6 +114,7 @@ internal sealed partial class InventoryPanel : IDisposable
     public bool RespectOrder => _respectOrder.isOn;
     public bool AllowRotationSalts => _allowRotationSalts.interactable && _allowRotationSalts.isOn;
     public bool AllowVortex => _allowVortex.isOn;
+    public bool SafeOnly => _safeOnly.isOn;
     public bool FastCooling => _layout.FastCooling;
     public bool ShowMapMarkers => _showMapMarkers.isOn;
     public int MaxTargetTier => _maxTargetTier;
@@ -194,7 +196,8 @@ internal sealed partial class InventoryPanel : IDisposable
             _respectOrder = Option(limits, "遵守顾客限制", true, _ => { if (_followCustomer) FillCustomerGoals(); ResetSelection(); });
             _allowRotationSalts = Option(limits, "允许旋转盐", true, _ => ResetSelection(), out _allowRotationSaltsLabel);
             var aids = UguiControls.Row(target, "Map", 22);
-            _allowVortex = Option(aids, "允许利用漩涡", SearchPolicy.AllowVortexByDefault, _ => ResetSelection());
+            _allowVortex = Option(aids, "允许漩涡", _layout.AllowVortex, on => { _layout.AllowVortex = on; ResetSelection(); });
+            _safeOnly = Option(aids, "只选安全路线", _layout.SafeOnly, on => { _layout.SafeOnly = on; ResetSelection(); });
             _showMapMarkers = Option(aids, "步骤落点", _layout.MapMarkers, on => { _layout.MapMarkers = on; SyncWaypoints(); });
 
             _timeSlider = BudgetControl(target, "求解时间", 1, SearchBudget.MaxSeconds, 1, Budget.Seconds,
