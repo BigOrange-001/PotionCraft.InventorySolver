@@ -100,7 +100,7 @@ internal sealed class GardenToolbar : IDisposable
 
     public void Hide()
     {
-        if (!_root.activeSelf) return;
+        if (_root == null || !_root.activeSelf) return;
         AllowInput(false);
         _root.SetActive(false);
     }

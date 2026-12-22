@@ -1,8 +1,10 @@
 using System;
 using System.Collections.Generic;
 using System.Reflection;
+using System.Reflection.Emit;
 using System.Runtime.CompilerServices;
 using HarmonyLib;
+using PotionCraft.Assemblies.BuildModeColliderSnapSystem.Managers;
 using PotionCraft.ManagersSystem;
 using PotionCraft.ObjectBased;
 using PotionCraft.ObjectBased.Garden;
@@ -48,6 +50,10 @@ internal static class SuperGarden
         var harmony = new Harmony(Plugin.PluginGuid + ".supergarden");
         try
         {
+            var surface = typeof(SnapSystemManager).Assembly.GetType(
+                "PotionCraft.Assemblies.BuildModeColliderSnapSystem.Entities.SlidingSurface", throwOnError: true);
+            harmony.Patch(AccessTools.Method(surface, "CreateCandidates"),
+                transpiler: new HarmonyMethod(typeof(SuperGarden), nameof(IncludeShortSegments)));
             harmony.Patch(AccessTools.Method(typeof(BuildableItemFromInventoryVisualObject),
                 nameof(BuildableItemFromInventoryVisualObject.UpdateScale)),
                 postfix: new HarmonyMethod(typeof(SuperGarden), nameof(AfterScale)));
@@ -57,6 +63,27 @@ internal static class SuperGarden
             _hooks = harmony;
         }
         catch { harmony.UnpatchSelf(); throw; }
+    }
+
+    // 2.0.2 builds circles from 360 chords. At 1/3 radius a chord can be <= 0.01:
+    // CreateCandidates skips it but UpdateSurface still reads candidates.Count.
+    // Keep the native endpoint generation for every nonzero chord, including pooled surfaces.
+    private static float SnapThreshold(float squared) => Enabled ? 0f : Mathf.Sqrt(squared);
+
+    private static IEnumerable<CodeInstruction> IncludeShortSegments(IEnumerable<CodeInstruction> instructions)
+    {
+        var code = new List<CodeInstruction>(instructions);
+        var sqrt = AccessTools.Method(typeof(Mathf), nameof(Mathf.Sqrt));
+        int matches = 0;
+        for (int i = 1; i < code.Count; i++)
+        {
+            if (code[i - 1].opcode != OpCodes.Ldc_R4 || !Equals(code[i - 1].operand, 0.0001f)
+                || !code[i].Calls(sqrt)) continue;
+            code[i].operand = AccessTools.Method(typeof(SuperGarden), nameof(SnapThreshold));
+            matches++;
+        }
+        if (matches != 1) throw new InvalidOperationException("无法识别种植吸附阈值，已取消缩小作物");
+        return code;
     }
 
     // Native UpdateScale always starts from the unmodified mirrored and animated scale.
@@ -145,11 +172,11 @@ internal static class SuperGarden
         }
     }
 
-    public static void Dispose()
+    public static void Dispose(bool restorePlants)
     {
         if (_hooks == null) return;
         Enabled = false;
-        try { if (GameUiState.InLoadedGame && Managers.Growth != null) RefreshAll(); }
+        try { if (restorePlants && GameUiState.InLoadedGame && Managers.Growth != null) RefreshAll(); }
         catch (Exception ex) { _warn?.Invoke("Garden cleanup failed: " + ex); }
         _hooks.UnpatchSelf();
         _hooks = null;

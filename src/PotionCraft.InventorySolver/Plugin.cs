@@ -25,7 +25,8 @@ public sealed class Plugin : BaseUnityPlugin
 {
     public const string PluginGuid = "dev.potioncraft.inventorysolver";
     public const string PluginName = "Potion Craft Inventory Solver";
-    public const string PluginVersion = "0.9.5";
+    public const string PluginVersion = "0.9.6";
+    private bool _quitting;
     private readonly NativeAssets _assets = new NativeAssets();
     private readonly RuntimeStartupGate _startup = new RuntimeStartupGate();
     private GameSnapshotReader _reader = null!;
@@ -337,9 +338,11 @@ public sealed class Plugin : BaseUnityPlugin
         if (_solver?.AutoProbeActive == true) _solver.EndProbe();
     }
 
+    private void OnApplicationQuit() => _quitting = true;
+
     private void OnDestroy()
     {
-        SuperGarden.Dispose();
+        SuperGarden.Dispose(restorePlants: !_quitting);
         _autoHaggle?.Reset(); _autoHaggle = null;
         _traderTooltips?.Dispose(); _traderTooltips = null;
         _solver?.Dispose();
