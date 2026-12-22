@@ -105,6 +105,23 @@ static SearchRequest Make(IngredientDefinition[] items, Point2 goal, int stock =
 }
 
 {
+    var settings = new ParallelOptions { MaxDegreeOfParallelism = 5 };
+    int probes = 0, accepted = 0;
+    bool swamp = false;
+    (RecipeReplayResult, bool) ProbeCadence(int index)
+    {
+        Interlocked.Increment(ref probes);
+        return (new RecipeReplayResult(true, new Point2(index, 0), 0, 1, 3), index == 47);
+    }
+    bool AcceptFrame(RecipeReplayResult result) => result.Position.X == accepted++;
+    Check(!ReachabilitySearch.CheckCadences(settings, () => probes > 0, ProbeCadence, AcceptFrame, ref swamp) &&
+        probes == 5 && accepted == 0, "deadline stops cadence checks after one worker batch");
+    probes = 0;
+    Check(ReachabilitySearch.CheckCadences(settings, () => false, ProbeCadence, AcceptFrame, ref swamp) &&
+        probes == 48 && accepted == 48 && swamp, "last partial batch preserves all cadences and their order");
+}
+
+{
     var crossing = Herb("cross", 1, 0, 1);
     SearchRequest Cross(float damage, bool safe) => Make(new[] { crossing }, new(1, 0),
         walls: new[] { ZoneShape.Circle(ZoneKind.Strong, new(.5f, 0), 2) },

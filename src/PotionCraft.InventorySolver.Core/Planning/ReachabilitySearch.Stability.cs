@@ -38,6 +38,34 @@ internal sealed partial class ReachabilitySearch
          where sample.Item1 != 0
          select sample).ToArray();
 
+    // Only independent simulator calls run on workers. Check the budget
+    // on the caller before each batch and consume results in cadence order.
+    internal static bool CheckCadences(ParallelOptions? parallel, Func<bool> expired,
+        Func<int, (RecipeReplayResult Result, bool Swamp)> frame,
+        Func<RecipeReplayResult, bool> safe, ref bool swamp)
+    {
+        var width = Math.Clamp(parallel?.MaxDegreeOfParallelism ?? 1, 1, Cadences.Length);
+        var samples = width > 1 ? new (RecipeReplayResult Result, bool Swamp)[width] : null;
+        for (int start = 0; start < Cadences.Length; start += width)
+        {
+            if (expired()) return false;
+            var count = Math.Min(width, Cadences.Length - start);
+            if (samples != null)
+            {
+                var offset = start;
+                Parallel.For(0, count, parallel!, i => { samples[i] = frame(offset + i); });
+                if (expired()) return false;
+            }
+            for (int i = 0; i < count; i++)
+            {
+                var sample = samples == null ? frame(start + i) : samples[i];
+                swamp |= sample.Swamp;
+                if (!safe(sample.Result)) return false;
+            }
+        }
+        return true;
+    }
+
     // A finite stress screen, independent of the interval certificate. Use
     // fixed-distance pours even when replay could automatically re-aim one.
     internal static bool ToleratesDrift(SearchRequest request, RecipePlan plan, Func<bool> expired,
@@ -84,23 +112,8 @@ internal sealed partial class ReachabilitySearch
                     pulseDelta: (_, _) => 1f / hz, correctFinalPour: false);
                 return (result, probe.SwampFrames > 0);
             }
-            // Compound verification runs between searches, with no active
-            // solver lanes. Each frame has its own simulator. Reduce the
-            // results in serial order, keeping all callbacks on the caller.
-            (RecipeReplayResult Result, bool Swamp)[]? samples = null;
-            if (parallel != null && parallel.MaxDegreeOfParallelism > 1 && checkpoint == null && steps.Count > 4)
-            {
-                if (expired()) return false;
-                samples = new (RecipeReplayResult, bool)[Cadences.Length];
-                Parallel.For(0, samples.Length, parallel, i => { samples[i] = Frame(i); });
-            }
-            for (int i = 0; i < Cadences.Length; i++)
-            {
-                if (expired()) return false;
-                var sample = samples == null ? Frame(i) : samples[i];
-                swamp |= sample.Swamp;
-                if (!Safe(sample.Result)) return false;
-            }
+            var workers = checkpoint == null && steps.Count > 4 ? parallel : null;
+            if (!CheckCadences(workers, expired, Frame, Safe, ref swamp)) return false;
         }
         // A small position shift can remove a single clear frame between
         // two bone patches. Probe a wider contact band on a separate
