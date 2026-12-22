@@ -31,6 +31,7 @@ internal sealed partial class ReachabilitySearch
         double duration=Math.Min(.74,_options.BudgetSeconds*.151);
         bool Stop() { Check(); return clock.Elapsed.TotalSeconds>=duration; }
         int pass=_lane.MixPass++;
+        float inset=_tierInterior;
         var rng=new Random(4199+pass*7577+_lane.Index*1307);
         var demand=_target-root.Position;
         const int count=Support.Last+1;
@@ -64,7 +65,7 @@ internal sealed partial class ReachabilitySearch
             if (depth>=3)
             {
                 int k=0;
-                while (k<count && sum[depth,k]+extra[depth,k]+.0005f>=required[k]) k++;
+                while (k<count && sum[depth,k]+extra[depth,k]+inset+.0005f>=required[k]) k++;
                 if (k==count && _order.TerminalMaterialsSatisfied(used))
                 {
                     var copy=new Material[depth];
@@ -79,7 +80,7 @@ internal sealed partial class ReachabilitySearch
                 var m=items[j];
                 if (m.Price>left+.0001f || sets.Count>=4200 || probes>48000) return;
                 for (int k=0;k<count;k++)
-                    if (sum[depth,k]+Math.Max(extra[depth,k],bonus[j,k])+rate[j,k]*left+.0005f<required[k])
+                    if (sum[depth,k]+Math.Max(extra[depth,k],bonus[j,k])+rate[j,k]*left+inset+.0005f<required[k])
                         return;
                 if (!CanAdd(used,m,price)) continue;
                 var hull=m.Envelope.Value;
@@ -135,7 +136,7 @@ internal sealed partial class ReachabilitySearch
                                 value+=h.Max[j];
                                 extension=Math.Max(extension,h.Extra[j]);
                             }
-                        supports[mask,j]=value+extension;
+                        supports[mask,j]=value+extension+inset;
                     }
                     ready[mask]=true;
                 }
@@ -302,6 +303,8 @@ internal sealed partial class ReachabilitySearch
                 {
                     float amount=i==0 ? 0 : (.5f+(float)rng.NextDouble()+i-1)*.28f;
                     var end=_target+_axis*amount;
+                    if (i>0 && (pass+lane+i)%3!=0)
+                        end+=_axis.Rotate(rng.Next(360))*inset;
                     float delta=0,hp=0;
                     field.Line(end,_target,amount,ref hp,ref delta);
                     if (delta<-.99f) continue;
@@ -390,7 +393,7 @@ internal sealed partial class ReachabilitySearch
                 int probes=0,checks=0;
                 bool found=false;
                 Point2 last=default;
-                a.Track.Visit(b.Terminal,Point2.Dot(_axis,d),Point2.Cross(_axis,d),0,(u,v)=>
+                a.Track.Visit(b.Terminal,Point2.Dot(_axis,d),Point2.Cross(_axis,d),inset*.7f,(u,v)=>
                 {
                     if (v<.01f || Math.Abs(last.X-u)+Math.Abs(last.Y-v)<.09f) return false;
                     last=new Point2(u,v);

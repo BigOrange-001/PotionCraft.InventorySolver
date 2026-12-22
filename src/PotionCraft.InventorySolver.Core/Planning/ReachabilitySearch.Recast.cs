@@ -94,7 +94,7 @@ internal sealed partial class ReachabilitySearch
                     margin=Math.Min(margin,support[j,k]-Point2.Dot(normals[k],delta));
                 return margin;
             }
-            if (Slack(0,root.Position)<-.005f) return false;
+            if (Slack(0,root.Position)<-_tierInterior-.005f) return false;
             _stats.RecastTests++;
             if (!_world.Physics.InstantRegeneration && _options.MemoryMiB>=256 &&
                 _world.Physics.Offset.Length<1e-5f && chain.All(z=>!z.Path.Definition.IsTeleportation) &&
@@ -116,7 +116,7 @@ internal sealed partial class ReachabilitySearch
                     {
                         var estimated=here.Position+path.AtDistance(arc);
                         float slack=Slack(j+1,estimated);
-                        if (slack<-.005f) return;
+                        if (slack<-_tierInterior-.005f) return;
                         var bin=((int)MathF.Round(estimated.X*7),(int)MathF.Round(estimated.Y*7));
                         float rating=Math.Min(1.4f,slack)+.16f*slack+(float)rng.NextDouble()*.38f;
                         if (next.TryGetValue(bin,out var before) && before.rank>=rating+health) return;

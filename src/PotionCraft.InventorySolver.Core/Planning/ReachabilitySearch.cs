@@ -23,7 +23,7 @@ internal sealed partial class ReachabilitySearch
     private readonly Point2 _axis, _target;
     private readonly int _goal, _width;
     private readonly bool _hasSwamp;
-    private readonly float _joinMargin;
+    private readonly float _joinMargin, _tierInterior;
     private readonly Frontier _lane;
     private Material[] _materials = Array.Empty<Material>(), _openings = Array.Empty<Material>();
     private readonly List<RecipeStep> _trace = new();
@@ -146,6 +146,10 @@ internal sealed partial class ReachabilitySearch
                 if (_world.Tiers.RawPower(d, 0) >= 1) lo = d;
                 else _joinMargin = d;
             }
+            // Use the inner disk as a source of additional proposals.
+            // Leave a third of the nominal radius for control error before
+            // subjecting each candidate to the usual full replay screen.
+            _tierInterior=lo*.66f;
             var span = _world.Map.Bounds;
             var diagonal = new Point2(span.MaxX - span.MinX, span.MaxY - span.MinY).Length;
             _joinMargin = Math.Min(request.ContactRadius, _joinMargin * diagonal / vector.Length + .0001f);
@@ -454,7 +458,7 @@ internal sealed partial class ReachabilitySearch
             foreach (var second in choices)
             {
                 if (!WorthTrying(depth,bill+first.Price+second.Price,pool)) break;
-                if (!first.Track.Overlaps(second.Terminal,x,y,.0001f) ||
+                if (!first.Track.Overlaps(second.Terminal,x,y,_tierInterior+.0001f) ||
                     !CanAdd(after,second,bill+first.Price) ||
                     !_order.TerminalMaterialsSatisfied(after.Add(second.Id))) continue;
                 if (Join(node,first,second,x,y)) Publish();
@@ -491,6 +495,15 @@ internal sealed partial class ReachabilitySearch
         // A contact can be valid off-centre too. Always replay to check actual grade.
         if (_hit == null && trials == 0)
             first.Track.Visit(track, x, y, _joinMargin, Try, Stop);
+        // A physically blocked centre hit should not preclude attempts
+        // on either side. The same grade test applies to every stop.
+        if (_tierInterior>.001f && _hit==null && trials>0 && _refitting)
+        {
+            float side=_tierInterior*.8f;
+            float near=x-_tierInterior*.53f;
+            first.Track.Visit(track,near,y+side,0,Try,Stop);
+            if (_hit==null) first.Track.Visit(track,near,y-side,0,Try,Stop);
+        }
         return _hit != null;
     }
 

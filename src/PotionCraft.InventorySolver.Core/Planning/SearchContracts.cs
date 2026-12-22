@@ -245,6 +245,11 @@ public sealed class SearchDiagnostics
     public int MixtureWins { get; internal set; }
     public int MeetMixWins { get; internal set; }
     public int MeetMixPairs { get; internal set; }
+    public int SweepOrigins { get; internal set; }
+    public int SweepOriginReplays { get; internal set; }
+    public int SweepOriginWins { get; internal set; }
+    public int SweepHeadDraws { get; internal set; }
+    public int SweepHeadDrawWins { get; internal set; }
     public int BalanceTests { get; internal set; }
     public int BalanceWins { get; internal set; }
     public int RecastTests { get; internal set; }
@@ -340,6 +345,11 @@ public sealed class SearchDiagnostics
         MixtureWins+=other.MixtureWins;
         MeetMixWins+=other.MeetMixWins;
         MeetMixPairs+=other.MeetMixPairs;
+        SweepOrigins+=other.SweepOrigins;
+        SweepOriginReplays+=other.SweepOriginReplays;
+        SweepOriginWins+=other.SweepOriginWins;
+        SweepHeadDraws+=other.SweepHeadDraws;
+        SweepHeadDrawWins+=other.SweepHeadDrawWins;
         BalanceTests+=other.BalanceTests;
         BalanceWins+=other.BalanceWins;
         RecastTests+=other.RecastTests;

@@ -430,6 +430,25 @@ var east = Herb("east", 4, 0);
         RecipeReplay.Run(query,memory.At(4)!.Plan).Success,"two interior grinds connect repeated forward and reverse moves");
 }
 {
+    foreach (float shortfall in new[]{.004f,.04f})
+    {
+        var query=Make(new[]{Herb("short",3,0)},new(9+shortfall,0),stock:3,
+            settings:new PhysicsSettings(.04f,default,instantRegeneration:false,regeneration:.075f));
+        var memory=new SharedParetoPool();
+        var used=new IngredientUsage(new Dictionary<string,int>(),new[]{"short"});
+        var material=new ReachabilitySearch.Material(query.World.Ingredients[0],query.Snapshot.Inventory[0],
+            used,new Point2(1,0));
+        var inputs=new ReachabilitySearch.Inputs{Pool=memory,Materials=new[]{material}};
+        var diagnostics=new SearchDiagnostics();
+        ReachabilitySearch.RefitPool(query,new SearchOptions(5,maxIngredients:3,memoryMiB:512,goldLimit:3),
+            diagnostics,new OrderConstraints(null,false),()=>false,default,new ReachabilitySearch.Frontier(inputs,0,1));
+        if (shortfall<.01f)
+            Check(diagnostics.MixtureWins==1 && memory.At(3) is {} found &&
+                RecipeReplay.Run(query,found.Plan).Tier==3,"three full strokes stop inside the grade disk short of its centre");
+        else Check(memory.At(3)==null,"broadening the proposals must not change the grade boundary");
+    }
+}
+{
     var r=Make(new[]{Herb("bargain",5,0),Herb("lift",0,3),Herb("costly",3,0)},new(3,3));
     var pieces=new[]{
         new RecipeStep("costly","",1,"",new(3,0),expectedRemainingPathLength:0),
@@ -607,6 +626,21 @@ Check(Probe(Make(new[] { east },new(2,0),tier:2))?.Plan.PredictedTier==2, "tier 
 Check(Probe(Make(new[] { east },new(2,0),tier:1))?.Plan.PredictedTier==1, "tier one");
 var crystal = Herb("crystal", 4, 0, crystal:true);
 Check(Probe(Make(new[] { crystal },new(3,0), walls:new[]{obstacle}))?.Plan.Steps[0].IsTeleportation==true, "crystal flight");
+{
+    var gate=new VortexDefinition("rim",new(10.3f,0),new(10.3f,0),1.9f,new(1,-10),
+        new Polyline(new Point2[]{default,new(-9.3f,-10)}));
+    var query=Make(new[]{Herb("tilt",5,2),Herb("fall",5,-2),Herb("east",4,0)},new(14.5f,0),
+        portals:new[]{gate});
+    var memory=new SharedParetoPool();
+    var used=new IngredientUsage(new Dictionary<string,int>(),query.World.Ingredients.Select(m=>m.Id).ToArray());
+    var inputs=new ReachabilitySearch.Inputs{Pool=memory,Materials=query.World.Ingredients.Select((m,i)=>
+        new ReachabilitySearch.Material(m,query.Snapshot.Inventory[i],used,new Point2(1,0))).ToArray()};
+    var diagnostics=new SearchDiagnostics();
+    ReachabilitySearch.RefitPool(query,new SearchOptions(5,maxIngredients:3,goldLimit:6),diagnostics,
+        new OrderConstraints(null,false),()=>false,default,new ReachabilitySearch.Frontier(inputs,1,3));
+    Check(diagnostics.SweepOriginWins==1 && memory.At(3) is {} full && full.Plan.UsesVortex &&
+        RecipeReplay.Run(query,full.Plan).Success,"inverse spiral links two grinds to a free final stop");
+}
 var portal = new VortexDefinition("one", new(2.27f,0), new(2.27f,0), .25f, new(11,0),
     new Polyline(new Point2[] { default, new(8.73f,0) }));
 Check(Probe(Make(new[]{east}, new(10,0), portals:new[]{portal}), 1)?.Plan.UsesVortex == true,

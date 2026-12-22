@@ -108,6 +108,7 @@ internal sealed partial class ReachabilitySearch
         var sums=new float[last+1,width];
         var extras=new float[last+1,width];
         var min=_materials[0].Price;
+        float inset=(round+id)%3==0 ? 0 : _tierInterior;
         int work=0;
         for (int n=first;n<=last && n*min<Budget()+.0001;n++)
         {
@@ -125,7 +126,7 @@ internal sealed partial class ReachabilitySearch
             for (int j=0;j<width;j++)
             {
                 var value=sums[depth,j]+(remaining==0 ? extras[depth,j] : bonus[j])-required[j];
-                if (value+Math.Min(remaining*top[j],(float)money*ratio[j])<-.0003f) return false;
+                if (value+Math.Min(remaining*top[j],(float)money*ratio[j])<-inset-.0003f) return false;
                 if (value<slack) { slack=value; face=j; }
             }
             if (remaining==0)
@@ -187,7 +188,7 @@ internal sealed partial class ReachabilitySearch
                         var y=Point2.Cross(axis,delta);
                         var left=chain[a];
                         var right=chain[b];
-                        if (c<0 && !left.Track.Overlaps(right.Terminal,x,y,.0001f)) continue;
+                        if (c<0 && !left.Track.Overlaps(right.Terminal,x,y,inset+.0001f)) continue;
                         int tries=0;
                         bool Halt() => ++tries>2200 || attempts>=12;
                         bool won=false;
@@ -200,7 +201,7 @@ internal sealed partial class ReachabilitySearch
                                 end+=chain[c].Path.Full.AtDistance(w);
                                 _stats.TripleChains++;
                             }
-                            if (RayGap(end)>.001f) return false;
+                            if (RayGap(end)>inset+.001f) return false;
                             var steps=new RecipeStep[n];
                             int at=0;
                             for (int h=0;h<n;h++)
@@ -244,7 +245,7 @@ internal sealed partial class ReachabilitySearch
                         }
                         if (c>=0)
                             left.Track.VisitTriple(right.Terminal,chain[c].Track,x,y,TryValues,Halt);
-                        else left.Track.Visit(right.Terminal,x,y,0,(u,v)=>TryValues(u,v,0),Halt);
+                        else left.Track.Visit(right.Terminal,x,y,inset*.7f,(u,v)=>TryValues(u,v,0),Halt);
                         if (won || attempts>=12) return false;
                     }
                 }

@@ -63,6 +63,8 @@ internal sealed partial class ReachabilitySearch
         bool rotate=request.AllowRotationSalts && !order.ForbidsSalts;
         if (lane.Index%2==0 && !request.World.Physics.InstantRegeneration) jobs.Add(pass.SearchMixtures);
         if (lane.Index%3==0 && !request.World.Physics.InstantRegeneration) jobs.Add(pass.ReverseWine);
+        if (lane.Index%3==1 && request.AllowVortex && request.World.Map.Vortexes.Count>0)
+            jobs.Add(pass.ReverseTriples);
         if (lane.Index%4==0 && request.AllowVortex && request.World.Map.Vortexes.Count>1) jobs.Add(pass.ChainGates);
         if (lane.Index%3==2 && rotate) jobs.Add(pass.DosePairs);
         if (lane.Index%4==2) jobs.Add(pass.Recast);
