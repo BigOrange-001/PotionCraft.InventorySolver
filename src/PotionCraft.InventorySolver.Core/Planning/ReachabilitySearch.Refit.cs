@@ -57,29 +57,32 @@ internal sealed partial class ReachabilitySearch
         var pass = new ReachabilitySearch(request,options,stats,3,order,expired,token,lane) {
             _materials = lane.Shared.Materials, _refitting = true
         };
+        // No refiner owns a guaranteed slice. Rotate the first job and
+        // advance the generation even when an earlier job hits the clock.
+        var jobs=new List<Action>(15);
+        bool rotate=request.AllowRotationSalts && !order.ForbidsSalts;
+        if (lane.Index%3==0 && !request.World.Physics.InstantRegeneration) jobs.Add(pass.ReverseWine);
+        if (lane.Index%4==0 && request.AllowVortex && request.World.Map.Vortexes.Count>1) jobs.Add(pass.ChainGates);
+        if (lane.Index%3==2 && rotate) jobs.Add(pass.DosePairs);
+        if (lane.Index%4==2) jobs.Add(pass.Recast);
+        if (lane.Index%3==1 && request.AllowVortex) jobs.Add(pass.MatchRim);
+        if (lane.Index%2==1 && rotate) jobs.Add(()=>pass.TurnBatch(token));
+        if (lane.Index%2==1) jobs.Add(()=>pass.ReplanWindow(token));
+        if (lane.Index%3==0 && request.AllowVortex) jobs.Add(pass.Reenter);
+        if (lane.Index%2==0) jobs.Add(pass.Exchange);
+        if (lane.Index%3==2 && request.AllowVortex) jobs.Add(()=>pass.LinkSpirals(token));
+        if (lane.Index%4==0 || lane.Count==1) jobs.Add(()=>pass.CombineSupports(token));
+        if (lane.Index%4==0 || lane.Index%6==1) jobs.Add(pass.Shortcut);
+        if (lane.Index%3==1 || lane.Count==1) jobs.Add(pass.Splice);
+        if (lane.Index%3!=1 && rotate) jobs.Add(()=>pass.Rewire(token));
+        jobs.Add(pass.Refit);
+        int start=lane.Round==0 ? 0 : (lane.Index+lane.Round)%jobs.Count;
         try
         {
-            if (lane.Index%3==0 && !expired()) pass.ReverseWine();
-            if (lane.Index%4==0 && request.AllowVortex && !expired()) pass.ChainGates();
-            if (lane.Index%3==2 && request.AllowRotationSalts && !order.ForbidsSalts && !expired())
-                pass.DosePairs();
-            if (lane.Index%4==2 && !expired()) pass.Recast();
-            if (lane.Index%3==1 && request.AllowVortex && !expired()) pass.MatchRim();
-            if (lane.Index%2==1 && request.AllowRotationSalts && !order.ForbidsSalts && !expired())
-                pass.TurnBatch(token);
-            if (lane.Index%2==1 && !expired()) pass.ReplanWindow(token);
-            if (lane.Index%3==0 && request.AllowVortex && !expired()) pass.Reenter();
-            if (lane.Index%2==0 && !expired()) pass.Exchange();
-            if (lane.Index%3==2 && !expired() && request.AllowVortex)
-                pass.LinkSpirals(token);
-            if ((lane.Index%4==0 || lane.Count==1) && !expired()) pass.CombineSupports(token);
-            if ((lane.Index%4==0 || lane.Index%6==1) && !expired()) pass.Shortcut();
-            if ((lane.Index%3==1 || lane.Count==1) && !expired()) pass.Splice();
-            if (lane.Index%3!=1 && request.AllowRotationSalts && !order.ForbidsSalts && !expired())
-                pass.Rewire(token);
-            if (!expired()) pass.Refit();
+            for (int i=0;i<jobs.Count && !expired();i++) jobs[(start+i)%jobs.Count]();
         }
         catch (EndOfProbe) { stats.GeometryTimedOut = true; }
+        finally { lane.Round++; }
     }
 
     // Use only a prefix from this search. Select a real settled stop and
@@ -153,7 +156,7 @@ internal sealed partial class ReachabilitySearch
         var materials = _materials.ToDictionary(m=>m.Id,StringComparer.Ordinal);
         var slots = Math.Min(SharedParetoPool.MaxCount,_options.MaxIngredients);
         var lane = _lane.Index;
-        var rng = new Random((lane+1)*1279 + _lane.Round++ * 7709);
+        var rng = new Random((lane+1)*1279 + _lane.Round * 7709);
         var iteration = 0;
         var unchanged = 0;
         while (unchanged < 70)

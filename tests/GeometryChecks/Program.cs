@@ -389,6 +389,15 @@ var east = Herb("east", 4, 0);
         new OrderConstraints(null,false),()=>false,default,new ReachabilitySearch.Frontier(inputs,0,1));
     Check(diagnostics.HullWins>0 && memory.GoalGold(3)==3 && RecipeReplay.Run(query,memory.At(3)!.Plan).Success,
         "support functions find a cheaper three-material family");
+    var rotatingLane=new ReachabilitySearch.Frontier(inputs,0,1);
+    int clockChecks=0;
+    for (int slice=0;slice<4;slice++)
+    {
+        clockChecks=0;
+        ReachabilitySearch.RefitPool(query,new SearchOptions(2,maxIngredients:4),new SearchDiagnostics(),
+            new OrderConstraints(null,false),()=>++clockChecks>1,default,rotatingLane);
+    }
+    Check(rotatingLane.Round==4,"a short slice advances even when it ends before the last refiner");
 }
 {
     var r=Make(new[]{Herb("bargain",5,0),Herb("lift",0,3),Herb("costly",3,0)},new(3,3));
