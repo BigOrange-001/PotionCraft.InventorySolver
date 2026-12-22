@@ -59,6 +59,7 @@ internal sealed partial class ReachabilitySearch
         };
         try
         {
+            if (lane.Index%3==0 && !expired()) pass.ReverseWine();
             if (lane.Index%4==0 && request.AllowVortex && !expired()) pass.ChainGates();
             if (lane.Index%3==2 && request.AllowRotationSalts && !order.ForbidsSalts && !expired())
                 pass.DosePairs();

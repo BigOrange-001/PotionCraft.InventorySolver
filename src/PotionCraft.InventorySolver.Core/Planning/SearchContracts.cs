@@ -236,6 +236,9 @@ public sealed class SearchDiagnostics
     public int GateLandings { get; internal set; }
     public int DrawTests { get; internal set; }
     public int DrawWins { get; internal set; }
+    public int ExitStates { get; internal set; }
+    public int ExitReplays { get; internal set; }
+    public int ExitWins { get; internal set; }
     public int BalanceTests { get; internal set; }
     public int BalanceWins { get; internal set; }
     public int RecastTests { get; internal set; }
@@ -322,6 +325,9 @@ public sealed class SearchDiagnostics
         GateLandings+=other.GateLandings;
         DrawTests+=other.DrawTests;
         DrawWins+=other.DrawWins;
+        ExitStates+=other.ExitStates;
+        ExitReplays+=other.ExitReplays;
+        ExitWins+=other.ExitWins;
         BalanceTests+=other.BalanceTests;
         BalanceWins+=other.BalanceWins;
         RecastTests+=other.RecastTests;

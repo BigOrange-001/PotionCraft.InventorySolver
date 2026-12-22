@@ -901,6 +901,17 @@ Check(!bendSim.FollowArc(bend,default,0,1,1).Success,"arc must start inside the 
     Check(Math.Abs(hp-.6f)<.0001f && low>=.299f,"a resumed stroke excludes all damage before its cut");
     damage.Line(new(8,0),new(6,0),2,ref hp,ref low);
     Check(Math.Abs(hp-.75f)<.0001f,"interior pour uses its actual length for recovery");
+    var eastward=new Polyline(new Point2[]{default,new(10,0)});
+    Check(damage.Demand(default,eastward,10,.04f,.02f)>1 &&
+        Math.Abs(damage.Demand(new(0,4),eastward,5,.7f,.02f)-.325f)<.001f,
+        "backwards demand rejects a lethal interval and subtracts actual healing");
+    var safeBefore=Make(new[]{Herb("late",10,0)},new(10,0),walls:new[]{
+        ZoneShape.Circle(ZoneKind.Heal,new(2,0),1.7f),
+        ZoneShape.Circle(ZoneKind.Strong,new(7,0),1.8f)
+    },settings:new PhysicsSettings(.04f,default,instantRegeneration:false,regeneration:.075f));
+    var earlyHealing=new ReachabilitySearch.Exposure(safeBefore.World);
+    Check(earlyHealing.Demand(default,eastward,10,.1f,.015f)>1,
+        "early healing cannot be banked beyond full health for a late crossing");
 }
 var hooked = Herb("hook",4,2,native:new Point2[]{default,new(4,0),new(4,2)});
 var midway = Make(new[]{hooked},new(2,2));

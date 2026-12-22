@@ -73,6 +73,32 @@ internal sealed partial class ReachabilitySearch
                 (Rate(x,y+1)*(1-a)+Rate(x+1,y+1)*a)*b;
         }
 
+        // Invert the regeneration cap as well as damage. A large healing
+        // zone near the beginning cannot pay for a later crossing that
+        // would require more than a full bottle at the edge of that zone.
+        internal float Demand(Point2 from,Polyline path,float length,float required,float reserve)
+        {
+            var end=from+path.AtDistance(length);
+            float arc=length;
+            for (int i=path.Points.Count-2;i>=0;i--)
+            {
+                float t=path.ArcAt(i);
+                if (i!=0 && arc-t<.13f) continue;
+                var start=from+path.Points[i];
+                float distance=arc-t;
+                int n=Math.Max(1,(int)MathF.Ceiling(distance/.19f));
+                var stride=(start-end)/n;
+                for (int j=0;j<n;j++)
+                {
+                    required=Math.Max(reserve,required-At(end+stride*(j+.5f))*(distance/n));
+                    if (required>1.032f) return required;
+                }
+                arc=t;
+                end=start;
+            }
+            return required;
+        }
+
         internal void Line(Point2 a,Point2 b,float length,ref float hp,ref float worst)
         {
             int count=Math.Max(1,(int)MathF.Ceiling(length/.14f));
