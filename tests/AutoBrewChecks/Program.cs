@@ -291,6 +291,10 @@ Check(maximum.ShouldAdvance(5,SolverStatus.Tier3PlanReady,false,12) &&
 Check(maximum.Options(0, 0).BudgetSeconds == 5 && !maximum.Options(0, 0).Checkpoint, "initial slice");
 Check(maximum.Options(1, 5).Checkpoint && maximum.Options(1, 5).MemoryMiB == 4096, "later checkpoint");
 Check(maximum.Options(3, 299.7).BudgetSeconds is > 0 and < .31 && maximum.Options(3, 301).BudgetSeconds == 0, "one shared clock");
+Check(!maximum.ShouldAdvance(299.884,SolverStatus.Tier3PlanReady,false,1,true) &&
+    maximum.ShouldAdvance(299.5,SolverStatus.Tier3PlanReady,false,1,true) &&
+    maximum.Options(3,299.5).BudgetSeconds<=.36,
+    "the last slice leaves time for completion instead of starting a 116 ms search");
 Check(maximum.ShouldAdvance(2, SolverStatus.BudgetExhausted, false) &&
     maximum.ShouldAdvance(2, SolverStatus.BudgetExhaustedFallback, false), "continue on incomplete results");
 Check(!maximum.ShouldAdvance(300, SolverStatus.BudgetExhausted, false) &&
