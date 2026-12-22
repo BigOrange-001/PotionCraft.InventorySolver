@@ -826,6 +826,21 @@ Check(!bendSim.FollowArc(bend,default,0,1,1).Success,"arc must start inside the 
     Check(!ReachabilitySearch.TailReachesRay(segment,1,new(2.7f,-3),new(3,0),new(1,0),.2f),
         "radius cannot rescue a suffix falling short");
 }
+{
+    // A,B and B,A end at the same point. Only B,A can pay for the
+    // final crossing, even though both prefixes survive.
+    float Transit(int mask,int item,float hp) => item switch
+    {
+        2=>hp-.65f,
+        0 when mask==0=>hp-.5f,
+        _=>hp-.08f
+    };
+    Check(ReachabilitySearch.FindOrder(3,1,2,Transit,
+        order=>order.SequenceEqual(new[]{1,0,2}),()=>false),
+        "a healthier permutation reopens the same subset with a fixed final item");
+    Check(!ReachabilitySearch.FindOrder(3,1,2,Transit,_=>true,()=>true),
+        "permutation search obeys its parent's deadline");
+}
 var hooked = Herb("hook",4,2,native:new Point2[]{default,new(4,0),new(4,2)});
 var midway = Make(new[]{hooked},new(2,2));
 var split = new CooperativeSearchEngine().Search(midway,new SearchOptions(1,maxIngredients:1,workers:1));

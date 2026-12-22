@@ -16,6 +16,8 @@ internal sealed partial class ReachabilitySearch
         internal readonly Point2 P;
         internal readonly double Cost;
         internal readonly RecipeStep[] Steps;
+        internal Point2[]? Offsets;
+        internal float Spread;
         internal Joint(Point2 p, float cursor, float spin, float health, double cost, RecipeStep[] steps)
         { P = p; Cursor = cursor; Spin = spin; Health = health; Cost = cost; Steps = steps; }
     }
@@ -123,6 +125,14 @@ internal sealed partial class ReachabilitySearch
                 _sim.WithRenderCadence(30,0),_sim.WithRenderCadence(30,.54f),
                 _sim.WithSpoonFrames(30,.35f)
             } : Array.Empty<BrewingSimulator>();
+            bool trackMud=_hasSwamp && conservative && !replacing && pair &&
+                (retry==0 ? index%2==0 : (retry+_lane.Index/6)%4!=0);
+            var phases=trackMud ? new[]
+            {
+                _sim.WithSpoonFrames(30,.1f),_sim.WithSpoonFrames(144,.63f),
+                _sim.WithSpoonFrames((retry&1)==0 ? 360 : 60,.31f)
+            } : Array.Empty<BrewingSimulator>();
+            float spreadLimit=.023f+.006f*((index+retry)%4);
             float reserve=HealthReserve(_world.Physics);
             StirResult Cross(Point2 at,Polyline curve,float angle,float health)
             {
@@ -150,6 +160,11 @@ internal sealed partial class ReachabilitySearch
             var factor = retry>0 ? .03f+retry%4*.075f : guided ? .115f : index % 4 == 1 ? .64f : index % 4 == 2 ? .86f : .28f;
             var resolution = retry>0 ? 1.2f+(retry+index%2)%4*.6f : index % 3 == 2 ? 1.5f : 2.5f;
             var widths = new[] { .85f,1.45f,2.3f,3.75f,5.9f,8.4f };
+            if (trackMud && retry>1)
+            {
+                var scale=.91f+.18f*(float)new Random(709*retry+index).NextDouble();
+                for (int j=0;j<widths.Length;j++) widths[j]*=scale;
+            }
             var strokeCost = new Dictionary<(int,int,int,int),float>();
             float Spent(float cursor, double cost) => cursor*factor + (float)cost*weight;
             void Expand(Joint from,bool allowJump=true)
@@ -214,6 +229,7 @@ internal sealed partial class ReachabilitySearch
                     }
                     if (!float.IsFinite(priority)) return;
                     if (terminal) priority -= 6;
+                    if (trackMud) priority+=from.Spread*55;
                     var key = ((int)(end.X*5),(int)(end.Y*5),(int)(arc*3),band);
                     if (strokeCost.TryGetValue(key,out var best) && priority >= best-.0001f) return;
                     if (queue.Count >= capacity) queue.KeepBest(capacity/2);
@@ -292,6 +308,7 @@ internal sealed partial class ReachabilitySearch
                 var turn = _sim.RotateInPlace(from.P,root.Angle+from.Spin,s.Spin-from.Spin,from.Health);
                 if (!turn.Success) continue;
                 var contour=new Polyline(segment);
+                int framesBefore=_sim.SwampFrames;
                 var moved = Cross(from.P,contour,angle,turn.Health);
                 RecipeStep? recovery=null;
                 double total=s.Cost;
@@ -323,6 +340,30 @@ internal sealed partial class ReachabilitySearch
                 var pos = moved.EndPosition;
                 var key = Cell(pos,s.Arc,moved.Health);
                 if (visited.TryGetValue(key,out old) && old <= spent) continue;
+                Point2[]? offsets=null;
+                float spread=0;
+                if (trackMud && (_sim.SwampFrames!=framesBefore || from.Offsets!=null))
+                {
+                    // The same stir cursor is consumed at every render rate,
+                    // but swamp deletion changes the indicator displacement.
+                    // Carry alternate positions across subsequent pivots.
+                    // A teleport resets this displacement. Full independent
+                    // replays still decide whether an entire plan is robust.
+                    offsets=new Point2[phases.Length];
+                    for (int z=0;z<phases.Length;z++)
+                    {
+                        var at=from.P+(from.Offsets?[z] ?? default);
+                        var motion=RecipeReplay.Stir(_world.Physics,phases[z],at,contour,angle,turn.Health,Check);
+                        if (!motion.Success) { spread=float.PositiveInfinity; break; }
+                        offsets[z]=motion.EndPosition-pos;
+                        spread=Math.Max(spread,offsets[z].Length);
+                        if (spread>spreadLimit) break;
+                    }
+                    _stats.MudProbes++;
+                    if (spread>spreadLimit) { _stats.MudSkips++; continue; }
+                    spent+=spread*55;
+                    if (visited.TryGetValue(key,out old) && old<=spent) continue;
+                }
                 visited[key] = spent;
                 _stats.GeometryPrefixes++;
                 var cursor=from.Cursor;
@@ -348,7 +389,7 @@ internal sealed partial class ReachabilitySearch
                 }
                 if (visited.Count > capacity/2) break;
                 if (strokeCost.Count > capacity*3) strokeCost.Clear();
-                var pivot=new Joint(pos,s.Arc,s.Spin,moved.Health,total,steps);
+                var pivot=new Joint(pos,s.Arc,s.Spin,moved.Health,total,steps) { Offsets=offsets, Spread=spread };
                 if (bridge && gap<range-10 && gap>4 && pivot.Health>.22f)
                 {
                     var bin=((int)Math.Floor(pos.X),(int)Math.Floor(pos.Y),item);

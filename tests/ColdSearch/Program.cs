@@ -48,7 +48,7 @@ while (true)
         d?.SweepPairs,d?.SweepWins,
         d?.SingleReplays,d?.SingleNominal,d?.SingleFragile,
         d?.SingleMotion,d?.SingleHealth,d?.SingleDistance,d?.SingleAngle,
-        d?.SeparateTrials,d?.SeparateWins,d?.BarrierStarts,d?.BarrierGap,d?.PullPairTests,d?.PullPairWins,d?.RimTests,d?.RimWins,
+        d?.SeparateTrials,d?.SeparateWins,d?.BarrierStarts,d?.BarrierGap,d?.PullPairTests,d?.PullPairWins,d?.RimTests,d?.RimWins,d?.ArrangeTests,d?.ArrangeWins,d?.MudProbes,d?.MudSkips,d?.RecastTests,d?.RecastWins,
         d?.TripleSweeps,d?.TripleWins,d?.TripleChains,d?.ChainWins,
         d?.ReentryTrials,d?.ReentryWins,d?.InverseWins,d?.SlideAcrossTrials,d?.SlideAcrossWins,
         d?.ExchangeTrials,d?.ExchangeWins,d?.LinkPairs,d?.LinkFinishes,d?.BatchTrials,d?.BatchWins,

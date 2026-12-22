@@ -213,6 +213,14 @@ internal sealed partial class ReachabilitySearch
                             steps[at]=partial ? new RecipeStep(right.Id,right.Path.Definition.Name,1,
                                 "搅至药效延长线",end,expectedAngle:start.Angle,travelDistance:v,stirToEnd:false)
                                 : right.Step(right.Path.GrindAtArc(v));
+                            if (!_hasSwamp && n<=12 && (id+round)%2==0)
+                            {
+                                if (!Arrange(start,steps,end,Stop)) return false;
+                                _stats.HullWins++;
+                                if (c>=0) _stats.ChainWins++;
+                                won=true;
+                                return true;
+                            }
                             for (int perm=0;perm<Math.Min(n,4);perm++)
                             {
                                 if (Stop()) return true;
