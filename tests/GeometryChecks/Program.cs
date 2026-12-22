@@ -1208,6 +1208,26 @@ using (var session = new SearchSession())
     Check(ReachabilitySearch.QueueSalt(wet)<0,"pour must not leave an obsolete queue orientation");
 }
 {
+    var directions=new Random(23822);
+    foreach (int bins in new[]{8,25,50,100,200})
+    for (int test=0;test<6;test++)
+    {
+        var source=Enumerable.Range(0,bins).Select(i=>test==0 && i!=bins-1 ?
+            float.NegativeInfinity : 9*directions.NextSingle()).ToArray();
+        float plus=directions.NextSingle(), minus=directions.NextSingle();
+        var score=source.ToArray();
+        var from=new int[bins];
+        ReachabilitySearch.PropagateAngles(score,from,plus,minus);
+        for (int i=0;i<bins;i++)
+        {
+            float Via(int j)=>source[j]-Math.Min(((i+bins-j)%bins)*plus,((j+bins-i)%bins)*minus);
+            float expected=Enumerable.Range(0,bins).Max(Via);
+            Check(Math.Abs(score[i]-expected)<.0002f && Math.Abs(Via(from[i])-expected)<.0002f,
+                "cyclic turn prices agree with all pairs including wraparound and asymmetric salts");
+        }
+    }
+}
+{
     var span=new Polyline(new Point2[]{default,new(10,0)});
     foreach (var deg in new[]{0f,13f,-30f,52f})
     {

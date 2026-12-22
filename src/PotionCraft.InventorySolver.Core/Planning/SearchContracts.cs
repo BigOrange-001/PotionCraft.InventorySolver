@@ -271,6 +271,9 @@ public sealed class SearchDiagnostics
     public int TransitWins { get; internal set; }
     public int RequeueTrials { get; internal set; }
     public int RequeueWins { get; internal set; }
+    public int DirectionPrograms { get; internal set; }
+    public int DirectionTrials { get; internal set; }
+    public int DirectionWins { get; internal set; }
     public int BalanceTests { get; internal set; }
     public int BalanceWins { get; internal set; }
     public int RecastTests { get; internal set; }
@@ -392,6 +395,9 @@ public sealed class SearchDiagnostics
         TransitWins+=other.TransitWins;
         RequeueTrials+=other.RequeueTrials;
         RequeueWins+=other.RequeueWins;
+        DirectionPrograms+=other.DirectionPrograms;
+        DirectionTrials+=other.DirectionTrials;
+        DirectionWins+=other.DirectionWins;
         BalanceTests+=other.BalanceTests;
         BalanceWins+=other.BalanceWins;
         RecastTests+=other.RecastTests;
