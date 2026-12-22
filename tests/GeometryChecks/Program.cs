@@ -528,7 +528,8 @@ var up = Herb("up", 0, 4);
         ()=>false,default,new ReachabilitySearch.Frontier(input,0,4));
     Check(diagnostics.DetourWins>0 && diagnostics.LocalFinishes>0 && offers.GoalGold(3)==3 &&
         offers.At(2) is { } repaired && repaired.Plan.Steps[1].Action==RecipeAction.Pour &&
-        RecipeReplay.Run(r,repaired.Plan).Success,"repair an interior stop by introducing a new free control");
+        repaired.Plan.Steps.Where(s=>s.Action==RecipeAction.Ingredient).All(s=>s.GrindFraction>=0 && s.GrindFraction<=1) &&
+        RecipeReplay.Run(r,repaired.Plan).Success,"repair an interior stop without copying stir distance into grind");
 }
 {
     var a=new VortexDefinition("in",new(.53f,0),new(.53f,0),.48f,new(6,0),
@@ -1153,6 +1154,16 @@ using (var session = new SearchSession())
     var expanded=ReachabilitySearch.EnlargeQueue(before,item,1,3,new(5,8),false);
     var heldTail=new ReachabilitySearch.Prefix(new(5,8),expanded,before.Used.Add(second.Id),12,1,90,2,new(item,1,3,90));
     var done=ReachabilitySearch.SettleTail(heldTail)!;
+    var shared=new ReachabilitySearch.Inputs();
+    ReachabilitySearch.RecordTransfer(shared.Transfers,heldTail,false);
+    Check(shared.Transfers.All(slot=>slot==null),"never restart with a partially consumed curve");
+    ReachabilitySearch.RecordTransfer(shared.Transfers,done,false);
+    ReachabilitySearch.RecordTransfer(shared.Transfers,done,true);
+    var worse=new ReachabilitySearch.Prefix(done.Position,done.Steps,done.Used,21,.8f,90,done.Depth);
+    ReachabilitySearch.RecordTransfer(shared.Transfers,worse,true);
+    Check(shared.Transfers.Count(p=>ReferenceEquals(p,done))==2 && !shared.Transfers.Contains(worse),
+        "settled approaches and exits remain separate and keep a cheaper healthy prefix");
+    Check(new ReachabilitySearch.Inputs().Transfers.All(p=>p==null),"no transfer across queries");
     Check(ReachabilitySearch.QueueSalt(heldTail)<0 && ReachabilitySearch.QueueSalt(done)==2 &&
         !done.Steps[3].StirToEnd && done.Steps[3].TravelDistance==2 && done.Steps[1].QueueOnly &&
         done.Steps[1].GrindFraction==.5f && done.Steps[^1].StirToEnd && before.Steps[2].StirToEnd,

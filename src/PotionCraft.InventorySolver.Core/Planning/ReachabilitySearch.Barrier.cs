@@ -1,7 +1,9 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
 using PotionCraftInventorySolver.Core.Model;
+using PotionCraftInventorySolver.Core.Simulation;
 
 namespace PotionCraftInventorySolver.Core.Planning;
 
@@ -42,6 +44,51 @@ internal sealed partial class ReachabilitySearch
         return null;
     }
 
+    // A useful approach to a wall need not depend on the remaining time
+    // of the worker that found it. Save only short, settled prefixes from
+    // this request. Store before and after the jump independently.
+    internal static void RecordTransfer(Prefix?[] slots,Prefix p,bool jumped)
+    {
+        if (p.Tail!=null || p.Depth<1 || p.Steps.Length>192) return;
+        int x=(int)MathF.Floor(p.Position.X*.5f),y=(int)MathF.Floor(p.Position.Y*.5f);
+        int slot=unchecked((x*23^y*31^p.Depth*7)&15)+(jumped ? 16 : 0);
+        var old=Volatile.Read(ref slots[slot]);
+        if (old!=null && old.Position.DistanceTo(p.Position)<.25f && old.Depth<=p.Depth &&
+            old.Cost<=p.Cost && old.Health>=p.Health-.0001f &&
+            Math.Abs(TierRules.DeltaAngle(old.Angle,p.Angle))<2) return;
+        Interlocked.CompareExchange(ref slots[slot],p,old);
+    }
+
+    private void ResumeTransfer()
+    {
+        var shared=_lane.Shared;
+        var slots=shared.Transfers;
+        if (shared.Field==null || _materials.Length==0 ||
+            double.IsFinite(shared.Pool!.GoalGold(_goal,2))) return;
+        _field=shared.Field;
+        var best=float.PositiveInfinity;
+        Prefix? choice=null;
+        int seed=_lane.Index/3+_lane.Round;
+        float weight=seed%3==1 ? .001f : .006f;
+        int half=(seed%2)*16;
+        for (int i=0;i<slots.Length;i++)
+        {
+            int slot=(i+half)%slots.Length;
+            var p=Volatile.Read(ref slots[slot]);
+            if (p==null || p.Depth>=_options.MaxIngredients ||
+                !WorthTrying(p.Depth+1,p.Cost+_materials[0].Price,shared.Pool)) continue;
+            float score=_field.DistanceAt(p.Position,seed%3==2 ? .55f : .13f)+
+                p.Position.DistanceTo(_target)*.21f+weight*(float)p.Cost+p.Depth*1.3f+
+                (i>=16 ? 6 : 0)+((slot*13+seed*7)%17)*.26f;
+            if (!(score<best)) continue;
+            choice=p;
+            best=score;
+        }
+        if (choice==null) return;
+        _stats.RelayStarts++;
+        SearchChords(choice,true,1+_lane.Round,Math.Min(.45,.086*_options.BudgetSeconds),relay:true);
+    }
+
     private Prefix? CrossBarrier(Prefix root,List<Material> chain,IEnumerable<Joint> ledges,int index)
     {
         var turns=new TurnChoices(_request);
@@ -69,6 +116,7 @@ internal sealed partial class ReachabilitySearch
             var stop=_trace[^1];
             if (stop.ExpectedPosition is not { } at || at.DistanceTo(ledge.P)>.025f) continue;
             var source=new Prefix(at,_trace.ToArray(),used,cost.Added,hp,stop.ExpectedAngle,root.Depth+count);
+            RecordTransfer(_lane.Shared.Transfers,source,false);
             var risk=index%2==0 ? .55f : .13f;
             foreach (var m in crystals)
             {
@@ -90,6 +138,7 @@ internal sealed partial class ReachabilitySearch
                 turns.Suggest(source,m,_target,true,Try,true);
             }
         }
+        if (after!=null) RecordTransfer(_lane.Shared.Transfers,after,true);
         return after;
     }
 }

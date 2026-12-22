@@ -55,7 +55,7 @@ internal sealed partial class ReachabilitySearch
 
     // A lower-cost or shorter route can be hidden behind a bend. Search
     // orientation and remaining contour together, paying only for actual salt.
-    private void SearchChords(Prefix root, bool replacing=false,int retry=0,double allowance=double.PositiveInfinity,bool discount=false)
+    private void SearchChords(Prefix root, bool replacing=false,int retry=0,double allowance=double.PositiveInfinity,bool discount=false,bool relay=false)
     {
         if (_field == null || !_request.AllowRotationSalts || _order.ForbidsSalts || _options.MaxIngredients < 1) return;
         var salts = _world.Salts;
@@ -430,7 +430,12 @@ internal sealed partial class ReachabilitySearch
                     if (discount) _stats.PriceStops++;
                     if (Finish(steps,pos,angle))
                     {
-                        if (discount && _hit!=null)
+                        if (relay && _hit!=null)
+                        {
+                            if (pool.Publish(_request,_hit)) _stats.RelayWins++;
+                            _hit=null;
+                        }
+                        else if (discount && _hit!=null)
                         {
                             if (pool.Publish(_request,_hit)) _stats.PriceWins++;
                             _hit=null;

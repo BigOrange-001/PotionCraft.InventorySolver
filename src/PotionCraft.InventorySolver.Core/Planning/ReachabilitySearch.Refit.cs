@@ -61,6 +61,7 @@ internal sealed partial class ReachabilitySearch
         // advance the generation even when an earlier job hits the clock.
         var jobs=new List<Action>(15);
         bool rotate=request.AllowRotationSalts && !order.ForbidsSalts;
+        if (lane.Index%3==0 && rotate && request.AllowVortex) jobs.Add(pass.ResumeTransfer);
         if (lane.Index%4==3 && rotate) jobs.Add(pass.ReduceSteering);
         if (lane.Index%4==1 && rotate && !pass._hasSwamp) jobs.Add(pass.PriceDraws);
         if (lane.Index%2==0 && !request.World.Physics.InstantRegeneration) jobs.Add(pass.SearchMixtures);
@@ -314,12 +315,16 @@ internal sealed partial class ReachabilitySearch
         var aim = reset?.EntryCenter ?? preferred ?? _target;
         var shift=default(Point2);
         int corrections=0;
+        // For a partially stirred, unqueued herb the variable is the cursor
+        // distance, which can be greater than one. Never write it to the grind.
+        static bool AdjustGrind(RecipeStep a) => a.Action==RecipeAction.Ingredient &&
+            (a.QueueOnly ? !a.IsTeleportation : a.StirToEnd);
         var controls = new List<(int Index,float Min,float Max,float Scale)>();
         var values = new float[actions.Length];
         for (int i=0; i<actions.Length; i++)
         {
             var a=actions[i];
-            var changingGrind = a.Action==RecipeAction.Ingredient && (a.QueueOnly ? !a.IsTeleportation : a.StirToEnd);
+            var changingGrind = AdjustGrind(a);
             values[i]=changingGrind ? a.GrindFraction : a.TravelDistance;
             if (i<first || i>=end) continue;
             if (changingGrind)
@@ -457,7 +462,7 @@ internal sealed partial class ReachabilitySearch
                 foreach (var c in controls)
                 {
                     var a=actions[c.Index];
-                    var grind=a.Action==RecipeAction.Ingredient;
+                    var grind=AdjustGrind(a);
                     actions[c.Index]=new RecipeStep(a.IngredientId,a.Name,grind?values[c.Index]:a.GrindFraction,
                         a.Instruction,a.ExpectedPosition,a.Action,a.ExpectedAngle,grind?a.TravelDistance:values[c.Index],
                         a.StirToEnd,a.MinimumGrind,a.IsTeleportation,a.Amount,a.TargetHeat,queueOnly:a.QueueOnly);

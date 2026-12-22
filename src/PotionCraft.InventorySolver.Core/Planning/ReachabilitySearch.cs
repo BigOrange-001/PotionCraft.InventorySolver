@@ -35,6 +35,7 @@ internal sealed partial class ReachabilitySearch
     {
         internal SharedParetoPool? Pool;
         internal Approaches? Samples;
+        internal readonly Prefix?[] Transfers=new Prefix?[32];
         internal Material[]? Materials;
         internal readonly object FieldGate = new();
         internal ObstaclePotential? Field;

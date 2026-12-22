@@ -259,6 +259,8 @@ public sealed class SearchDiagnostics
     public int QueueFinishes { get; internal set; }
     public int OffsetFits { get; internal set; }
     public int OffsetFinishes { get; internal set; }
+    public int RelayStarts { get; internal set; }
+    public int RelayWins { get; internal set; }
     public int BalanceTests { get; internal set; }
     public int BalanceWins { get; internal set; }
     public int RecastTests { get; internal set; }
@@ -368,6 +370,8 @@ public sealed class SearchDiagnostics
         QueueFinishes+=other.QueueFinishes;
         OffsetFits+=other.OffsetFits;
         OffsetFinishes+=other.OffsetFinishes;
+        RelayStarts+=other.RelayStarts;
+        RelayWins+=other.RelayWins;
         BalanceTests+=other.BalanceTests;
         BalanceWins+=other.BalanceWins;
         RecastTests+=other.RecastTests;
