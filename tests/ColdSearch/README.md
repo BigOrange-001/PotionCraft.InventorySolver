@@ -33,6 +33,15 @@ dotnet build tests/RouteAudit -c Release -o "$lab/check"
 & $py tests/ColdSearch/run.py "$lab/worker" "$lab/auxiliary" "$lab/extended" --seconds 30 --stock extended --segmented --only Wine/Luck Water/Necromancy
 ```
 
+## 无盐件数
+
+用 58 味原料从零搜，与 [Steam 的无盐 III 级记录](https://steamcommunity.com/app/1210320/discussions/0/687489892274411761/) 单独比较单瓶件数。这里没有批量折扣。
+
+```powershell
+& $py tests/ColdSearch/run.py "$lab/worker" "$lab/maps" "$lab/nosalt" --stock nosalt --mode CountFirst --seconds 30 --segmented
+& $py tests/ColdSearch/nosalt.py "$lab/nosalt" "$lab/nosalt.md"
+```
+
 ## 搜完再对照
 
 另一个程序可按同一规则复核新旧版本，重算价格。下例每条增加到 256 组联合扰动。它不调用搜索。直接对原始输出运行 `score.py` 也可以。
