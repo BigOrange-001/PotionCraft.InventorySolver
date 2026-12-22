@@ -78,8 +78,6 @@ internal sealed partial class InventoryPanel : IDisposable
     private readonly List<RectTransform> _stepCards = new List<RectTransform>();
     private int _visibleStep = -2;
     private bool _sceneVisible = true;
-    private GameObject? _ownedEventSystem;
-    private InputSystemUIInputModule? _addedInputModule;
     private GameSnapshot _snapshot = GameSnapshot.Waiting(0, "等待只读快照。");
     private IReadOnlyList<EffectTarget> _targets = Array.Empty<EffectTarget>();
     private RecipePlan? _plan;
@@ -146,7 +144,6 @@ internal sealed partial class InventoryPanel : IDisposable
             _interaction = _root.GetComponent<CanvasGroup>();
             _interaction.interactable = false;
             _interaction.blocksRaycasts = false;
-            EnsureEventSystem();
 
             _panel = UguiControls.Rect("Panel", _canvas);
             SolverChrome.Draw(_panel, SolverChrome.Face.Panel);
@@ -358,7 +355,6 @@ internal sealed partial class InventoryPanel : IDisposable
     public void UpdateInteraction(bool allow, bool guardReady)
     {
         if (!_sceneVisible) return;
-        if (EventSystem.current == null) EnsureEventSystem();
         var module = EventSystem.current != null ? EventSystem.current.GetComponent<InputSystemUIInputModule>() : null;
         var inputReady = guardReady && _renderBinding.IsReady && module != null && module.isActiveAndEnabled;
         _interaction.interactable = allow && inputReady;
@@ -373,23 +369,6 @@ internal sealed partial class InventoryPanel : IDisposable
         if (!guardReady) _statusLabel.text = "输入保护未就绪，暂时无法点击面板。";
         else if (!inputReady) _statusLabel.text = "游戏输入模块未就绪，暂时无法点击面板。";
         else if (!allow) _statusLabel.text = "游戏拖拽进行中；放下手中物品后可操作手札。";
-    }
-
-    private void EnsureEventSystem()
-    {
-        var system = EventSystem.current ?? Resources.FindObjectsOfTypeAll<EventSystem>().FirstOrDefault(e => e != null && e.isActiveAndEnabled);
-        if (system == null)
-        {
-            _ownedEventSystem = new GameObject("InventorySolver.EventSystem", typeof(EventSystem));
-            Object.DontDestroyOnLoad(_ownedEventSystem);
-            system = _ownedEventSystem.GetComponent<EventSystem>();
-        }
-        // The researched build already supplies this module. Leave its actions and player bindings untouched.
-        if (system.GetComponent<InputSystemUIInputModule>() == null)
-        {
-            _addedInputModule = system.gameObject.AddComponent<InputSystemUIInputModule>();
-            _addedInputModule.AssignDefaultActions();
-        }
     }
 
     public void RefreshRendering()
@@ -1125,11 +1104,6 @@ internal sealed partial class InventoryPanel : IDisposable
             _root.SetActive(false);
             Object.Destroy(_root);
         }
-        if (_addedInputModule != null)
-        {
-            _addedInputModule.UnassignActions(); Object.Destroy(_addedInputModule);
-        }
-        if (_ownedEventSystem != null) Object.Destroy(_ownedEventSystem);
         _stepUpdates.Clear();
     }
 }
