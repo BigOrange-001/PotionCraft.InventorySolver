@@ -166,7 +166,8 @@ public sealed class ObstaclePotential
     public Point2 Centre(int lx, int ly) => _grid.Centre(_winMinX + lx, _winMinY + ly);
 
     public static ObstaclePotential Build(MapGeometry map, PhysicsSettings physics, Point2 start, Point2 target, Point2 origin,
-        SpatialHash index, bool avoidVortex, Action check, Func<bool>? timeUp = null, MapObstacleGrid? cachedGrid = null, Point2? crystalJump = null, float crystalCost = 0)
+        SpatialHash index, bool avoidVortex, Action check, Func<bool>? timeUp = null, MapObstacleGrid? cachedGrid = null, Point2? crystalJump = null, float crystalCost = 0,
+        bool discountPour = false)
     {
         var watch = Stopwatch.StartNew();
         check();
@@ -295,11 +296,29 @@ public sealed class ObstaclePotential
                 if (float.IsInfinity(nCost)) continue;
                 if (dx != 0 && dy != 0 && (float.IsInfinity(gridCosts[ay * gridWidth + nax]) || float.IsInfinity(gridCosts[nay * gridWidth + ax]))) continue;
                 var next = nly * winWidth + nlx;
-                var step = cell * (dx != 0 && dy != 0 ? 1.41421356f : 1f) * (curCost + nCost) * 0.5f;
+                float length = cell * (dx != 0 && dy != 0 ? 1.41421356f : 1f);
+                float motion = length;
+                if (discountPour)
+                {
+                    // Dijkstra expands backwards. A predecessor farther
+                    // from home can pour the inward component for free.
+                    // Retain a small radial cost and the full wall penalty.
+                    var radial = grid.Centre(nax,nay)-origin;
+                    var offset = new Point2(dx*cell,dy*cell);
+                    if (Point2.Dot(radial,offset)>0)
+                    {
+                        float transverse = Math.Abs(Point2.Cross(radial,offset))/Math.Max(.0001f,radial.Length);
+                        motion = .14f*motion + .86f*transverse;
+                    }
+                }
+                float terrain = (curCost + nCost) * .5f;
+                // Healing terrain discounts motion proportionally. Never
+                // subtract a full-length discount from a shorter edge.
+                var step = discountPour && terrain > 1 ? motion + length*(terrain-1) : motion*terrain;
                 var value = distance + step;
                 if (value >= dists[next]) continue;
                 dists[next] = value;
-                field._motion[next] = field._motion[current]+cell*(dx!=0 && dy!=0 ? 1.41421356f : 1);
+                field._motion[next] = field._motion[current]+motion;
                 queue.Push(next, value);
             }
 

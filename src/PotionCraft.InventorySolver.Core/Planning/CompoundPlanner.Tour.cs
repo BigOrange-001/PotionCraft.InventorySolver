@@ -23,6 +23,7 @@ public static partial class CompoundPlanner
         private readonly CancellationToken _token;
         private readonly Material[] _stock;
         private readonly Material[] _ordinary;
+        private readonly InventoryEntry[] _salts;
         private readonly double _rate;
         private readonly VortexDefinition[] _gates;
         // Equal visited sets can share a prefix ending on the same effect.
@@ -31,6 +32,7 @@ public static partial class CompoundPlanner
         internal sealed class Cache
         {
             internal readonly Dictionary<EffectGoal, ObstaclePotential> Fields = new();
+            internal readonly Dictionary<EffectGoal, ObstaclePotential> Inward = new();
             internal readonly Dictionary<(int, int), List<Stop>> Bank = new();
             internal readonly Dictionary<(int, int), List<Stop>> Ordinary = new();
         }
@@ -100,6 +102,10 @@ public static partial class CompoundPlanner
             _stock = _world.Ingredients.Where(d => entries.ContainsKey(d.Id))
                 .Select(d => new Material(entries[d.Id], d)).OrderBy(m => m.Item.BasePrice).ToArray();
             _ordinary = _stock.Where(m => !m.Profile.Definition.IsTeleportation).ToArray();
+            _salts = request.AllowRotationSalts && !rules.ForbidsSalts
+                ? request.Snapshot.Inventory.Where(s => s.Count > 0 && !rules.Forbidden(s.Id) &&
+                    s.PriceKnown && (s.Id == _world.Salts.SunId || s.Id == _world.Salts.MoonId)).ToArray()
+                : Array.Empty<InventoryEntry>();
             _rate = _stock.Select(m => m.Item.BasePrice / Math.Max(.001, m.Reach * 1.001 + .02)).DefaultIfEmpty().Min();
             _gates = request.AllowVortex ? _world.Map.Vortexes.ToArray() : Array.Empty<VortexDefinition>();
         }
@@ -153,12 +159,14 @@ public static partial class CompoundPlanner
             if (_options.BudgetSeconds > 1 && _options.MemoryMiB >= 128)
             {
                 var grid = ObstaclePotentialCache.GetOrBuildGrid(_world, broadClearance:true);
-                Parallel.ForEach(paths[0].Where(g => !_cache.Fields.ContainsKey(g)).ToArray(), parallel, goal =>
+                var inward = round>0 && _cache.Fields.Count>=paths[0].Length;
+                var fields = inward ? _cache.Inward : _cache.Fields;
+                Parallel.ForEach(paths[0].Where(g => !fields.ContainsKey(g)).ToArray(), parallel, goal =>
                 {
                     var field = ObstaclePotential.Build(_world.Map, _world.Physics, _request.Snapshot.Brew!.Position,
                         goal.Target.Position, _home, _world.SpatialIndex, !_request.AllowVortex,
-                        _token.ThrowIfCancellationRequested, expired, grid);
-                    if (field.Complete) lock (_cache.Fields) _cache.Fields[goal] = field;
+                        _token.ThrowIfCancellationRequested, expired, grid, discountPour:inward);
+                    if (field.Complete) lock (fields) fields[goal] = field;
                 });
             }
             for (int batch = 0; !expired(); batch++)
@@ -241,7 +249,7 @@ public static partial class CompoundPlanner
                     if (hit.Cost > ceiling() + .000001) break;
                     var steps = hit.Steps();
                     var trace = new List<RecipeStep>();
-                    var plan = new RecipePlan(_request.Snapshot.Sequence, _request.Target.Id, steps, "", 1);
+                    var plan = new RecipePlan(_request.Snapshot.Sequence, _request.Target.Id, steps, "", _request.Compound!.Goals[0].Tier);
                     stats.GeometryReplays++;
                     if (!RecipeReplay.Run(_request, plan, trace:trace, correctFinalPour:false).Success) continue;
                     if (submit(trace.ToArray())) break;
@@ -259,7 +267,7 @@ public static partial class CompoundPlanner
             private readonly Func<bool> _expired;
             private readonly double _limit, _weight;
             private readonly int _width, _seed;
-            private readonly bool _stride, _frugal;
+            private readonly bool _stride, _frugal, _repair;
             internal readonly bool Ordinary;
             internal int FreeMoves;
             private readonly float _angle, _reserve;
@@ -269,10 +277,11 @@ public static partial class CompoundPlanner
             internal int Reached;
             internal readonly List<((int, int), Stop)> Saved = new();
 
-            internal LegSearch(EffectTour tour, Func<bool> expired, int pass, int seed, double limit, bool frugal, bool ordinary)
+            internal LegSearch(EffectTour tour, Func<bool> expired, int pass, int seed, double limit, bool frugal, bool ordinary, bool repair = false)
             {
                 _tour = tour; _expired = expired; _seed = seed;
                 Ordinary = ordinary;
+                _repair = repair;
                 _frugal = frugal && !ordinary;
                 _stride = !ordinary && !frugal && seed % 4 == 3;
                 _limit = limit; _angle = tour._angle;
@@ -322,13 +331,16 @@ public static partial class CompoundPlanner
                         var start = _tour._request;
                         var query = new SearchRequest(_world, start.Snapshot, order[0].Target, order[0].Radius,
                             Polyline.Empty, start.RotatePathOnPour, false, start.Revision, allowVortex:start.AllowVortex,
-                            maxTargetTier:1, compound:new CompoundSpec(order.Take(i + 1)));
+                            allowRotationSalts:start.AllowRotationSalts, maxTargetTier:order[0].Tier,
+                            compound:new CompoundSpec(order.Take(i + 1)));
                         var probe = start.SafeOnly ? _sim.WithSpoonFrames(30,.35f) : _sim;
                         var other = _sim.WithRenderCadence(30, .7f);
                         int saved = 0;
                         foreach (var s in layer.OrderBy(p => p.Cost).Take(4))
                         {
-                            var plan = new RecipePlan(start.Snapshot.Sequence, query.Target.Id, s.Steps(), "", 1);
+                            var marker = s;
+                            while (marker.Parent != null && marker.Step?.Action != RecipeAction.Collect) marker = marker.Parent;
+                            var plan = new RecipePlan(start.Snapshot.Sequence, query.Target.Id, marker.Steps(), "", order[0].Tier);
                             var replay = RecipeReplay.Run(query, plan, simulator:probe, correctFinalPour:false);
                             if (!replay.Success || replay.MinimumHealth <= _tour._reserve) continue;
                             if (start.SafeOnly)
@@ -404,17 +416,26 @@ public static partial class CompoundPlanner
             private List<Stop> Leg(List<Stop> incoming, EffectGoal goal, EffectGoal? next, double remaining)
             {
                 var target = goal.Target.Position;
-                var aim = AimRadius(_world, goal, _angle, out var outer);
-                var inner = Math.Max(0, 2 * aim - outer);
-                var radius = Math.Min(outer - .045f, aim + .08f);
+                bool rotate = goal.Tier > 1 && _tour._salts.Length != 0;
+                var aim = AimRadius(_world, goal, rotate ? goal.Target.Rotation : _angle, out var outer);
+                var inner = goal.Tier == 3 ? 0 : Math.Max(0, 2 * aim - outer);
+                var radius = goal.Tier == 3 ? outer * .68f : Math.Min(outer - .045f, aim + .08f);
                 var hits = new List<Stop>();
+                if (radius <= 0) return hits;
                 var fringe = new List<Stop>();
                 var moves = new List<Move>();
                 var seen = new Dictionary<(int,int), double>();
                 _tour._cache.Fields.TryGetValue(goal, out var field);
-                if (_stride || _frugal || (Ordinary ? _seed % 3 == 0 : _seed % 3 != 2)) field = null;
+                if (_repair ? _seed%5 == 0 : _stride || _frugal || (Ordinary ? _seed % 3 == 0 : _seed % 3 != 2)) field = null;
+                bool directed = (_repair && _seed%4!=0 || Ordinary && _seed%3==0) &&
+                    _tour._cache.Inward.ContainsKey(goal);
+                if (directed) field = _tour._cache.Inward[goal];
                 var gates = _tour._gates.Where(g => _tour.Gap(g.ExitCenter, target) + 2 < _tour.Gap(g.EntryCenter, target))
                     .OrderBy(g => _tour.Gap(g.ExitCenter, target)).Take(5).ToArray();
+
+                if (directed)
+                    gates = _tour._gates.Where(g => field!.DistanceAt(g.ExitCenter,.35f)+1 <
+                        field.DistanceAt(g.EntryCenter,.35f)+g.ColliderRadius*2).ToArray();
 
                 double Distance(Point2 p)
                 {
@@ -422,7 +443,7 @@ public static partial class CompoundPlanner
                     // On escape lanes charge real distance until a safe
                     // inward move actually succeeds. A projected endpoint
                     // alone makes every point on a blocked ray look close.
-                    if (_stride) return p.DistanceTo(target);
+                    if (_stride && !directed) return p.DistanceTo(target);
                     double gap = _tour.Gap(p, target);
                     if (field != null)
                     {
@@ -447,14 +468,9 @@ public static partial class CompoundPlanner
                 {
                     if (p == null || p.Cost + remaining - (p.Tail?.Length ?? 0) * _tour._rate > _limit + .00001) return false;
                     var d = p.At.DistanceTo(target);
-                    if (d < inner + .025f || d > outer - .025f || _sim.TouchingVortex(p.At, _angle) != null ||
-                        _world.Tiers.Tier(d, TierRules.DeltaAngle(_angle, goal.Target.Rotation),
-                            (p.At + _world.Physics.Offset.Rotate(_angle)).DistanceTo(target) <= goal.Radius ? float.PositiveInfinity : -1) != 1)
-                        return false;
-                    hits.Add(new Stop(p.At, p.Health, p, new RecipeStep("effect:" + goal.Target.EffectId,
-                        "拉风箱收集 " + goal.Target.Name + " I", 0, "确认等级后拉风箱，待冷却再继续",
-                        p.At, RecipeAction.Collect, _angle, amount:1), tail:p.Tail));
-                    return true;
+                    if (d > outer - (goal.Tier == 3 ? .008f : .025f) ||
+                        goal.Tier == 1 && d < inner + .025f) return false;
+                    return CollectAt(p, goal, next, hits, d, rotate);
                 }
 
                 void Contact(Stop p)
@@ -482,7 +498,7 @@ public static partial class CompoundPlanner
                     if (path.Bounds.Expand(radius).Contains(delta))
                         ReachabilitySearch.InsideDisk(path, delta, radius, .015f, path.Length, arc =>
                         {
-                            if ((path.AtDistance(arc)-delta).Length < inner + .04f) return false;
+                            if (goal.Tier == 1 && (path.AtDistance(arc)-delta).Length < inner + .04f) return false;
                             bool hit = false;
                             if (item != null && arc >= path.Length * item.Profile.Definition.UngroundFraction)
                                 hit = Collect(Travel(p, item, item.Profile.GrindAtArc(arc)));
@@ -569,7 +585,8 @@ public static partial class CompoundPlanner
                         var center = g.ColliderCenter - p.At - _world.Physics.Offset.Rotate(_angle);
                         float reach = g.ColliderRadius + _world.Physics.Radius - .16f;
                         if (!path.Bounds.Expand(reach).Contains(center) ||
-                            _tour.Gap(g.ExitCenter,target) + 3 > _tour.Gap(p.At,target)) continue;
+                            (directed ? field!.DistanceAt(g.ExitCenter,.35f)+1 > field.DistanceAt(p.At,.35f)
+                                      : _tour.Gap(g.ExitCenter,target) + 3 > _tour.Gap(p.At,target))) continue;
                         ReachabilitySearch.InsideDisk(path, center, reach, .02f, path.Length, arc =>
                         {
                             var start = Travel(p, m, stop:arc);
@@ -602,7 +619,7 @@ public static partial class CompoundPlanner
                 {
                     if (_expired()) break;
                     if (hits.Count != 0 && first < 0) first = depth;
-                    if (first >= 0 && depth > first + (_seed % 2)) break;
+                    if (first >= 0 && depth > first + (_repair ? 2 + _seed%3 : _seed%2)) break;
                     var chosen = new HashSet<(int,int)>();
                     var arrivals = new List<Stop>();
                     moves.Clear();
@@ -621,6 +638,45 @@ public static partial class CompoundPlanner
                             {
                                 arrivals.Add(inward);
                                 if (!_frugal) seen[Cell(pull,1.4f)] = p.Cost;
+                            }
+                        }
+                        if (directed && p.At.DistanceTo(_home)>2)
+                        {
+                            // Find the best bend along the whole radial segment.
+                            // Only the simulator may authorize the actual pull.
+                            var ray = _home-p.At;
+                            float length=ray.Length;
+                            var unit=ray/length;
+                            var top=field!.DistanceAt(p.At,.55f);
+                            float best=0;
+                            for (float r=1;r<length;r+=field.CellSize)
+                            {
+                                float score=field.DistanceAt(p.At+unit*r,.55f);
+                                if (score<top-.06f) { top=score; best=r; }
+                            }
+                            for (int k=0;k<4 && best>.5f;k++,best*=.64f)
+                            {
+                                var point = p.At + unit*best;
+                                var key = Cell(point,1.4f);
+                                if (seen.TryGetValue(key,out var old) && old<=p.Cost) continue;
+                                if (Pour(p,point) is not { } stop) continue;
+                                seen[key]=p.Cost;
+                                arrivals.Add(stop);
+                                Contact(stop);
+                                break;
+                            }
+                        }
+                        else if (_repair && depth > 0 && p.At.DistanceTo(_home) > 3)
+                        {
+                            // A short inward pull can expose a bend even when
+                            // the projection on the target ray crosses a wall.
+                            var radial = _home - p.At;
+                            float f = Math.Min(1,(1.5f + ((_seed + depth)%6)*1.8f)/radial.Length);
+                            var at = p.At + radial*f;
+                            if (!seen.ContainsKey(Cell(at,1.4f)) && Pour(p,at) is { } bent)
+                            {
+                                seen[Cell(at,1.4f)]=p.Cost;
+                                arrivals.Add(bent);
                             }
                         }
                         bool efficient = Ordinary && _seed % 3 == 2;
@@ -655,7 +711,7 @@ public static partial class CompoundPlanner
                                 moves.Add(new Move(p, m, grind, end, priority));
                             }
                             Add(1);
-                            Add((_seed % 4) * .21f);
+                            Add(_repair ? ((_seed*7+depth*11)%17)/17f : (_seed % 4) * .21f);
                             if (_stride && m.Profile.Definition.IsTeleportation) Add((_seed % 11) * .05f);
                         }
                     }

@@ -1351,6 +1351,109 @@ Check(multi.Candidates.Any(c=>c.Plan.Steps.Count(s=>s.Action==RecipeAction.Colle
         cheaper.Steps.First(s=>s.Action==RecipeAction.Collect).ExpectedRemainingPathLength>2 &&
         RecipeReplay.Run(joint,cheaper,correctFinalPour:false).Success,
         "joint refit solves grinds, intervening pour and paid path crossing a collect");
+    {
+        var scene = Make(new[]{Herb("test",4,0)},new(0,3), start:new(28,0));
+        var w = scene.World;
+        var grid = ObstaclePotentialCache.GetOrBuildGrid(w,broadClearance:true);
+        ObstaclePotential Guide(bool pull) => ObstaclePotential.Build(w.Map,w.Physics,
+            scene.Snapshot.Brew!.Position,scene.Target.Position,w.BasePosition,w.SpatialIndex,true,
+            ()=>{},cachedGrid:grid,discountPour:pull);
+        var walking=Guide(false);
+        var inward=Guide(true);
+        Check(inward.DistanceAt(new Point2(28,0))<walking.DistanceAt(new Point2(28,0))*.6f &&
+            inward.DistanceAt(default)>1.5f,"inward pours discount the return but cannot propel the bottle out");
+    }
+    // No pair in stock can span (7,3). Keep a four-unit middle
+    // stroke and solve both outer grinds at once, with a stable suffix.
+    var longJoint = OneStroke(Make(new[] { Herb("east4",4,0), Herb("up4",0,4),
+        Herb("dear",7f/3,1,1) }, new(7.32f,3),stock:3,tier:1), new Point2(3.82f,1.5f));
+    var costBook = new MaterialCostLedger(longJoint.Snapshot);
+    RecipePlan Bill(IEnumerable<RecipeStep> path) => new(1,longJoint.Target.Id,path,"",1,
+        materialCost:costBook.Estimate(path));
+    var costly = Bill(new RecipeStep[] { new("dear","",1,"",null),new("dear","",1,"",null),
+        new("dear","",1,"",null),Take("Test"),
+        new("base:Water","",0,"",new Point2(3.5f,1.5f),RecipeAction.Pour),Take("q0") });
+    var original = new List<RecipeStep>();
+    Check(RecipeReplay.Run(longJoint,costly,trace:original,correctFinalPour:false).Success,"three-stroke fixture");
+    var optimizer = new CompoundPlanner.EffectTour(longJoint,new SearchOptions(1,maxIngredients:3),
+        new OrderConstraints(null,false),default,new CompoundPlanner.EffectTour.Cache());
+    var activity = new SearchDiagnostics();
+    RecipePlan? joined = null;
+    optimizer.Refit(Bill(original),s=>{ joined=Bill(s); return true; },()=>false,activity,
+        new ParallelOptions { MaxDegreeOfParallelism=2 },()=>false,1);
+    Check(activity.StitchWins==1 && joined?.MaterialCost?.Added==4 && joined.IngredientCount==3 &&
+        joined.Steps.Count(s=>s.Action==RecipeAction.Ingredient && s.GrindFraction is >0 and <1)==2 &&
+        RecipeReplay.Run(longJoint,joined,correctFinalPour:false).Success,
+        "two free grinds around a translated middle stroke preserve the following pour and collect");
+
+    // Regrow two legs together. A local window ending before the first
+    // collect cannot remove both expensive ingredients at once.
+    {
+        var swap = OneStroke(Make(new[]{Herb("plain",2,0,1),Herb("pricey",2,0,1)},
+            new(2.32f,0),stock:2,tier:1),new Point2(4.32f,0));
+        var book = new MaterialCostLedger(swap.Snapshot);
+        RecipePlan Quote(IEnumerable<RecipeStep> route) => new(1,swap.Target.Id,route,"",1,materialCost:book.Estimate(route));
+        var costlyPair = Quote(new RecipeStep[]{new("pricey","",1,"",null),Take("Test"),
+            new("pricey","",1,"",null),Take("q0")});
+        var captured = new List<RecipeStep>();
+        Check(RecipeReplay.Run(swap,costlyPair,trace:captured,correctFinalPour:false).Success,"rebuild input");
+        var optimizerForPair = new CompoundPlanner.EffectTour(swap,new SearchOptions(1,maxIngredients:2,workers:2),
+            new OrderConstraints(null,false),default,new CompoundPlanner.EffectTour.Cache());
+        RecipePlan? replacement=null;
+        var counters=new SearchDiagnostics();
+        optimizerForPair.Rebuild(Quote(captured),1,new ParallelOptions{MaxDegreeOfParallelism=2},counters,
+            ()=>false,()=>false,changed=>{ replacement=Quote(changed); return true; });
+        Check(counters.RebuildWins==1 && replacement?.MaterialCost?.Added==2 &&
+            RecipeReplay.Run(swap,replacement,correctFinalPour:false).Success,"regrow through both effects");
+    }
+    // Half the radial distance also unwinds half the turn. Both doses
+    // around that pour are redundant, including the wrap through 360.
+    {
+        var turnBase = Make(new[]{Herb("east10",10,0,1)},new(10,0),rotation:30,salt:500);
+        var lastGoal = new EffectTarget("Water/Late","Late","Late",new(5.17f,0),15,EffectDiscovery.Known);
+        var requestForTurn = new SearchRequest(turnBase.World,turnBase.Snapshot,turnBase.Target,.4f,
+            Polyline.Empty,true,false,"pour-rotation",compound:new CompoundSpec(new[]{
+                new EffectGoal(turnBase.Target,3,.4f),new EffectGoal(lastGoal,2,.4f)}));
+        var price = new MaterialCostLedger(turnBase.Snapshot);
+        RecipePlan CostTurns(RecipeStep[] ss) => new(1,turnBase.Target.Id,ss,"",3,
+            saltGrains:ss.Where(s=>s.Action==RecipeAction.Salt).Sum(s=>s.Amount),materialCost:price.Estimate(ss));
+        RecipeStep Spin(int n) => new("Moon","",0,"",null,RecipeAction.Salt,amount:n);
+        var oldTurns=CostTurns(new RecipeStep[]{new("east10","",1,"",null),Spin(30),
+            new("effect:Test","",0,"",null,RecipeAction.Collect,amount:3),Spin(330),
+            new("base:Water","",0,"",new Point2(5,0),RecipeAction.Pour,travelDistance:5),Spin(15),
+            new("effect:Late","",0,"",null,RecipeAction.Collect,amount:2)});
+        var recorded=new List<RecipeStep>();
+        Check(RecipeReplay.Run(requestForTurn,oldTurns,trace:recorded,correctFinalPour:false).Success,
+            "salt relaxation input replays");
+        var angles=new CompoundPlanner.EffectTour(requestForTurn,new SearchOptions(1),
+            new OrderConstraints(null,false),default,new CompoundPlanner.EffectTour.Cache());
+        RecipePlan? reduced=null;
+        angles.RelaxTurns(CostTurns(recorded.ToArray()),()=>false,s=>{reduced=CostTurns(s);return true;});
+        Check(reduced?.SaltGrains==30 && reduced.Steps.Last().ExpectedAngle==15 &&
+            RecipeReplay.Run(requestForTurn,reduced,correctFinalPour:false).Success,
+            "carrying the bottle angle through a pour saves both rotations and preserves exact grades");
+    }
+    // The second interaction needs rotation. Verify availability, the
+    // exact requested grade, and integer consumption at the stock limit.
+    foreach (var supply in new[] { 90, 89, 0 })
+    {
+        var basis = Make(new[]{ Herb("stride",5,0,1) },new(5,0),rotation:90,salt:supply);
+        var middle = new EffectTarget("Water/Mid","Mid","Mid",new(2.5f,0),0,EffectDiscovery.Known);
+        var goalsForTurn = new[]{new EffectGoal(middle,2,.4f),new EffectGoal(basis.Target,3,.4f)};
+        var ask = new SearchRequest(basis.World,basis.Snapshot,basis.Target,.4f,Polyline.Empty,true,false,"grade",
+            allowRotationSalts:true,allowVortex:false,compound:new CompoundSpec(goalsForTurn.Reverse()));
+        var engineForTurn = new CompoundPlanner.EffectTour(ask,new SearchOptions(.25,maxIngredients:1,workers:1),
+            new OrderConstraints(null,false),default,new CompoundPlanner.EffectTour.Cache());
+        RecipePlan? answerForTurn=null;
+        int calls=0;
+        engineForTurn.Run(new List<EffectGoal[]>{goalsForTurn},0,new ParallelOptions{MaxDegreeOfParallelism=1},
+            ()=>answerForTurn!=null || ++calls>500,()=>double.PositiveInfinity,
+            s=>{ answerForTurn=new RecipePlan(1,ask.Target.Id,s,"",3); return true; },new SearchDiagnostics());
+        Check(supply==90 ? answerForTurn!=null && answerForTurn.Steps.Single(s=>s.Action==RecipeAction.Salt).Amount==90 &&
+            answerForTurn.Steps.Where(s=>s.Action==RecipeAction.Collect).Select(s=>s.Amount).SequenceEqual(new[]{2,3}) &&
+            RecipeReplay.Run(ask,answerForTurn,correctFinalPour:false).Success : answerForTurn==null,
+            "tour grades and salt stock "+supply);
+    }
     // A single paid path visits five distinct grade-I annuli. The input
     // order deliberately zigzags. A center hit would be grade III.
     var row = Make(new[]{Herb("sweep",12,0,1)},new(2,0),tier:1);

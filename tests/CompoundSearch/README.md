@@ -15,6 +15,18 @@ dotnet "$lab/compound/CompoundSearch.dll" "$lab/maps" 12 16 512 paired Dexterity
 - `plans` 为空代表未找到候选。`overrun` 表示超过本题搜索预算。
 - `plans[0].robust` 表示首选通过模拟扰动检查。回放逐次核对药效等级、库存和危险区。实际游戏执行仍需另测。
 
+## 三道外圈题
+
+按[视频分 P](https://www.bilibili.com/video/BV1B24y1e7jd/)的目标在本机水基底独立求解。下列命令只指定药效和等级，收效顺序由搜索器决定。
+
+```powershell
+dotnet "$lab/compound/CompoundSearch.dll" "$lab/maps" 300 6 32 full --fixed-budget --map=Water Charm:1 Curse:1 Explosion:1 Inspiration:1 Levitation:1
+dotnet "$lab/compound/CompoundSearch.dll" "$lab/maps" 300 6 32 full --fixed-budget --map=Water Curse:1 Fear:1 Invisibility:1 Levitation:1 Necromancy:1
+dotnet "$lab/compound/CompoundSearch.dll" "$lab/maps" 300 6 32 full --fixed-budget --map=Water Rejuvenation:3 Luck:2
+```
+
+依次对应 P83、P88、P70。每段的 `RebuildTrials` 和 `RebuildWins` 表示尝试重建的次数和通过复核的降价次数。`RefitWins` 包含 `StitchWins`，后者统计保留中间材料、同时调整两端研磨的成功次数。各段的改进可能被后续路线替换。
+
 ## 贤者之盐最低价挑战
 
 用本机原版配方。每瓶在所有包含所需药效的基底上分别从零搜索，取通过复核的最低价。游戏里仍用当前锅的基底。日盐、月盐按库存标准价计费，不计批量折扣、天赋返还、设备及配方购买费。

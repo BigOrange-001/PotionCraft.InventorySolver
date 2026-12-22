@@ -201,6 +201,9 @@ public sealed class SearchDiagnostics
     public int DeferredEdges { get; internal set; }
     public int RefitTrials { get; internal set; }
     public int RefitWins { get; internal set; }
+    public int StitchWins { get; internal set; }
+    public int RebuildTrials { get; internal set; }
+    public int RebuildWins { get; internal set; }
     public int ReverseWindows { get; internal set; }
     public int ReverseAttempts { get; internal set; }
     public int ReverseWins { get; internal set; }
@@ -340,6 +343,9 @@ public sealed class SearchDiagnostics
         GeometryDepth = Math.Max(GeometryDepth, other.GeometryDepth);
         GeometryIntersections += other.GeometryIntersections;
         GeometryReplays += other.GeometryReplays;
+        StitchWins += other.StitchWins;
+        RebuildTrials += other.RebuildTrials;
+        RebuildWins += other.RebuildWins;
         RefitTrials += other.RefitTrials;
         OrdinaryTours += other.OrdinaryTours;
         FreeMoves += other.FreeMoves;
