@@ -65,6 +65,7 @@ internal sealed partial class ReachabilitySearch
         if (rotate && lane.Index%6==1 && lane.Round>0 && request.AllowVortex && request.World.Map.Vortexes.Count>0)
             jobs.Add(()=>pass.TransitQueue(token));
         if (lane.Index%3==2) jobs.Add(()=>pass.FanQueue(token));
+        if (lane.Index%4==2 && rotate) jobs.Add(pass.DelayTurn);
         if (lane.Index%4==1 && rotate && lane.Round%3!=2) jobs.Add(()=>pass.PlanDirections(false));
         if (lane.Index%4==0 && rotate && lane.Round>0) jobs.Add(()=>pass.PlanDirections(true));
         if (lane.Index%4==3 && rotate) jobs.Add(pass.ReduceSteering);

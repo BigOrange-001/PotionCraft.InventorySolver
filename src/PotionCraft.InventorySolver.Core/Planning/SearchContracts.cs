@@ -283,6 +283,10 @@ public sealed class SearchDiagnostics
     public int OrbitCuts { get; internal set; }
     public int OrbitTrials { get; internal set; }
     public int OrbitWins { get; internal set; }
+    public int DelayChains { get; internal set; }
+    public int DelayAngles { get; internal set; }
+    public int DelayTrials { get; internal set; }
+    public int DelayWins { get; internal set; }
     public int BalanceTests { get; internal set; }
     public int BalanceWins { get; internal set; }
     public int RecastTests { get; internal set; }
@@ -416,6 +420,10 @@ public sealed class SearchDiagnostics
         OrbitCuts+=other.OrbitCuts;
         OrbitTrials+=other.OrbitTrials;
         OrbitWins+=other.OrbitWins;
+        DelayChains+=other.DelayChains;
+        DelayAngles+=other.DelayAngles;
+        DelayTrials+=other.DelayTrials;
+        DelayWins+=other.DelayWins;
         BalanceTests+=other.BalanceTests;
         BalanceWins+=other.BalanceWins;
         RecastTests+=other.RecastTests;

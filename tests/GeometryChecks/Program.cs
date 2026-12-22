@@ -1518,6 +1518,20 @@ if (index >= 0)
     Check(!searching.ChangeApproach(3,8) && searching.ChangeApproach(3,8),"change ranking on stagnation");
 }
 
+{
+    var x=new Point2(1,0);
+    var edgePair=PourRayTrack.FromArc(new List<PourRayTrack.Vertex>{new(default,x,0),new(new(3,0),x,3)});
+    Check(edgePair.NearestPair(edgePair,new(1.2f,2.4f),new(0,1),0,3,.001f,out var t,out var r)
+        && Math.Abs(t-1.2f)<1e-5f && Math.Abs(r-2.4f)<1e-5f,"interior of rotated parallelogram");
+    Check(edgePair.NearestPair(edgePair,new(.97f,1.02f),new(0,1),1,1,.037f,out t,out r)
+        && t==1 && r==1,"nearest clipped corner");
+    Check(!edgePair.NearestPair(edgePair,new(.97f,1.02f),new(0,1),1,1,.035f,out _,out _),"exclude point outside rounded corner");
+    Check(edgePair.NearestPair(edgePair,new(.1f,.01f),new(-1,0),2,2,.02f,out t,out r)
+        && Math.Abs(t-r-.1f)<1e-5f,"collinear reset and final controls");
+    Check(edgePair.NearestPair(PourRayTrack.Zero,new(2.2f,.03f),x,0,0,.04f,out t,out r)
+        && Math.Abs(t-2.2f)<1e-5f && r==0,"degenerate pair");
+}
+
 Console.WriteLine($"PASS {passed} geometry and search checks.");
 
 void Bench(string label, SearchRequest request)
