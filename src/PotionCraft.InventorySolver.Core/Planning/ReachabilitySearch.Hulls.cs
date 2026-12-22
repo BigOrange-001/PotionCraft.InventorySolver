@@ -173,18 +173,33 @@ internal sealed partial class ReachabilitySearch
                         if (a==b || a>0 && a-1!=b && chain[a-1]==chain[a]) continue;
                         if (Stop()) return true;
                         var delta=need+ends[a]+ends[b];
+                        // Some cells are empty when any of the three grinds
+                        // is fixed at a support point. Solve that third control
+                        // jointly on alternate workers before trying pairs.
+                        int c=-1;
+                        if ((id+round+k)%2==1)
+                        {
+                            c=(rng.Next(n)+a+1)%n;
+                            while (c==a || c==b) c=(c+1)%n;
+                            delta+=ends[c];
+                        }
                         var x=Point2.Dot(axis,delta);
                         var y=Point2.Cross(axis,delta);
                         var left=chain[a];
                         var right=chain[b];
-                        if (!left.Track.Overlaps(right.Terminal,x,y,.0001f)) continue;
+                        if (c<0 && !left.Track.Overlaps(right.Terminal,x,y,.0001f)) continue;
                         int tries=0;
                         bool Halt() => ++tries>2200 || attempts>=12;
                         bool won=false;
-                        left.Track.Visit(right.Terminal,x,y,0,(u,v)=>
+                        bool TryValues(float u,float v,float w)
                         {
                             if (v<.015f || ++attempts>12) return attempts>12;
                             var end=_target-delta+left.Path.Full.AtDistance(u)+right.Path.Full.AtDistance(v);
+                            if (c>=0)
+                            {
+                                end+=chain[c].Path.Full.AtDistance(w);
+                                _stats.TripleChains++;
+                            }
                             if (RayGap(end)>.001f) return false;
                             var steps=new RecipeStep[n];
                             int at=0;
@@ -192,7 +207,7 @@ internal sealed partial class ReachabilitySearch
                             {
                                 if (h==b) continue;
                                 var m=chain[h];
-                                steps[at++]=m.Step(m.Path.GrindAtArc(h==a ? u : arcs[h]));
+                                steps[at++]=m.Step(m.Path.GrindAtArc(h==a ? u : h==c ? w : arcs[h]));
                             }
                             bool partial=!right.Path.Definition.IsTeleportation && v<right.Path.Full.Length-.005f;
                             steps[at]=partial ? new RecipeStep(right.Id,right.Path.Definition.Name,1,
@@ -205,6 +220,7 @@ internal sealed partial class ReachabilitySearch
                                 {
                                     Publish();
                                     _stats.HullWins++;
+                                    if (c>=0) _stats.ChainWins++;
                                     won=true;
                                     return true;
                                 }
@@ -217,7 +233,10 @@ internal sealed partial class ReachabilitySearch
                                 }
                             }
                             return false;
-                        },Halt);
+                        }
+                        if (c>=0)
+                            left.Track.VisitTriple(right.Terminal,chain[c].Track,x,y,TryValues,Halt);
+                        else left.Track.Visit(right.Terminal,x,y,0,(u,v)=>TryValues(u,v,0),Halt);
                         if (won || attempts>=12) return false;
                     }
                 }
