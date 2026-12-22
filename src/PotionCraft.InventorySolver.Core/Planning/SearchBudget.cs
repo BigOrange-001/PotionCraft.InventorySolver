@@ -8,16 +8,20 @@ public sealed class SearchBudget
     public const int DefaultSeconds = 20, MaxSeconds = 300, DefaultMemoryMiB = 512;
     public const double SegmentSeconds = 5;
     public SearchBudget(int seconds = DefaultSeconds, bool segmented = true, int memoryMiB = DefaultMemoryMiB,
-        bool enableHybridAStar = false)
+        bool enableHybridAStar = false, bool adaptiveStop = true, int gapPercent = 0)
     {
         Seconds = Math.Clamp(seconds, 1, MaxSeconds);
         Segmented = segmented;
         EnableHybridAStar = enableHybridAStar;
+        AdaptiveStop = adaptiveStop;
+        GapPercent = Math.Clamp(gapPercent, 0, 5);
         MemoryMiB = (Math.Clamp(memoryMiB, 64, 4096) + 32) / 64 * 64;
     }
     public int Seconds { get; }
     public bool Segmented { get; }
     public bool EnableHybridAStar { get; }
+    public bool AdaptiveStop { get; }
+    public int GapPercent { get; }
     public int MemoryMiB { get; }
 
     public SearchOptions Options(int round, double elapsed) => new SearchOptions(

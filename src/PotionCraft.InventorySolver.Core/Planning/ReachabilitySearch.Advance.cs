@@ -132,7 +132,7 @@ internal sealed partial class ReachabilitySearch
             if (travel.Success)
                 return new Prefix(vortex.ExitCenter, Append(parent.Steps, step), parent.Used,
                     parent.Cost, travel.Health, parent.Angle, parent.Depth,parent.Tail);
-            if (_lane.Count>1 && _lane.Index%3==2) return null;
+            if (!_joining && _lane.Count>1 && _lane.Index%3==2) return null;
             var next=ContractSpiral(parent,vortex,flown);
             if (next==null) return null;
             parent=next;

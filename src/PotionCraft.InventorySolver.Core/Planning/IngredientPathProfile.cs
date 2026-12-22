@@ -88,6 +88,7 @@ public sealed class IngredientPathProfile
     public IngredientDefinition Definition { get; }
     public int Stock { get; }
     public Polyline Full { get; }
+    internal float MaxTravel => _cached.Values.Aggregate(_default.Length, (longest, path) => Math.Max(longest, path.Length));
     public bool HasCacheDifference { get; }
     public IReadOnlyList<GrindTemplate> Templates { get; }
     public float GrindAtArc(float arc) => Math.Max(0, Math.Min(1, (arc / Math.Max(0.00001f, Full.Length) - Definition.UngroundFraction) /

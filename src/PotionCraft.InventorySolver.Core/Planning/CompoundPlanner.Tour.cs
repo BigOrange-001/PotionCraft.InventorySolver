@@ -1,0 +1,628 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using PotionCraftInventorySolver.Core.Geometry;
+using PotionCraftInventorySolver.Core.Model;
+using PotionCraftInventorySolver.Core.Simulation;
+
+namespace PotionCraftInventorySolver.Core.Planning;
+
+public static partial class CompoundPlanner
+{
+    // Search complete orders. A leg starts at a set of actual handoffs,
+    // including any paid suffix, not at the center of the previous effect.
+    internal sealed partial class EffectTour
+    {
+        private readonly SearchRequest _request;
+        private readonly SearchOptions _options;
+        private readonly WorldSnapshot _world;
+        private readonly Point2 _home;
+        private readonly float _angle, _reserve;
+        private readonly CancellationToken _token;
+        private readonly Material[] _stock;
+        private readonly double _rate;
+        private readonly VortexDefinition[] _gates;
+        // Equal visited sets can share a prefix ending on the same effect.
+        // Keep the whole state (including the paid tail and stock history).
+        // Workers read a stable generation and merge only between batches.
+        internal sealed class Cache
+        {
+            internal readonly Dictionary<EffectGoal, ObstaclePotential> Fields = new();
+            internal readonly Dictionary<(int, int), List<Stop>> Bank = new();
+        }
+        private readonly Cache _cache;
+        private readonly Dictionary<EffectGoal, int> _bits;
+        internal sealed class Material
+        {
+            internal readonly InventoryEntry Item;
+            internal readonly IngredientPathProfile Profile;
+            internal Material(InventoryEntry item, IngredientDefinition definition)
+            {
+                Item = item;
+                Profile = IngredientPathProfile.For(definition, item.Count);
+            }
+        }
+
+        internal sealed class Stop
+        {
+            internal readonly Point2 At;
+            internal readonly float Health;
+            internal readonly double Cost;
+            internal readonly int Count;
+            internal readonly RecipeStep? Step;
+            internal readonly Stop? Parent;
+            internal readonly Polyline? Tail;
+            internal Stop(Point2 at, float hp, Stop? parent = null, RecipeStep? step = null,
+                double price = 0, Polyline? tail = null)
+            {
+                At = at; Health = hp; Parent = parent; Step = step;
+                Count = (parent?.Count ?? 0) + (step?.Action == RecipeAction.Ingredient ? 1 : 0);
+                Cost = (parent?.Cost ?? 0) + price;
+                Tail = tail;
+            }
+
+            internal bool Available(Material m)
+            {
+                var left = m.Item.Count;
+                if (left > Count) return true;
+                for (var s = this; s != null; s = s.Parent)
+                    if (s.Step?.Action == RecipeAction.Ingredient && s.Step.IngredientId == m.Item.Id && --left == 0)
+                        return false;
+                return true;
+            }
+
+            internal RecipeStep[] Steps()
+            {
+                var list = new List<RecipeStep>();
+                for (var s = this; s?.Step != null; s = s.Parent) list.Add(s.Step);
+                list.Reverse();
+                return list.ToArray();
+            }
+        }
+
+        internal EffectTour(SearchRequest request, SearchOptions options, OrderConstraints rules, CancellationToken token, Cache cache)
+        {
+            _cache = cache;
+            _request = request; _options = options; _token = token;
+            _bits = request.Compound!.Goals.Select((g, i) => (g, bit:1 << i)).ToDictionary(x => x.g, x => x.bit);
+            _world = request.World;
+            _home = _world.BasePosition;
+            _angle = request.Snapshot.Brew!.Angle;
+            _reserve = request.SafeOnly ? ReachabilitySearch.HealthReserve(_world.Physics) : 0;
+            var entries = request.Snapshot.Inventory.Where(i => i.IsIngredient && i.Count > 0 &&
+                !rules.Forbidden(i.Id) && i.PriceKnown && i.BasePrice > 0).ToDictionary(i => i.Id);
+            _stock = _world.Ingredients.Where(d => entries.ContainsKey(d.Id))
+                .Select(d => new Material(entries[d.Id], d)).OrderBy(m => m.Item.BasePrice).ToArray();
+            _rate = _stock.Select(m => m.Item.BasePrice / Math.Max(.001, m.Profile.MaxTravel * 1.001 + .02)).DefaultIfEmpty().Min();
+            _gates = request.AllowVortex ? _world.Map.Vortexes.ToArray() : Array.Empty<VortexDefinition>();
+        }
+
+        private Point2 ClosestPour(Point2 p, Point2 target)
+        {
+            var delta = _home - p;
+            return p + delta * Math.Clamp(Point2.Dot(target - p, delta) / Math.Max(.000001f, Point2.Dot(delta, delta)), 0, 1);
+        }
+
+        private float Gap(Point2 p, Point2 target) => ClosestPour(p, target).DistanceTo(target);
+
+        // A pour is a contraction about home. Before the first portal,
+        // any endpoint is a point on the inward segment plus displacements
+        // whose combined length cannot exceed paid travel. Grant free travel
+        // after that first portal. Subtract both contact radii at each leg.
+        private double[] Bounds(EffectGoal[] order, out double estimate)
+        {
+            var lower = new double[order.Length + 1];
+            estimate = 0;
+            for (int i = order.Length - 1; i >= 0; --i)
+            {
+                var p = i == 0 ? _request.Snapshot.Brew!.Position : order[i-1].Target.Position;
+                var r = i == 0 ? 0 : order[i-1].Radius + _world.Physics.Offset.Length;
+                var target = order[i].Target.Position;
+                var direct = Gap(p, target) - order[i].Radius - _world.Physics.Offset.Length;
+                var floor = direct;
+                foreach (var g in _gates)
+                {
+                    float entry = Gap(p, g.ColliderCenter) - g.ColliderRadius - _world.Physics.Radius - _world.Physics.Offset.Length;
+                    floor = Math.Min(floor, entry);
+                    direct = Math.Min(direct, Math.Max(0, entry) + Gap(g.ExitCenter, target) + 2);
+                }
+                lower[i] = lower[i+1] + _rate * Math.Max(0, floor - r - .03);
+                estimate += Math.Max(0, direct - r);
+            }
+            return lower;
+        }
+
+        internal long Run(List<EffectGoal[]> paths, int round, ParallelOptions parallel, Func<bool> expired,
+            Func<double> ceiling, Func<RecipeStep[],bool> submit, SearchDiagnostics stats)
+        {
+            if (_stock.Length == 0) return 0;
+            var orders = paths.Select(order => {
+                var floor = Bounds(order, out var estimate);
+                return (order, floor, estimate);
+            }).OrderBy(o => o.estimate).ToArray();
+            long expanded = 0;
+            var counts = new int[paths[0].Length + 1];
+            int lanes = Math.Min(_options.Workers, Math.Max(1, _options.MemoryMiB / 8));
+            if (_options.BudgetSeconds > 1 && _options.MemoryMiB >= 128)
+            {
+                var grid = ObstaclePotentialCache.GetOrBuildGrid(_world, broadClearance:true);
+                Parallel.ForEach(paths[0].Where(g => !_cache.Fields.ContainsKey(g)).ToArray(), parallel, goal =>
+                {
+                    var field = ObstaclePotential.Build(_world.Map, _world.Physics, _request.Snapshot.Brew!.Position,
+                        goal.Target.Position, _home, _world.SpatialIndex, !_request.AllowVortex,
+                        _token.ThrowIfCancellationRequested, expired, grid);
+                    if (field.Complete) lock (_cache.Fields) _cache.Fields[goal] = field;
+                });
+            }
+            for (int batch = 0; !expired(); batch++)
+            {
+                var limit = ceiling();
+                var hits = new List<Stop>[lanes];
+                var workers = new LegSearch[lanes];
+                var used = 0;
+                Parallel.For(0, lanes, parallel, i =>
+                {
+                    var ticket = batch * lanes + i;
+                    // Periodically search the low-price orders independently.
+                    // A cheap arrival can be crowded out by fast crystal moves
+                    // or by an earlier cached prefix with no easy way out.
+                    bool frugal = round % 3 == 1;
+                    int pass = (frugal ? round / 3 : round % 4) + ticket / orders.Length;
+                    // Mix cheap, exploratory and long-stride searches early.
+                    int phase = frugal ? round / 3 : round;
+                    var index = (ticket + 7 * phase) % orders.Length;
+                    var job = orders[index];
+                    // Revisit a promising penultimate state even if this
+                    // order would otherwise come late in the next slice.
+                    if (!frugal && ticket % 4 == 3 && (round > 0 || batch >= 2))
+                    {
+                        for (int offset = 0; offset < orders.Length; ++offset)
+                        {
+                            var candidate = orders[(index+offset) % orders.Length];
+                            var order = candidate.order;
+                            int mask = 0;
+                            for (int k = 0; k < order.Length-1; ++k) mask |= _bits[order[k]];
+                            if (!_cache.Bank.ContainsKey((mask, _bits[order[^2]]))) continue;
+                            job = candidate;
+                            break;
+                        }
+                    }
+                    if (job.floor[0] > limit || expired()) return;
+                    var search = workers[i] = new LegSearch(this, expired, pass, ticket + (frugal ? 13 : 16) * phase, limit, frugal);
+                    hits[i] = search.Follow(job.order, job.floor);
+                    Interlocked.Increment(ref counts[search.Reached]);
+                    Interlocked.Add(ref expanded, search.Expanded);
+                    Interlocked.Increment(ref used);
+                });
+                if (used == 0)
+                {
+                    if ((batch + 1) * lanes >= orders.Length) break;
+                    continue;
+                }
+                foreach (var worker in workers)
+                {
+                    if (worker == null) continue;
+                    foreach (var (key, point) in worker.Saved)
+                    {
+                        if (!_cache.Bank.TryGetValue(key, out var stops)) _cache.Bank[key] = stops = new List<Stop>();
+                        var at = point.At + (point.Tail?.End ?? default);
+                        var twin = stops.FindIndex(s => s.At.DistanceTo(point.At) < .2f &&
+                            Math.Abs(s.Health - point.Health) < .1f &&
+                            (s.At + (s.Tail?.End ?? default)).DistanceTo(at) < .2f);
+                        if (twin >= 0 && stops[twin].Cost <= point.Cost) continue;
+                        if (twin >= 0) stops.RemoveAt(twin);
+                        stops.Add(point);
+                        stops.Sort((a, b) => a.Cost.CompareTo(b.Cost));
+                        if (stops.Count > 8) stops.RemoveAt(8);
+                    }
+                }
+                stats.GeometryLanes = Math.Max(stats.GeometryLanes, used);
+                stats.PeakWorkers = Math.Max(stats.PeakWorkers, used);
+                foreach (var hit in hits.Where(h => h != null).SelectMany(h => h).OrderBy(h => h.Cost))
+                {
+                    if (expired()) break;
+                    if (hit.Cost > ceiling() + .000001) break;
+                    var steps = hit.Steps();
+                    var trace = new List<RecipeStep>();
+                    var plan = new RecipePlan(_request.Snapshot.Sequence, _request.Target.Id, steps, "", 1);
+                    stats.GeometryReplays++;
+                    if (!RecipeReplay.Run(_request, plan, trace:trace, correctFinalPour:false).Success) continue;
+                    if (submit(trace.ToArray())) break;
+                }
+            }
+            stats.GeometryPrefixes += expanded;
+            stats.TourDepths = counts;
+            return expanded;
+        }
+
+        private sealed class LegSearch
+        {
+            private readonly EffectTour _tour;
+            private readonly BrewingSimulator _sim;
+            private readonly Func<bool> _expired;
+            private readonly double _limit, _weight;
+            private readonly int _width, _seed;
+            private readonly bool _stride, _frugal;
+            private readonly float _angle, _reserve;
+            private readonly WorldSnapshot _world;
+            private readonly Point2 _home;
+            internal long Expanded;
+            internal int Reached;
+            internal readonly List<((int, int), Stop)> Saved = new();
+
+            internal LegSearch(EffectTour tour, Func<bool> expired, int pass, int seed, double limit, bool frugal)
+            {
+                _tour = tour; _expired = expired; _seed = seed;
+                _frugal = frugal;
+                _stride = !frugal && seed % 4 == 3;
+                _limit = limit; _angle = tour._angle;
+                _reserve = frugal ? tour._reserve : tour._request.SafeOnly ? Math.Max(tour._reserve, (seed % 4) * .035f) : 0;
+                _home = tour._home; _world = tour._world;
+                _width = Math.Min(26, 7 + pass * (frugal ? 4 : 3) + (seed % 3) * 2);
+                _weight = (seed % 5) switch { 0 => 2.3, 1 => 3.7, 2 => 1.85, 3 => 6.5, _ => 2.7 };
+                _sim = new BrewingSimulator(_world.Map, _world.Physics, tour._token, tour._request.AllowVortex,
+                    _world.SpatialIndex, false);
+            }
+
+            internal List<Stop> Follow(EffectGoal[] order, double[] floor)
+            {
+                var brew = _tour._request.Snapshot.Brew!;
+                var layer = new List<Stop> { new Stop(brew.Position, brew.Health) };
+                var mask = 0;
+                int begin = 0;
+                if (_stride)
+                {
+                    for (int i = 0; i < order.Length - 1; ++i) mask |= _tour._bits[order[i]];
+                    if (_tour._cache.Bank.TryGetValue((mask,_tour._bits[order[^2]]),out var known))
+                    {
+                        begin = Reached = order.Length - 1;
+                        layer = new List<Stop>(known);
+                    }
+                    else mask = 0;
+                }
+                for (int i = begin; i < order.Length; i++)
+                {
+                    if (_expired()) return new List<Stop>();
+                    var next = i + 1 < order.Length ? order[i + 1] : null;
+                    int bit = _tour._bits[order[i]];
+                    mask |= bit;
+                    _tour._cache.Bank.TryGetValue((mask,bit), out var shared);
+                    if (_frugal || _seed % 4 == 0) shared = null;
+                    if (shared != null && _seed % 3 == 1 && next != null)
+                    {
+                        layer = new List<Stop>(shared);
+                        continue;
+                    }
+                    if (layer.Count > 0) layer = Leg(layer, order[i], next, floor[i+1]);
+                    if (layer.Count > 0 && next != null && _tour._options.MemoryMiB >= 128)
+                    {
+                        // The short screen prevents a fragile first crossing
+                        // from spoiling every permutation that reuses it.
+                        var start = _tour._request;
+                        var query = new SearchRequest(_world, start.Snapshot, order[0].Target, order[0].Radius,
+                            Polyline.Empty, start.RotatePathOnPour, false, start.Revision, allowVortex:start.AllowVortex,
+                            maxTargetTier:1, compound:new CompoundSpec(order.Take(i + 1)));
+                        var probe = start.SafeOnly ? _sim.WithSpoonFrames(30,.35f) : _sim;
+                        var other = _sim.WithRenderCadence(30, .7f);
+                        int saved = 0;
+                        foreach (var s in layer.OrderBy(p => p.Cost).Take(4))
+                        {
+                            var plan = new RecipePlan(start.Snapshot.Sequence, query.Target.Id, s.Steps(), "", 1);
+                            var replay = RecipeReplay.Run(query, plan, simulator:probe, correctFinalPour:false);
+                            if (!replay.Success || replay.MinimumHealth <= _tour._reserve) continue;
+                            if (start.SafeOnly)
+                            {
+                                var test = RecipeReplay.Run(query, plan, simulator:other, correctFinalPour:false);
+                                if (!test.Success || test.MinimumHealth <= _tour._reserve) continue;
+                            }
+                            Saved.Add(((mask,bit),s));
+                            if (++saved >= 2) break;
+                        }
+                    }
+                    if (shared != null && next != null) layer.AddRange(shared);
+                    if (layer.Count != 0) Reached = i + 1;
+                }
+                return layer;
+            }
+
+            private Stop? Pour(Stop p, Point2 end)
+            {
+                var distance = p.At.DistanceTo(end);
+                if (distance < .01f) return null;
+                var move = _sim.Pour(p.At, end, _home, _angle, _world.BaseAngle, _world.PourDegreesPerUnit, p.Health, out _);
+                if (!move.Success || move.Minimum <= _reserve) return null;
+                return new Stop(end, move.Health, p, new RecipeStep("base:" + _tour._request.Snapshot.BaseId,
+                    "倒基底液", 0, "加水到标记处", end, RecipeAction.Pour, _angle, distance, false), tail:p.Tail);
+            }
+
+            private Stop? Travel(Stop p, Material? m, float grind = 1, float stop = -1)
+            {
+                Expanded++;
+                var path = m == null ? p.Tail! : m.Profile.AtGrind(grind);
+                bool partial = stop > 0 && stop < path.Length - .002f;
+                bool crystal = m?.Profile.Definition.IsTeleportation == true;
+                float hp;
+                Point2 at;
+                if (crystal)
+                {
+                    if (partial) return null;
+                    var flight = _sim.Teleport(p.At, path, _angle, p.Health);
+                    at = p.At + path.End;
+                    hp = flight.Health;
+                    if (!flight.Success || flight.Minimum <= _reserve || !_sim.InitialPositionAllowed(at)) return null;
+                }
+                else
+                {
+                    var step = RecipeReplay.Stir(_world.Physics, _sim, p.At, partial ? path.Prefix(stop) : path,
+                        _angle, p.Health, null);
+                    if (!step.Success || step.Minimum <= _reserve) return null;
+                    at = step.EndPosition;
+                    hp = step.Health;
+                }
+                var tail = partial ? path.TailRelative(stop) : null;
+                var action = new RecipeStep(m?.Item.Id ?? "", m?.Item.Name ?? "沿余路搅拌", m == null ? 0 : grind,
+                    partial ? "搅到标记处，保留余路" : "冷锅搅到底", at, m == null ? RecipeAction.Stir : RecipeAction.Ingredient,
+                    _angle, partial ? stop : path.Length, !partial, isTeleportation:crystal);
+                return new Stop(at, hp, p, action, m?.Item.BasePrice ?? 0, tail);
+            }
+
+            private readonly struct Move
+            {
+                internal readonly Stop Parent;
+                internal readonly Material Item;
+                internal readonly float Grind;
+                internal readonly Point2 End;
+                internal readonly double Rank;
+                internal Move(Stop p, Material m, float grind, Point2 end, double rank)
+                { Parent = p; Item = m; Grind = grind; End = end; Rank = rank; }
+            }
+
+            private List<Stop> Leg(List<Stop> incoming, EffectGoal goal, EffectGoal? next, double remaining)
+            {
+                var target = goal.Target.Position;
+                var aim = AimRadius(_world, goal, _angle, out var outer);
+                var inner = Math.Max(0, 2 * aim - outer);
+                var radius = Math.Min(outer - .045f, aim + .08f);
+                var hits = new List<Stop>();
+                var fringe = new List<Stop>();
+                var moves = new List<Move>();
+                var seen = new Dictionary<(int,int), double>();
+                _tour._cache.Fields.TryGetValue(goal, out var field);
+                if (_stride || _frugal || _seed % 3 != 2) field = null;
+                var gates = _tour._gates.Where(g => _tour.Gap(g.ExitCenter, target) + 2 < _tour.Gap(g.EntryCenter, target))
+                    .OrderBy(g => _tour.Gap(g.ExitCenter, target)).Take(5).ToArray();
+
+                double Distance(Point2 p)
+                {
+                    // A radial pull can be lethal through the outer wall.
+                    // On escape lanes charge real distance until a safe
+                    // inward move actually succeeds. A projected endpoint
+                    // alone makes every point on a blocked ray look close.
+                    if (_stride) return p.DistanceTo(target);
+                    double gap = _tour.Gap(p, target);
+                    if (field != null)
+                    {
+                        var walk = field.DistanceAt(p, .45f);
+                        if (float.IsFinite(walk)) return .8 * walk + .2 * gap;
+                    }
+                    foreach (var gate in gates)
+                        gap = Math.Min(gap, p.DistanceTo(gate.EntryCenter) + _tour.Gap(gate.ExitCenter, target) + 1);
+                    return gap;
+                }
+
+                bool escape = !_frugal && (_stride || _seed % 4 == 1 || _seed % 5 == 3);
+                double Rank(Stop p) => (escape ? .12 : 1) * p.Cost + _weight * Distance(p.At) + (1 - p.Health) * 4;
+                double Future(Stop p)
+                {
+                    if (next == null) return p.Cost;
+                    var end = p.At + (p.Tail?.End ?? default);
+                    return p.Cost + 1.65 * _tour.Gap(end, next.Target.Position) + (1 - p.Health) * (_frugal ? 3 : 9);
+                }
+
+                bool Collect(Stop? p)
+                {
+                    if (p == null || p.Cost + remaining - (p.Tail?.Length ?? 0) * _tour._rate > _limit + .00001) return false;
+                    var d = p.At.DistanceTo(target);
+                    if (d < inner + .025f || d > outer - .025f || _sim.TouchingVortex(p.At, _angle) != null ||
+                        _world.Tiers.Tier(d, TierRules.DeltaAngle(_angle, goal.Target.Rotation),
+                            (p.At + _world.Physics.Offset.Rotate(_angle)).DistanceTo(target) <= goal.Radius ? float.PositiveInfinity : -1) != 1)
+                        return false;
+                    hits.Add(new Stop(p.At, p.Health, p, new RecipeStep("effect:" + goal.Target.EffectId,
+                        "拉风箱收集 " + goal.Target.Name + " I", 0, "确认等级后拉风箱，待冷却再继续",
+                        p.At, RecipeAction.Collect, _angle, amount:1), tail:p.Tail));
+                    return true;
+                }
+
+                void Contact(Stop p)
+                {
+                    Collect(p);
+                    var v = _home - p.At;
+                    if (v.Length < .025f) return;
+                    var unit = v / v.Length;
+                    var offset = target - p.At;
+                    var normal = Point2.Cross(unit, offset);
+                    var disc = radius * radius - normal * normal;
+                    if (disc < 0) return;
+                    var mid = Point2.Dot(unit, offset);
+                    float half = MathF.Sqrt(disc);
+                    foreach (var s in new[] { mid - half, mid + half })
+                        if (s > .025f && s <= v.Length) Collect(Pour(p, p.At + unit * s));
+                }
+
+                // Both stops can be valuable. The shorter grind pays for
+                // no tail, the longer one can cross another region for free.
+                void Split(Stop p, Material? item)
+                {
+                    var path = item == null ? p.Tail! : item.Profile.Full;
+                    var delta = target - p.At;
+                    if (path.Bounds.Expand(radius).Contains(delta))
+                        ReachabilitySearch.InsideDisk(path, delta, radius, .015f, path.Length, arc =>
+                        {
+                            if ((path.AtDistance(arc)-delta).Length < inner + .04f) return false;
+                            bool hit = false;
+                            if (item != null && arc >= path.Length * item.Profile.Definition.UngroundFraction)
+                                hit = Collect(Travel(p, item, item.Profile.GrindAtArc(arc)));
+                            if (item == null || !item.Profile.Definition.IsTeleportation && (next != null || !hit))
+                                hit |= Collect(Travel(p, item, stop:arc));
+                            return hit;
+                        });
+                }
+
+                void Handoff(Stop p)
+                {
+                    Contact(p);
+                    if (p.Tail == null) { fringe.Add(p); return; }
+                    Split(p, null);
+                    Portals(p, null, fringe);
+                    var end = Travel(p, null);
+                    if (end != null) { Contact(end); fringe.Add(end); }
+                }
+
+                foreach (var p in incoming)
+                {
+                    Handoff(p);
+                    var projection = _tour.ClosestPour(p.At, target);
+                    if (projection.DistanceTo(_home) > .1f && Pour(p, projection) is { } projected) Handoff(projected);
+                    if (Pour(p, _home) is { } reset) Handoff(reset);
+                    if (p.At.DistanceTo(_home) > 2 && Pour(p, (p.At + _home) * .5f) is { } half) Handoff(half);
+                }
+
+                // The portal entry can precede even the shortest grind.
+                // Heat at the entry, translate the unspent suffix to the
+                // exit, and replay it before buying another ingredient.
+                void Portals(Stop p, Material? m, List<Stop> arrivals)
+                {
+                    if (gates.Length == 0 || m?.Profile.Definition.IsTeleportation == true) return;
+                    var path = m == null ? p.Tail! : m.Profile.Full;
+                    foreach (var g in gates)
+                    {
+                        var center = g.ColliderCenter - p.At - _world.Physics.Offset.Rotate(_angle);
+                        float reach = g.ColliderRadius + _world.Physics.Radius - .16f;
+                        if (!path.Bounds.Expand(reach).Contains(center) ||
+                            _tour.Gap(g.ExitCenter,target) + 3 > _tour.Gap(p.At,target)) continue;
+                        ReachabilitySearch.InsideDisk(path, center, reach, .02f, path.Length, arc =>
+                        {
+                            var start = Travel(p, m, stop:arc);
+                            if (start == null || _sim.TouchingVortex(start.At, _angle, 0) != g) return false;
+                            var spin = _sim.SimulateVortex(g, start.At, _angle, start.Health, .45f, out _);
+                            if (!spin.Success || spin.Minimum <= _reserve) return false;
+                            var exit = new Stop(g.ExitCenter, spin.Health, start, new RecipeStep("vortex:" + g.Id,
+                                "漩涡传送", 0, "加热至传送，冷却后继续", g.ExitCenter, RecipeAction.Vortex,
+                                _angle, targetHeat:.45f), tail:start.Tail);
+                            if (exit.Tail != null) Split(exit, null);
+                            var result = exit.Tail == null ? exit : Travel(exit, null);
+                            if (result == null) return false;
+                            Contact(result);
+                            arrivals.Add(result);
+                            return true;
+                        });
+                    }
+                }
+
+                int steps = Math.Min(_tour._options.MaxIngredients, 12 + (int)(fringe.Select(p => _stride ?
+                    p.At.DistanceTo(target) : _tour.Gap(p.At, target))
+                    .DefaultIfEmpty(0).Min() / 2.6));
+                int first = -1;
+                for (int depth = 0; depth < steps && fringe.Count != 0; depth++)
+                {
+                    if (_expired()) break;
+                    if (hits.Count != 0 && first < 0) first = depth;
+                    if (first >= 0 && depth > first + (_seed % 2)) break;
+                    var chosen = new HashSet<(int,int)>();
+                    var arrivals = new List<Stop>();
+                    moves.Clear();
+                    foreach (var p in fringe.OrderBy(Rank))
+                    {
+                        if (p.Count >= steps || !chosen.Add(Cell(p.At, .55f))) continue;
+                        if (chosen.Count > _width || _expired()) break;
+                        var before = _tour.ClosestPour(p.At, target);
+                        if (depth > 0 && before.DistanceTo(p.At) > 2)
+                        {
+                            var pull = _stride ? p.At + (before-p.At) * (.25f + ((_seed + depth) % 7)*.125f) : before;
+                            if ((_frugal || !seen.ContainsKey(Cell(pull,1.4f))) && Pour(p, pull) is { } inward)
+                            {
+                                arrivals.Add(inward);
+                                if (!_frugal) seen[Cell(pull,1.4f)] = p.Cost;
+                            }
+                        }
+                        foreach (var m in _tour._stock)
+                        {
+                            var price = p.Cost + m.Item.BasePrice;
+                            if (price > _limit + .000001) break;
+                            if (!p.Available(m)) continue;
+                            Split(p, m);
+                            if (arrivals.Count < _width) Portals(p, m, arrivals);
+                            void Add(float grind)
+                            {
+                                var end = p.At + m.Profile.EndAtGrind(grind);
+                                var cell = Cell(end, 1.4f);
+                                if (seen.TryGetValue(cell, out var old) && old <= price) return;
+                                var distance = Distance(end);
+                                var priority = (escape ? .02 : 1) * p.Cost + m.Item.BasePrice + _weight * distance;
+                                // Occasionally pursue reach before price, e.g. crossing
+                                // a narrow barrier with a crystal rather than stalling.
+                                if (escape && m.Profile.Definition.IsTeleportation)
+                                    priority -= (_seed % 5 == 3 ? .90 : .84) * m.Item.BasePrice;
+                                if (escape) priority += (1 - p.Health) * 12;
+                                if (_frugal && _seed % 5 == 3 && m.Profile.Definition.IsTeleportation)
+                                    priority -= .84 * m.Item.BasePrice;
+                                if (_stride)
+                                    priority = distance * 6 + Math.Min(m.Item.BasePrice, 14) + 5 * (1 - p.Health);
+                                moves.Add(new Move(p, m, grind, end, priority));
+                            }
+                            Add(1);
+                            Add((_seed % 4) * .21f);
+                            if (_stride && m.Profile.Definition.IsTeleportation) Add((_seed % 11) * .05f);
+                        }
+                    }
+                    moves.Sort((a,b) => a.Rank.CompareTo(b.Rank));
+                    chosen.Clear();
+                    if (!_frugal && hits.Count == 0 && (_seed % 2 == 0 || depth > 3))
+                    {
+                        // Keep a separate far-reaching escape from a cheap
+                        // but blocked corridor. Still charge its actual price.
+                        foreach (var jump in moves.Where(m => m.Item.Profile.Definition.IsTeleportation)
+                            .OrderBy(m => _tour.Gap(m.End,target) + .007 * (m.Item.Item.BasePrice + m.Parent.Cost)).Take(10))
+                        {
+                            if (chosen.Count >= 2) break;
+                            var cell = Cell(jump.End, .75f);
+                            if (chosen.Contains(cell)) continue;
+                            var at = Travel(jump.Parent, jump.Item, jump.Grind);
+                            if (at == null) continue;
+                            chosen.Add(cell);
+                            Contact(at);
+                            arrivals.Add(at);
+                        }
+                    }
+                    int trials = 0;
+                    foreach (var move in moves)
+                    {
+                        if (chosen.Count >= _width || _expired() || !_frugal && ++trials > _width * 30) break;
+                        var cell = Cell(move.End, .75f);
+                        if (chosen.Contains(cell)) continue;
+                        var at = Travel(move.Parent, move.Item, move.Grind);
+                        if (at == null) continue;
+                        chosen.Add(cell);
+                        seen[Cell(at.At, 1.4f)] = at.Cost;
+                        Contact(at);
+                        arrivals.Add(at);
+                    }
+                    fringe = arrivals;
+                }
+
+                var diverse = new HashSet<(int,int,int,int)>();
+                return hits.OrderBy(Future).Where(s =>
+                {
+                    var (x,y) = Cell(s.At, 2);
+                    var (u,v) = Cell(s.At + (s.Tail?.End ?? default), 2);
+                    return diverse.Add((x,y,u,v));
+                }).Take(next == null ? 3 : _width).ToList();
+            }
+
+            private static (int,int) Cell(Point2 point, float scale) =>
+                ((int)Math.Round(point.X * scale), (int)Math.Round(point.Y * scale));
+        }
+    }
+}

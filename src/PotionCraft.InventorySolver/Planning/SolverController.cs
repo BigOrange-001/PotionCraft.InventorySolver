@@ -30,6 +30,7 @@ internal sealed partial class SolverController : IDisposable
     private bool _searching;
     private CompletedSearch? _preview;
     private SearchBudget _budget = new SearchBudget();
+    private SearchConvergence _convergence = new SearchConvergence();
     private long _lastProgress;
     private string _checkpointNote = "";
     private CompletedSearch? _fallback;
@@ -175,6 +176,7 @@ internal sealed partial class SolverController : IDisposable
         { panel.SetSolverStatus(SolverStatus.Unsupported, reason); return; }
         _round = more ? Math.Min(_round + 1, 3) : 0;
         _budget = panel.Budget;
+        _convergence = new SearchConvergence();
         _segment = 1; _lastProgress = -100; _checkpointNote = ""; _fallback = _preview = null;
         _lastExpanded = -1; _stalledSegments = 0;
         _session.SetDeadline(_budget.Seconds - _elapsed.Elapsed.TotalSeconds);
@@ -265,7 +267,9 @@ internal sealed partial class SolverController : IDisposable
             if (completed.Request.AllowVortex)
                 _log($"[Vortex] full={statsNow.VortexSimulations}, cached={statsNow.VortexCacheHits}, pruned={statsNow.VortexPruned}");
             if (statsNow.GeometryMilliseconds > 0)
-                _log(FormattableString.Invariant($"[Geometry] ms={statsNow.GeometryMilliseconds:F2} solved={statsNow.GeometrySolved} timeout={statsNow.GeometryTimedOut} depth={statsNow.GeometryDepth} joins={statsNow.GeometryIntersections} replays={statsNow.GeometryReplays}"));
+                _log(FormattableString.Invariant($"[Geometry] ms={statsNow.GeometryMilliseconds:F2} solved={statsNow.GeometrySolved} timeout={statsNow.GeometryTimedOut} depth={statsNow.GeometryDepth} joins={statsNow.GeometryIntersections} replays={statsNow.GeometryReplays} frontOffers={statsNow.JoinOffers} frontHits={statsNow.JoinHits}"));
+            if (verified != null)
+                _log(FormattableString.Invariant($"[Search] approved tier={verified.Plan.PredictedTier} cost={verified.Plan.MaterialCost?.Added:F2} ingredients={verified.Plan.IngredientCount} minimumHealth={verified.Plan.MinimumHealth:F4}"));
         }
         var rejected = verified == null && result.Candidates.Count > 0;
         var status = verified != null ? PlanSummary.Status(verified.Plan) : result.Status;
@@ -273,9 +277,16 @@ internal sealed partial class SolverController : IDisposable
         // relaunch identical searches for the full five minutes in that case.
         _stalledSegments = result.Seconds < .15 && result.Expanded == _lastExpanded ? _stalledSegments + 1 : 0;
         _lastExpanded = result.Expanded;
-        if (!final && _stalledSegments < 3 && !_session.DeadlineReached &&
+        var advance = !final && _stalledSegments < 3 && !_session.DeadlineReached &&
             _budget.ShouldAdvance(_elapsed.Elapsed.TotalSeconds, status, rejected, statsNow?.DeferredEdges ?? 0,
-                statsNow?.GeometryTimedOut==true))
+                statsNow?.GeometryTimedOut==true);
+        if (advance && _convergence.Observe(_budget, validation, verified?.Plan))
+        {
+            _checkpointNote += "  ·  " + _convergence.Reason;
+            _log("[Search] " + _convergence.Reason);
+            advance = false;
+        }
+        if (advance)
         {
             var next = Math.Min(_round + 1, 3);
             if (_session.TryContinue(completed.Request, _budget.Options(next, _elapsed.Elapsed.TotalSeconds)))

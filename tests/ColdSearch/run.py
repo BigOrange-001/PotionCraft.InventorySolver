@@ -28,6 +28,7 @@ def main():
     parser.add_argument("--workers", type=int, default=20)
     parser.add_argument("--memory", type=int, default=4096)
     parser.add_argument("--segmented", action="store_true")
+    parser.add_argument("--fixed-budget", action="store_true", help="disable adaptive early stopping for comparisons")
     parser.add_argument("--no-vortex", action="store_true")
     parser.add_argument("--only", nargs="+", help="Water/Healing or Oil (whole map)")
     args = parser.parse_args()
@@ -52,7 +53,7 @@ def main():
         started = time.monotonic()
         cmd = ["dotnet", str(dll), str(args.maps.resolve()), m, effect, str(args.tier),
                args.stock, str(args.seconds), str(args.workers), args.mode,
-               str(not args.no_vortex), str(args.memory), str(args.segmented)]
+               str(not args.no_vortex), str(args.memory), str(args.segmented), "fixed" if args.fixed_budget else "adaptive"]
         try:
             job = subprocess.run(cmd, capture_output=True, cwd=dll.parent, timeout=min(MAX_WORKER_SECONDS, args.seconds + 20))
             if job.returncode:

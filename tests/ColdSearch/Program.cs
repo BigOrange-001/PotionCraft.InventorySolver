@@ -27,7 +27,10 @@ var startCpu = process.TotalProcessorTime;
 var startAllocated=GC.GetTotalAllocatedBytes();
 var startPause=GC.GetTotalPauseDuration();
 var engine = new CooperativeSearchEngine(routes: null);
-var budget = new SearchBudget((int)seconds,segmented,memory);
+SearchCandidate? firstCandidate = null;
+engine.FirstSolution = (_, candidate) => firstCandidate ??= candidate;
+var budget = new SearchBudget((int)seconds,segmented,memory,adaptiveStop:args.ElementAtOrDefault(11) != "fixed");
+var progress = new SearchConvergence();
 var opts = segmented ? budget.Options(0,0) : new SearchOptions(seconds, beamWidth:192, maxIngredients:budget.Options(0,0).MaxIngredients, workers:workers,
     memoryMiB:memory, enableReachability:true, enableHybridAStar:false);
 var watch = Stopwatch.StartNew();
@@ -42,8 +45,11 @@ while (true)
     var d = result.Diagnostics;
     if (d?.FirstGoalSeconds is { } first) firstGoal ??= start + first;
     var goals=result.Candidates.Select(c=>c.Plan).Where(p=>p.MeetsOrder && p.PredictedTier==tier).ToArray();
-    slices.Add(new { start, now, d?.GeometryWorkerSeconds, opts.MaxIngredients, d?.CheckpointStates,d?.GeometryPrefixes,
-        d?.GeometryDepth,d?.RefitTrials,d?.RefitWins,d?.DeferredEdges,d?.MemoryLimited,
+    var more = budget.ShouldAdvance(now,result.Status,false,d?.DeferredEdges ?? 0,d?.GeometryTimedOut==true);
+    var choice = PlanAlternative.Select(result.Candidates,request.SafeOnly).FirstOrDefault()?.Plan;
+    var stop = more && progress.Observe(budget,request,choice);
+    slices.Add(new { start, now, reason=stop ? progress.Reason : null, d?.GeometryWorkerSeconds, opts.MaxIngredients, d?.CheckpointStates,d?.GeometryPrefixes,
+        d?.GeometryDepth,d?.JoinOffers,d?.JoinHits,d?.RefitTrials,d?.RefitWins,d?.DeferredEdges,d?.MemoryLimited,
         d?.ReverseWindows,d?.ReverseAttempts,d?.ReverseWins,d?.BridgeAttempts,d?.BridgeWins,d?.SlideAttempts,d?.SlideWins,d?.HullFamilies,d?.HullWins,d?.RotatedPairWins,
         d?.SweepPairs,d?.SweepWins,
         d?.SingleReplays,d?.SingleNominal,d?.SingleFragile,
@@ -57,7 +63,7 @@ while (true)
         d?.WindowSearches,d?.WindowStates,d?.WindowTrials,d?.WindowFinishes,
         d?.ChordMoves,d?.ChordFinishes,d?.OneGap,d?.PairGap,d?.FocusedLanes,d?.DiversifiedLanes,d?.PeakWorkers,
         cost=goals.Min(p=>p.MaterialCost?.Added), count=goals.Min(p=>(int?)p.IngredientCount) });
-    if (!segmented || !budget.ShouldAdvance(now,result.Status,false,d?.DeferredEdges ?? 0,d?.GeometryTimedOut==true)) break;
+    if (!more || stop) break;
     start = now;
     opts = budget.Options(++round,now);
     result = engine.Continue(opts);
@@ -70,6 +76,7 @@ var peak = process.PeakWorkingSet64;
 var bytesAllocated=GC.GetTotalAllocatedBytes()-startAllocated;
 var gcPaused=(GC.GetTotalPauseDuration()-startPause).TotalSeconds;
 var stats = result.Diagnostics;
+var firstPlan = firstCandidate == null ? null : Stress.Evaluate(request,firstCandidate.Plan,tier,vortex);
 var plans = result.Candidates.Where(c => c.Plan.MeetsOrder && c.Plan.PredictedTier == tier)
     .Select(c => Stress.Evaluate(request,c.Plan,tier,vortex)).ToArray();
 Console.WriteLine(JsonSerializer.Serialize(new {
@@ -78,5 +85,5 @@ Console.WriteLine(JsonSerializer.Serialize(new {
     status = result.Status.ToString(), result.Detail, stats?.GeometryDepth, stats?.GeometryIntersections,
     stats?.GeometryReplays, stats?.GeometryPrefixes, stats?.VortexSimulations, FirstGoalSeconds = firstGoal, segmented, slices,
     stats?.ChordMoves, stats?.ChordFinishes, stats?.OneGap, stats?.PairGap,
-    stats?.GeometryLanes, stats?.PeakWorkers, stats?.GeometryTimedOut, stats?.MemoryLimited, plans
+    stats?.GeometryLanes, stats?.PeakWorkers, stats?.GeometryTimedOut, stats?.MemoryLimited, firstPlan, plans
 }));

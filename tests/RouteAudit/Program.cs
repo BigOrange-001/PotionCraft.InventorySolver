@@ -47,7 +47,8 @@ foreach (var pair in meta["cases"]!.AsArray())
 {
     var map=pair![0]!.GetValue<string>();
     var effect=pair[1]!.GetValue<string>();
-    var name=map+"-"+effect+".json";
+    var name=pair.AsArray().Count > 4 ? pair[4]!.GetValue<string>()+".json" : map+"-"+effect+".json";
+    if (Path.GetFileName(name)!=name) throw new InvalidDataException("invalid case name");
     var path=Path.Combine(input,name);
     if (!File.Exists(path)) continue;
     var r=JsonNode.Parse(File.ReadAllText(path))!;
@@ -55,10 +56,24 @@ foreach (var pair in meta["cases"]!.AsArray())
     cases++;
     if (r["plans"] is JsonArray plans)
     {
-        if (r["stock"]!.GetValue<string>()!=stock || r["tier"]!.GetValue<int>()!=tier ||
+        int grade = pair.AsArray().Count > 2 ? pair[2]!.GetValue<int>() : tier;
+        if (r["stock"]!.GetValue<string>()!=stock || r["tier"]!.GetValue<int>()!=grade ||
             r["vortex"]!.GetValue<bool>()!=vortex || r["map"]!.GetValue<string>()!=map ||
             r["effect"]!.GetValue<string>()!=effect) throw new InvalidDataException(name);
-        var request=WorldData.Load(maps,map,effect,tier,stock,mode,vortex);
+        var request=WorldData.Load(maps,map,effect,grade,stock,mode,vortex);
+        if (pair.AsArray().Count > 3 && pair[3]!=null)
+        {
+            var goals=pair[3]!.AsArray().Select(x => {
+                var id=x!.GetValue<string>().Split(':');
+                var part=WorldData.Load(maps,map,id[0],int.Parse(id[1]),stock,mode,vortex);
+                return new EffectGoal(part.Target,part.MaxTargetTier,part.ContactRadius);
+            }).ToArray();
+            if (goals[0].Target.EffectId!=effect || goals[0].Tier!=grade || goals.Sum(g=>g.Tier)>5)
+                throw new InvalidDataException("compound targets");
+            request=new SearchRequest(request.World,request.Snapshot,request.Target,request.ContactRadius,
+                request.RemainingPath,true,false,name,request.AllowRotationSalts,vortex,optimization:mode,
+                maxTargetTier:grade,compound:new CompoundSpec(goals));
+        }
         var ledger=new MaterialCostLedger(request.Snapshot);
         var checkedPlans=new JsonArray();
         foreach (var entry in plans)
@@ -76,12 +91,12 @@ foreach (var pair in meta["cases"]!.AsArray())
                     queueOnly:s["QueueOnly"]!.GetValue<bool>());
             }).ToArray();
             var cost=ledger.Estimate(steps);
-            var plan=new RecipePlan(request.Snapshot.Sequence,request.Target.Id,steps,"",tier,materialCost:cost,
+            var plan=new RecipePlan(request.Snapshot.Sequence,request.Target.Id,steps,"",grade,materialCost:cost,
                 saltGrains:steps.Where(s=>s.Action==RecipeAction.Salt).Sum(s=>s.Amount));
             if (!cost.Complete || Math.Abs(cost.Added-entry["cost"]!.GetValue<double>())>.00001 ||
                 plan.SaltGrains!=entry["salt"]!.GetValue<int>() || plan.IngredientCount!=entry["count"]!.GetValue<int>())
                 throw new InvalidDataException(name+" ledger mismatch");
-            var evidence=JsonSerializer.SerializeToNode(Stress.Evaluate(request,plan,tier,vortex,samples))!;
+            var evidence=JsonSerializer.SerializeToNode(Stress.Evaluate(request,plan,grade,vortex,samples))!;
             // Independent outcomes stay untouched, including failures.
             // This second field checks whether current admission would
             // still let a historical candidate through.

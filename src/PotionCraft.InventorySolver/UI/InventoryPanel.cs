@@ -496,6 +496,7 @@ internal sealed partial class InventoryPanel : IDisposable
         _ui.Label(rect, "SettingsTitle", "求解与辅助设置", 15, 22, _skin.TitleFont);
         var list = _ui.Scroll(rect, "SettingsList");
         hybrid = AddSetting(list, "同时启用原版 Hybrid A*", Budget.EnableHybridAStar, _layout.SetHybrid);
+        AddSetting(list, "分段搜索无改善时提前停止", Budget.AdaptiveStop, _layout.SetAdaptiveStop);
         AddSetting(list, "自动执行时快速冷却", FastCooling, value => _layout.FastCooling = value);
         AddSetting(list, "倒基底对齐线", _layout.PourRay, value => _layout.PourRay = value);
         AddSetting(list, "漩涡 / 骨头 / 沼泽边界", _layout.CollisionEdges, value => _layout.CollisionEdges = value);

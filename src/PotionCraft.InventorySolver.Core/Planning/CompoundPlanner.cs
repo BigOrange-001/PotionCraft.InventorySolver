@@ -60,6 +60,7 @@ public static partial class CompoundPlanner
         internal int Round;
         internal int Cursor;
         internal long FirstMs = -1;
+        internal EffectTour.Cache? Tour;
         internal readonly List<SearchCandidate> Results = new List<SearchCandidate>();
         internal readonly Dictionary<string, List<RecipeStep[]>> Cuts = new Dictionary<string, List<RecipeStep[]>>();
         internal readonly Dictionary<string, Branch> Branches = new Dictionary<string, Branch>();
@@ -107,6 +108,7 @@ public static partial class CompoundPlanner
         {
             frontier.Branches.Clear();
             frontier.Cuts.Clear();
+            frontier.Tour = null;
             memory.Reset(share);
         }
         var stats = new SearchDiagnostics { WorkerBudget = options.Workers };
@@ -190,6 +192,67 @@ public static partial class CompoundPlanner
             revision?.Check(expected, token);
             return memory.Full || Left() <= .008 || opening && clock.Elapsed.TotalSeconds >= quickDeadline;
         }
+        // The waypoint beam and the whole-order search share the exact same
+        // inventory, replay and safety gate. Only the caller publishes plans.
+        bool Submit(RecipeStep[] all)
+        {
+            var cost = ledger.Estimate(all);
+            if (cost.Added > options.GoldLimit || all.Count(s => s.Action == RecipeAction.Ingredient) > options.MaxIngredients)
+                return false;
+            if (!rules.Accepts(request, all, tier)) return false;
+            RecipePlan Plan(float minimum) => new RecipePlan(state.Sequence, request.Target.Id, all, PlanSummary.Consumption(all),
+                tier, minimum, true, all.Where(s => s.Action == RecipeAction.Salt).Sum(s => s.Amount),
+                all.Any(s => s.Action is RecipeAction.Vortex or RecipeAction.VortexPulse or RecipeAction.VortexArc),
+                tier, rules.MandatoryTier, materialCost: cost, optimization: request.Optimization);
+            if (results.Any(c => c.Plan.Steps.Count == all.Length && c.Plan.Steps.Zip(all, (a, b) =>
+                a.IngredientId == b.IngredientId && a.Action == b.Action && a.GrindFraction == b.GrindFraction &&
+                Nullable.Equals(a.ExpectedPosition, b.ExpectedPosition) && a.Amount == b.Amount).All(equal => equal))) return false;
+            // Do not spend the remainder of the time slice stress-testing
+            // a more expensive reset that is already beaten on both axes.
+            var provisional = Plan(1);
+            if (results.Any(c => CandidateVerification.Covers(c.Plan, provisional) &&
+                (c.Plan.IngredientCount < provisional.IngredientCount ||
+                 c.Plan.MaterialCost!.Added < cost.Added - .00001))) return false;
+            var full = RecipeReplay.Run(request, provisional, simulator: simulator);
+            if (!full.Success) return false;
+            var recipe = Plan(full.MinimumHealth);
+            if (!ReachabilitySearch.ToleratesDrift(request, recipe, Expired, simulator,
+                parallel: parallel, minimum: low => recipe = Plan(low)))
+            {
+                stats.RejectedIntervals++;
+                return false;
+            }
+            var verified = GrindRobustness.Exact(new SearchCandidate(recipe, full.Position, full.Angle, 0), request);
+            results.RemoveAll(c => CandidateVerification.Covers(verified.Plan, c.Plan) &&
+                CandidateVerification.Compare(verified, c) < 0);
+            results.Add(verified);
+            if (firstMs < 0)
+            {
+                frontier.FirstMs = firstMs = clock.ElapsedMilliseconds;
+                stats.FirstGoalSeconds = clock.Elapsed.TotalSeconds;
+                firstSolution?.Invoke(request, verified);
+            }
+            return true;
+        }
+
+        bool tour = !spec.Auto && options.EnableReachability && fixedGoals.Length >= 3 &&
+            spec.Goals.All(g => g.Tier == 1) && root.Pending.Length == 0 &&
+            state.Inventory.Any(i => i.IsIngredient && i.Count > 0 && i.PriceKnown && i.BasePrice > 0) &&
+            Math.Abs(TierRules.DeltaAngle(initial.Angle, world.BaseAngle)) < .0001f &&
+            request.Optimization == OptimizationMode.CostFirst;
+        if (tour)
+        {
+            var until = options.BudgetSeconds * .78;
+            var tours = new EffectTour(request, options, rules, token, frontier.Tour ??= new EffectTour.Cache());
+            double Limit() => results.Count == 0 ? options.GoldLimit :
+                Math.Min(options.GoldLimit, results.Min(c => c.Plan.MaterialCost!.Added));
+            expanded += tours.Run(paths, round, parallel, () => Expired() || clock.Elapsed.TotalSeconds >= until,
+                Limit, Submit, stats);
+            if (results.Count > 0 && !Expired())
+                tours.Refit(results.OrderBy(c => c.Plan.MaterialCost!.Added).First().Plan, Submit,
+                    () => Expired() || clock.Elapsed.TotalSeconds >= options.BudgetSeconds * .94, stats);
+            if (results.Count > 0) stats.DeferredEdges = 1;
+        }
         var prepared = new HashSet<string>();
         void Visit(EffectGoal[] path, bool quick = false)
         {
@@ -255,40 +318,7 @@ public static partial class CompoundPlanner
                             branch.Children.Add(new Node(key + "#" + branch.Children.Count, after, tail, all, cost.Added));
                             return true;
                         }
-                        if (!rules.Accepts(request, all, tier)) return false;
-                        RecipePlan Plan(float minimum) => new RecipePlan(state.Sequence, request.Target.Id, all, PlanSummary.Consumption(all),
-                            tier, minimum, true, all.Where(s => s.Action == RecipeAction.Salt).Sum(s => s.Amount),
-                            all.Any(s => s.Action is RecipeAction.Vortex or RecipeAction.VortexPulse or RecipeAction.VortexArc),
-                            tier, rules.MandatoryTier, materialCost: cost, optimization: request.Optimization);
-                        if (results.Any(c => c.Plan.Steps.Count == all.Length && c.Plan.Steps.Zip(all, (a, b) =>
-                            a.IngredientId == b.IngredientId && a.Action == b.Action && a.GrindFraction == b.GrindFraction &&
-                            Nullable.Equals(a.ExpectedPosition, b.ExpectedPosition) && a.Amount == b.Amount).All(equal => equal))) return false;
-                        // Do not spend the remainder of the time slice stress-testing
-                        // a more expensive reset that is already beaten on both axes.
-                        var provisional = Plan(1);
-                        if (results.Any(c => CandidateVerification.Covers(c.Plan, provisional) &&
-                            (c.Plan.IngredientCount < provisional.IngredientCount ||
-                             c.Plan.MaterialCost!.Added < cost.Added - .00001))) return false;
-                        var full = RecipeReplay.Run(request, provisional, simulator: simulator);
-                        if (!full.Success) return false;
-                        var recipe = Plan(full.MinimumHealth);
-                        if (!ReachabilitySearch.ToleratesDrift(request, recipe, Expired, simulator,
-                            parallel: parallel, minimum: low => recipe = Plan(low)))
-                        {
-                            stats.RejectedIntervals++;
-                            return false;
-                        }
-                        var verified = GrindRobustness.Exact(new SearchCandidate(recipe, full.Position, full.Angle, 0), request);
-                        results.RemoveAll(c => CandidateVerification.Covers(verified.Plan, c.Plan) &&
-                            CandidateVerification.Compare(verified, c) < 0);
-                        results.Add(verified);
-                        if (firstMs < 0)
-                        {
-                            frontier.FirstMs = firstMs = clock.ElapsedMilliseconds;
-                            stats.FirstGoalSeconds = clock.Elapsed.TotalSeconds;
-                            firstSolution?.Invoke(request, verified);
-                        }
-                        return true;
+                        return Submit(all);
                     }
 
                     if (!branch.DirectChecked && !Expired())
@@ -376,7 +406,7 @@ public static partial class CompoundPlanner
         }
         // Give the whole chain a chance before spending a search slice
         // on any one handoff. The normal lanes still explore every order.
-        if (round == 0 && options.EnableReachability && ranked[0].Length > 1 && !Expired())
+        if (!tour && round == 0 && options.EnableReachability && ranked[0].Length > 1 && !Expired())
         {
             opening = true;
             Visit(ranked[0], quick: true);
