@@ -51,7 +51,7 @@ for (int n=1;;n++)
     var stop = more && progress.Observe(budget,request,best);
     slices.Add(new { elapsed, reason=stop ? progress.Reason : null, outcome.Detail, d?.PeakWorkers, d?.GeometryLanes, d?.GeometryPrefixes, d?.FrontierBytes,
         d?.FirstGoalSeconds, d?.DeferredEdges, d?.GeometryReplays, d?.RejectedIntervals, d?.TourDepths, d?.RefitTrials, d?.RefitWins,
-        d?.OrdinaryTours, d?.FreeMoves,
+        d?.OrdinaryTours, d?.FreeMoves, d?.RebuildTrials, d?.RebuildWins, d?.StitchWins,
         count=outcome.Candidates.Count, cost=best?.MaterialCost?.Added, best?.IngredientCount });
     if (!more || stop) break;
     outcome = engine.Continue(budget.Options(n, elapsed));

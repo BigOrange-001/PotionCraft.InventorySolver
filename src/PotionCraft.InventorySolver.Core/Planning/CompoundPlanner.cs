@@ -235,23 +235,32 @@ public static partial class CompoundPlanner
             return true;
         }
 
-        bool tour = !spec.Auto && options.EnableReachability && fixedGoals.Length >= 3 &&
-            spec.Goals.All(g => g.Tier == 1) && root.Pending.Length == 0 &&
+        bool mixed = fixedGoals.Any(g => g.Tier != 1);
+        bool tour = !spec.Auto && options.EnableReachability &&
+            (mixed ? fixedGoals.Length >= 2 && options.BudgetSeconds >= 1 : fixedGoals.Length >= 3) &&
+            root.Pending.Length == 0 &&
             state.Inventory.Any(i => i.IsIngredient && i.Count > 0 && i.PriceKnown && i.BasePrice > 0) &&
             Math.Abs(TierRules.DeltaAngle(initial.Angle, world.BaseAngle)) < .0001f &&
             request.Optimization == OptimizationMode.CostFirst;
         if (tour)
         {
-            var until = options.BudgetSeconds * .78;
+            bool rebuild = results.Count > 0 && options.BudgetSeconds >= 1 && round%3!=0;
+            var until = options.BudgetSeconds * (rebuild ? .46 : mixed && results.Count == 0 ? .50 : .78);
             var tours = new EffectTour(request, options, rules, token, frontier.Tour ??= new EffectTour.Cache());
             double Limit() => results.Count == 0 ? options.GoldLimit :
                 Math.Min(options.GoldLimit, results.Min(c => c.Plan.MaterialCost!.Added));
             expanded += tours.Run(paths, round, parallel, () => Expired() || clock.Elapsed.TotalSeconds >= until,
                 Limit, Submit, stats);
+            if (rebuild && !Expired())
+                tours.Rebuild(results.OrderBy(c => c.Plan.MaterialCost!.Added).First().Plan, round, parallel, stats,
+                    () => Expired() || clock.Elapsed.TotalSeconds >= options.BudgetSeconds * .73,
+                    () => Expired() || clock.Elapsed.TotalSeconds >= options.BudgetSeconds * .78, Submit);
             if (results.Count > 0 && !Expired())
                 tours.Refit(results.OrderBy(c => c.Plan.MaterialCost!.Added).First().Plan, Submit,
                     () => Expired() || clock.Elapsed.TotalSeconds >= options.BudgetSeconds * .94, stats, parallel,
-                    () => Expired() || clock.Elapsed.TotalSeconds >= options.BudgetSeconds * .86);
+                    () => Expired() || clock.Elapsed.TotalSeconds >= options.BudgetSeconds * .87, round);
+            if (mixed && results.Count > 0 && !Expired())
+                tours.RelaxTurns(results.OrderBy(c => c.Plan.MaterialCost!.Added).First().Plan, Expired, Submit);
             if (results.Count > 0) stats.DeferredEdges = 1;
         }
         var prepared = new HashSet<string>();

@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
 using PotionCraftInventorySolver.Core.Model;
+using PotionCraftInventorySolver.Core.Simulation;
 
 namespace PotionCraftInventorySolver.Core.Planning;
 
@@ -25,13 +26,14 @@ public static partial class CompoundPlanner
         // Search all windows on the same immutable trace. A worker can
         // propose a local edit but cannot approve or publish a recipe.
         internal void Refit(RecipePlan winner, Func<RecipeStep[],bool> submit, Func<bool> expired,
-            SearchDiagnostics stats, ParallelOptions parallel, Func<bool> stopProbing)
+            SearchDiagnostics stats, ParallelOptions parallel, Func<bool> stopProbing, int round = 0)
         {
-            if (winner.SaltGrains != 0 || winner.MaterialCost?.Complete != true || _stock.Length == 0) return;
+            if (winner.MaterialCost?.Complete != true || _stock.Length == 0) return;
             var steps = winner.Steps.ToArray();
             var axis = new Point2(1,0);
             var ledger = new MaterialCostLedger(_request.Snapshot);
             var tracks = _stock.ToDictionary(m => m, m => PourRayTrack.Build(m.Profile,axis));
+            var byId = _stock.ToDictionary(m => m.Item.Id);
             var pairs = (from a in _stock from b in _stock
                 orderby a.Item.BasePrice + b.Item.BasePrice select (a,b)).ToArray();
             var windows = new List<Window>();
@@ -43,7 +45,8 @@ public static partial class CompoundPlanner
             for (int start = 0; start < steps.Length; start++)
             {
                 if (steps[start].Action != RecipeAction.Ingredient ||
-                    start > 0 && steps[start-1].ExpectedRemainingPathLength is not <= .0001f) continue;
+                    start > 0 && (steps[start-1].ExpectedRemainingPathLength is not <= .0001f ||
+                        Math.Abs(TierRules.DeltaAngle(_angle,steps[start-1].ExpectedAngle)) > .0001f)) continue;
                 double price = 0;
                 int count = 0;
                 RecipeStep? collect = null;
@@ -53,12 +56,13 @@ public static partial class CompoundPlanner
                     if (s.QueueOnly || !s.ExpectedPosition.HasValue) break;
                     if (s.Action == RecipeAction.Ingredient)
                     {
-                        if (++count > 4) break;
+                        if (++count > 8) break;
                         price += ledger.Price(s.IngredientId);
                     }
-                    else if (s.Action == RecipeAction.Collect && collect == null) collect = s;
+                    else if (s.Action == RecipeAction.Collect && collect == null && s.Amount == 1) collect = s;
                     else if (s.Action != RecipeAction.Stir && s.Action != RecipeAction.Pour) break;
-                    if (s.Action == RecipeAction.Collect || s.ExpectedRemainingPathLength is not <= .0001f) continue;
+                    if (s.Action == RecipeAction.Collect || s.ExpectedRemainingPathLength is not <= .0001f ||
+                        count > 4 && (collect != null || (round+start+count)%3!=0)) continue;
                     if (price > _stock[0].Item.BasePrice * 2 + .0001 && winner.IngredientCount + 2 - count <= _options.MaxIngredients)
                         windows.Add(new Window(start,end,count,price,collect));
                 }
@@ -72,6 +76,9 @@ public static partial class CompoundPlanner
                 var root = new Stop(pos.Value, health[window.Start]);
                 var goal = steps[window.End].ExpectedPosition!.Value;
                 var local = new LegSearch(this, stopProbing, 0, 0, window.Price, false, false);
+                if (window.Collect == null && window.Count >= 3 && (window.Count>4 || round%2==1))
+                    Stitch(steps,root,window,local,tracks,pairs,byId,round,stopProbing);
+                if (window.Count>4 || stopProbing()) return;
                 // A pour leaves fraction f of the first displacement from home.
                 // Solve B(y) + f*A(x) = end - home - f*(start - home).
                 // The exact segment intersection determines both grinds.
@@ -124,7 +131,7 @@ public static partial class CompoundPlanner
                 .OrderByDescending(pair => pair.w.Price - pair.e.Cost))
             {
                 if (expired()) break;
-                if (countNow + 2 - window.Count > _options.MaxIngredients ||
+                if (countNow + edit.Count - window.Count > _options.MaxIngredients ||
                     applied.Any(a => a.Window.Start <= window.End && a.Window.End >= window.Start)) continue;
                 int offset = applied.Where(a => a.Window.End < window.Start).Sum(a => a.Delta);
                 var replacement = edit.Steps();
@@ -136,7 +143,8 @@ public static partial class CompoundPlanner
                 var changed = trace.ToArray();
                 if (!submit(changed)) continue;
                 steps = changed;
-                countNow += 2-window.Count;
+                countNow += edit.Count-window.Count;
+                if (edit.Count>2) stats.StitchWins++;
                 stats.RefitWins++;
                 applied.Add((window, replacement.Length - (window.End+1-window.Start)));
             }
