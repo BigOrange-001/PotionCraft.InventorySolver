@@ -433,9 +433,12 @@ foreach (var id in new[] { "WildGrowth", "StoneSkin" })
 }
 Check(!GardenPolicy.PureFertilizer(3, "WildGrowth", "StoneSkin", "WildGrowth"), "mixed potion");
 Check(!GardenPolicy.PureFertilizer(3, "Healing", "Healing", "Healing"), "unrelated potion");
-Check(!GardenPolicy.CanIncreaseYield(0, 5, false, false), "too early for bonus");
-Check(GardenPolicy.CanIncreaseYield(1, 5, false, false), "exactly three phases left");
-Check(GardenPolicy.CanIncreaseYield(4, 5, false, false), "mature without bonus");
-Check(!GardenPolicy.CanIncreaseYield(4, 5, true, false), "already fertilized");
-Check(!GardenPolicy.CanIncreaseYield(4, 5, false, true), "no second bottle today");
+Check(GardenPolicy.Classify(0, 5, false, false) == FertilizerUse.Accelerate, "first phase can advance without a bonus");
+Check(GardenPolicy.Classify(1, 5, false, false) == FertilizerUse.IncreaseYield, "exactly three phases left");
+Check(GardenPolicy.Classify(4, 5, false, false) == FertilizerUse.IncreaseYield, "mature without bonus");
+Check(GardenPolicy.Classify(4, 5, true, false) == FertilizerUse.Skip, "already fertilized");
+Check(GardenPolicy.Classify(4, 5, false, true) == FertilizerUse.Skip, "no second bottle today");
+Check(GardenPolicy.Classify(0, 5, false, true) == FertilizerUse.Skip, "no second dose for seedlings");
+Check(GardenPolicy.Classify(0, 4, false, false) == FertilizerUse.IncreaseYield, "short-cycle seed can mature now");
+Check(GardenPolicy.Classify(0, 0, false, false) == FertilizerUse.Skip, "invalid crop");
 Console.WriteLine($"PASS {passed} checks including {budgetBefore - crystalsBefore} crystal/queue, {recoveryChecks} grind/vortex, {gardenBefore - budgetBefore - recoveryChecks} budget/UI and {passed - gardenBefore} garden checks.");

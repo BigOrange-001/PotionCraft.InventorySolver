@@ -11,6 +11,7 @@
     <Reference Include="BepInEx" HintPath="$(BepInExCoreDirectory)\BepInEx.dll" Private="false" />
     <Reference Include="0Harmony" HintPath="$(BepInExCoreDirectory)\0Harmony.dll" Private="false" />
     <Reference Include="PotionCraft.Scripts" HintPath="$(GameManagedDirectory)\PotionCraft.Scripts.dll" Private="false" />
+    <Reference Include="PotionCraft.BuildModeColliderSnapSystem" HintPath="$(GameManagedDirectory)\PotionCraft.BuildModeColliderSnapSystem.dll" Private="false" />
     <Reference Include="PotionCraft.Core" HintPath="$(GameManagedDirectory)\PotionCraft.Core.dll" Private="false" />
     <Reference Include="PotionCraft.Settings" HintPath="$(GameManagedDirectory)\PotionCraft.Settings.dll" Private="false" />
     <Reference Include="PotionCraft.SceneLoader" HintPath="$(GameManagedDirectory)\PotionCraft.SceneLoader.dll" Private="false" />

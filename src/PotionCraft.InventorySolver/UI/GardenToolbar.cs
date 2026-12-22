@@ -18,7 +18,7 @@ internal sealed class GardenToolbar : IDisposable
     private float _hideAt;
     private int _lastFrame = -1;
 
-    public GardenToolbar(RuntimeSkin skin, Action<string> log)
+    public GardenToolbar(RuntimeSkin skin, Action<string> log, Func<bool, bool> setSuperGarden)
     {
         _log = log;
         _root = new GameObject("GardenActions.Canvas", typeof(RectTransform), typeof(Canvas),
@@ -41,7 +41,7 @@ internal sealed class GardenToolbar : IDisposable
             _bar.anchorMin = _bar.anchorMax = new Vector2(.44f, 1);
             _bar.pivot = new Vector2(.5f, 1);
             _bar.anchoredPosition = new Vector2(0, -20);
-            _bar.sizeDelta = new Vector2(472, 62);
+            _bar.sizeDelta = new Vector2(644, 62);
             SolverChrome.Draw(_bar, SolverChrome.Face.Panel);
             var row = UguiControls.Rect("Actions", _bar);
             UguiControls.Stretch(row, 9);
@@ -49,11 +49,28 @@ internal sealed class GardenToolbar : IDisposable
             ui.Button(row, "Harvest", "快捷收获", () => Run(GardenAction.Harvest), height: 44, fontSize: 21);
             ui.Button(row, "Fertilize", "快捷施肥", () => Run(GardenAction.Fertilize), height: 44, fontSize: 21);
             ui.Button(row, "Water", "快捷浇水", () => Run(GardenAction.Water), height: 44, fontSize: 21);
+            var option = UguiControls.Rect("SuperGarden", row);
+            UguiControls.Size(option, 44, 164);
+            UguiControls.Horizontal(option, 7).childAlignment = TextAnchor.MiddleCenter;
+            var toggle = ui.Checkbox(option, "Enabled", enabled =>
+            {
+                bool changed = Ready && _input.interactable && GardenActions.Available &&
+                    !PotionCraft.ManagersSystem.Managers.Cursor.IsGrabbingItem && setSuperGarden(enabled);
+                if (!changed) option.GetComponentInChildren<Toggle>().SetIsOnWithoutNotify(SuperGarden.Enabled);
+                Notice(!changed ? "暂时无法切换，请放下物品后重试" :
+                    enabled ? "超级大花园已开启，种植半径缩至 1/3" : "已恢复原尺寸，密植的作物可能重叠");
+                _log($"[Garden] SuperGarden={SuperGarden.Enabled}");
+            }, 25);
+            toggle.SetIsOnWithoutNotify(SuperGarden.Enabled);
+            var label = ui.Label(option, "Label", "超级大花园", 21, 44);
+            UguiControls.Size(label.rectTransform, 44, 116);
+            UguiControls.FitText(label, 16, 21, false);
+            UguiControls.ClickLabel(label, toggle);
 
             var notice = UguiControls.Rect("Result", _bar);
             notice.anchorMin = notice.anchorMax = new Vector2(.5f, 0);
             notice.anchoredPosition = new Vector2(0, -24);
-            notice.sizeDelta = new Vector2(472, 40);
+            notice.sizeDelta = new Vector2(590, 40);
             SolverChrome.Draw(notice, SolverChrome.Face.Panel, false);
             _message = ui.Label(notice, "Summary", "", 18);
             UguiControls.Stretch(_message.rectTransform, 6);
@@ -95,15 +112,20 @@ internal sealed class GardenToolbar : IDisposable
         try
         {
             var started = System.Diagnostics.Stopwatch.GetTimestamp();
-            _message.text = GardenActions.Run(action);
+            Notice(GardenActions.Run(action));
             var ms = (System.Diagnostics.Stopwatch.GetTimestamp() - started) * 1000d / System.Diagnostics.Stopwatch.Frequency;
             _log($"[Garden] {action} {_message.text} ({ms:F1} ms)");
         }
         catch (Exception ex)
         {
-            _message.text = "操作中断，请检查花园和背包";
+            Notice("操作中断，请检查花园和背包");
             _log("[Garden] " + ex);
         }
+    }
+
+    private void Notice(string text)
+    {
+        _message.text = text;
         _message.transform.parent.gameObject.SetActive(true);
         _hideAt = Time.unscaledTime + 3.5f;
     }

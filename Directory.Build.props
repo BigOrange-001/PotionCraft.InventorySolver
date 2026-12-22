@@ -8,6 +8,6 @@
     <Deterministic>true</Deterministic>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <DeployToGame Condition="'$(DeployToGame)' == ''">false</DeployToGame>
-    <Version>0.9.4-bigorange.1</Version>
+    <Version>0.9.5-bigorange.1</Version>
   </PropertyGroup>
 </Project>
