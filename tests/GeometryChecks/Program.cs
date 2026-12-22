@@ -409,10 +409,25 @@ var east = Herb("east", 4, 0);
     var inputs=new ReachabilitySearch.Inputs { Pool=memory,Materials=query.World.Ingredients.Select((m,i)=>
         new ReachabilitySearch.Material(m,query.Snapshot.Inventory[i],used,axis)).ToArray() };
     var diagnostics=new SearchDiagnostics();
-    ReachabilitySearch.RefitPool(query,new SearchOptions(5,maxIngredients:3,memoryMiB:512,goldLimit:4.1),
+    ReachabilitySearch.RefitPool(query,new SearchOptions(5,maxIngredients:3,memoryMiB:512,goldLimit:4),
         diagnostics,new OrderConstraints(null,false),()=>false,default,new ReachabilitySearch.Frontier(inputs,0,1));
     Check(diagnostics.MixtureWins==1 && memory.GoalGold(3)==4 && memory.At(3)!.Plan.Steps[0].IngredientId=="up" &&
         RecipeReplay.Run(query,memory.At(3)!.Plan).Success,"cost family orders repeated materials around a wall");
+}
+{
+    var query=Make(new[]{Herb("east",3,0),Herb("up",0,3)},new(9,3),stock:3,
+        settings:new PhysicsSettings(.04f,default,instantRegeneration:false,regeneration:.075f),
+        walls:new[]{ZoneShape.Circle(ZoneKind.Excluded,new Point2(1.5f,0),.8f)});
+    var memory=new SharedParetoPool();
+    var used=new IngredientUsage(new Dictionary<string,int>(),query.World.Ingredients.Select(m=>m.Id).ToArray());
+    var axis=new Point2(9,3)/MathF.Sqrt(90);
+    var inputs=new ReachabilitySearch.Inputs { Pool=memory,Materials=query.World.Ingredients.Select((m,i)=>
+        new ReachabilitySearch.Material(m,query.Snapshot.Inventory[i],used,axis)).ToArray() };
+    var diagnostics=new SearchDiagnostics();
+    ReachabilitySearch.RefitPool(query,new SearchOptions(5,maxIngredients:4,memoryMiB:512,goldLimit:5),
+        diagnostics,new OrderConstraints(null,false),()=>false,default,new ReachabilitySearch.Frontier(inputs,2,4));
+    Check(diagnostics.MeetMixWins==1 && memory.GoalGold(3)==5 && memory.At(4)!.Plan.Steps[0].IngredientId=="up" &&
+        RecipeReplay.Run(query,memory.At(4)!.Plan).Success,"two interior grinds connect repeated forward and reverse moves");
 }
 {
     var r=Make(new[]{Herb("bargain",5,0),Herb("lift",0,3),Herb("costly",3,0)},new(3,3));

@@ -39,7 +39,7 @@ internal sealed partial class ReachabilitySearch
         var stock=new IngredientUsage(root.UsedComponents.Where(i=>i.IsIngredient)
             .ToDictionary(i=>i.Id,i=>i.Count),_materials.Select(m=>m.Id).ToArray());
         var items=_materials.Where(m=>!m.Path.Definition.IsTeleportation &&
-            m.Price+2*_materials[0].Price<limit && CanAdd(stock,m,0)).ToArray();
+            m.Price+2*_materials[0].Price<=limit && CanAdd(stock,m,0)).ToArray();
         if (items.Length==0) return;
         var rate=new float[items.Length+1,count];
         var bonus=new float[items.Length+1,count];
@@ -77,7 +77,7 @@ internal sealed partial class ReachabilitySearch
             for (int j=i;j<items.Length;j++)
             {
                 var m=items[j];
-                if (m.Price>=left-.0001f || sets.Count>=4200 || probes>48000) return;
+                if (m.Price>left+.0001f || sets.Count>=4200 || probes>48000) return;
                 for (int k=0;k<count;k++)
                     if (sum[depth,k]+Math.Max(extra[depth,k],bonus[j,k])+rate[j,k]*left+.0005f<required[k])
                         return;
@@ -114,7 +114,7 @@ internal sealed partial class ReachabilitySearch
 
         // A state retains its remaining multiset. Even at identical positions
         // different inventories have different future motion. The grid below
-        // only limits this pass. Final two arcs are solved without that grid.
+        // only limits this pass. Two free arcs are solved without that grid.
         bool Brew(Material[] set)
         {
             int n=set.Length;
@@ -148,13 +148,32 @@ internal sealed partial class ReachabilitySearch
                 }
                 return least;
             }
+            // At any cut on the current stroke the water displacement
+            // translates all remaining segments equally. Clip its scalar
+            // length against the remaining family's support inequalities.
+            bool DrawRange(int mask,Point2 end,Point2 axis,ref float lo,ref float hi)
+            {
+                if (!ready[mask]) Slack(mask,end);
+                var delta=_target-end;
+                for (int j=0;j<count;j++)
+                {
+                    float c=Point2.Dot(normals[j],axis);
+                    float slack=supports[mask,j]-Point2.Dot(delta,normals[j]);
+                    if (c>.000001f) hi=Math.Min(hi,slack/c);
+                    else if (c<-.000001f) lo=Math.Max(lo,slack/c);
+                    else if (slack<0) return false;
+                    if (lo>hi) return false;
+                }
+                return true;
+            }
             int work=0;
             float bin=2.7f+(float)rng.NextDouble()*5;
             float hpWeight=.9f+(float)rng.NextDouble()*2.3f;
             var active=new List<MixPoint>{new(root.Position,root.Health,size-1,0)};
             var next=new Dictionary<(int,int,int),MixPoint>();
             int cuts=width<90 ? 8 : 15;
-            for (int depth=0;depth<n-2;depth++)
+            int back=n>=4 && (pass+lane)%3!=0 ? 1+rng.Next(n-3) : 0;
+            for (int depth=0;depth<n-2-back;depth++)
             {
                 next.Clear();
                 foreach (var prev in active)
@@ -173,11 +192,12 @@ internal sealed partial class ReachabilitySearch
                         {
                             float t=h==cuts ? path.Length : h==0 ? first :
                                 first+(path.Length-first)*(h-.5f+(float)rng.NextDouble())/cuts;
-                            field.Accumulate(from,path,t,ref hp,ref worst,last);
-                            if (worst<-.012f) break;
+                            if (worst>=-.012f) field.Accumulate(from,path,t,ref hp,ref worst,last);
+                            bool interior=h==cuts || (h+lane+pass)%4==1;
+                            if (worst<-.012f && !interior) continue;
                             last=t;
                             var endpoint=from+path.AtDistance(t);
-                            void Keep(Point2 point,float health,float pour)
+                            void Keep(Point2 point,float health,float pour,float cut=0)
                             {
                                 float s=Slack(mask,point);
                                 if (s<-.001f) return;
@@ -185,20 +205,26 @@ internal sealed partial class ReachabilitySearch
                                     (float)rng.NextDouble()*.27f;
                                 var key=(mask,(int)MathF.Round(point.X*bin),(int)MathF.Round(point.Y*bin));
                                 if (next.TryGetValue(key,out var other) && other.Score>=score) return;
-                                next[key]=new MixPoint(point,health,mask,score,prev,set[j],t,pour);
+                                next[key]=new MixPoint(point,health,mask,score,prev,set[j],t,pour,cut);
                             }
-                            Keep(endpoint,hp,0);
-                            if (depth>0 && ((h+lane+pass)%3==0 || h==cuts))
-                            {
-                                var ray=endpoint-_world.BasePosition;
-                                float poured=Math.Min(2.3f,ray.Length)*(.023f+(float)rng.NextDouble()*.96f);
-                                if (poured<.03f) continue;
-                                var pulled=endpoint-ray*(poured/ray.Length);
-                                if (Slack(mask,pulled)<-.001f) continue;
-                                float remaining=hp,low=worst;
-                                field.Line(endpoint,pulled,poured,ref remaining,ref low);
-                                if (low>=-.012f) Keep(pulled,remaining,poured);
-                            }
+                            if (worst>=-.012f) Keep(endpoint,hp,0);
+                            if (!interior && (depth==0 || (h+lane+pass)%5!=0 || worst<-.012f)) continue;
+                            var cut=interior ? t*(.03f+.94f*(float)rng.NextDouble()) : t;
+                            var anchor=interior ? from+path.AtDistance(cut) : endpoint;
+                            var ray=anchor-_world.BasePosition;
+                            if (ray.Length<=.03f) continue;
+                            var axis=ray/ray.Length;
+                            float lo=.018f,hi=Math.Min(ray.Length,3.8f);
+                            if (!DrawRange(mask,endpoint,axis,ref lo,ref hi)) continue;
+                            var f=(float)rng.NextDouble();
+                            float poured=lo+f*f*(hi-lo);
+                            var shift=axis*poured;
+                            float remaining=interior ? prev.Health : hp,low=remaining;
+                            if (interior) field.Accumulate(from,path,cut,ref remaining,ref low);
+                            if (low<-.012f) continue;
+                            field.Line(anchor,anchor-shift,poured,ref remaining,ref low);
+                            if (interior) field.Accumulate(from-shift,path,t,ref remaining,ref low,cut);
+                            if (low>=-.012f) Keep(endpoint-shift,remaining,poured,interior ? cut : 0);
                         }
                     }
                 }
@@ -215,6 +241,24 @@ internal sealed partial class ReachabilitySearch
                 }
             }
             int attempts=0;
+            if (back>0)
+            {
+                var tails=Reverse(back);
+                if (tails.Count==0) return false;
+                foreach (var prev in active)
+                foreach (var tail in tails)
+                {
+                    if (attempts>40 || ((work++&63)==0 && Stop())) return false;
+                    if ((prev.Mask | tail.Mask)!=size-1) continue;
+                    int bits=prev.Mask & tail.Mask;
+                    int a=0,b=n-1;
+                    while ((bits & (1<<a))==0) a++;
+                    while ((bits & (1<<b))==0) b--;
+                    _stats.MeetMixPairs++;
+                    if (Meet(prev,tail,set[a],set[b]) || set[a]!=set[b] && Meet(prev,tail,set[b],set[a])) return true;
+                }
+                return false;
+            }
             foreach (var prev in active)
             {
                 if (Stop() || attempts>40) return false;
@@ -225,6 +269,121 @@ internal sealed partial class ReachabilitySearch
             }
             return false;
 
+            List<RecipeStep> Reconstruct(MixPoint prev)
+            {
+                var steps=new List<RecipeStep>(n+3);
+                for (var x=prev;x.Parent!=null;x=x.Parent)
+                {
+                    if (x.Cut>0)
+                    {
+                        var m=x.Item!;
+                        var anchor=x.Parent.Position+m.Path.Full.AtDistance(x.Cut);
+                        var after=x.Position-(m.Path.Full.AtDistance(x.Arc)-m.Path.Full.AtDistance(x.Cut));
+                        steps.Add(new RecipeStep(m.Id,m.Path.Definition.Name,0,"搅完剩余路径",x.Position,
+                            RecipeAction.Stir,root.Angle,x.Arc-x.Cut));
+                        steps.Add(new RecipeStep("base:"+_request.Snapshot.BaseId,"倒基底",0,
+                            "倒到标记处",after,RecipeAction.Pour,root.Angle,x.Pour));
+                        steps.Add(new RecipeStep(m.Id,m.Path.Definition.Name,m.Path.GrindAtArc(x.Arc),
+                            "搅至加水点",anchor,expectedAngle:root.Angle,travelDistance:x.Cut,stirToEnd:false));
+                        continue;
+                    }
+                    if (x.Pour>0) steps.Add(new RecipeStep("base:"+_request.Snapshot.BaseId,"倒基底",0,
+                        "倒到标记处",x.Position,RecipeAction.Pour,root.Angle,x.Pour));
+                    steps.Add(x.Item!.Step(x.Item.Path.GrindAtArc(x.Arc)));
+                }
+                steps.Reverse();
+                return steps;
+            }
+            List<MixPoint> Reverse(int depth)
+            {
+                var open=new List<MixPoint>();
+                float margin=.008f+(float)rng.NextDouble()*.02f;
+                for (int i=0;i<=10;i++)
+                {
+                    float amount=i==0 ? 0 : (.5f+(float)rng.NextDouble()+i-1)*.28f;
+                    var end=_target+_axis*amount;
+                    float delta=0,hp=0;
+                    field.Line(end,_target,amount,ref hp,ref delta);
+                    if (delta<-.99f) continue;
+                    open.Add(new MixPoint(end,margin-delta,size-1,0));
+                }
+                var choice=new Dictionary<(int,int,int),MixPoint>();
+                for (int k=0;k<depth;k++)
+                {
+                    choice.Clear();
+                    foreach (var suffix in open)
+                    {
+                        if (Stop()) return new List<MixPoint>();
+                        for (int j=0;j<n;j++)
+                        {
+                            int bit=1<<j;
+                            if ((suffix.Mask&bit)==0 || j+1<n && set[j+1]==set[j] && (suffix.Mask&(bit<<1))!=0) continue;
+                            int mask=suffix.Mask-bit;
+                            var m=set[j];
+                            var path=m.Path.Full;
+                            float min=k==0 ? .03f : path.Length*m.Path.Definition.UngroundFraction;
+                            for (int h=0;h<=cuts;h++)
+                            {
+                                float t=h==0 ? path.Length : h==cuts ? min :
+                                    min+(path.Length-min)*(h-.5f+(float)rng.NextDouble())/cuts;
+                                var p=suffix.Position-path.AtDistance(t);
+                                float slack=Slack(mask,root.Position+(_target-p));
+                                if (slack<-.001f) continue;
+                                var demand=field.Demand(p,path,t,suffix.Health,margin);
+                                if (demand>1.029f) continue;
+                                var key=(mask,(int)MathF.Round(p.X*bin),(int)MathF.Round(p.Y*bin));
+                                float score=hpWeight*(1-demand)+Math.Min(slack,1.5f)*.63f+(float)rng.NextDouble()*.27f;
+                                if (choice.TryGetValue(key,out var old) && old.Score>=score) continue;
+                                choice[key]=new MixPoint(p,demand,mask,score,suffix,m,t);
+                            }
+                        }
+                    }
+                    if (choice.Count==0) return new List<MixPoint>();
+                    _stats.MixtureStates+=choice.Count;
+                    var seen=new int[size];
+                    open=choice.Values.OrderByDescending(x=>x.Score).ToArray()
+                        .OrderBy(x=>Math.Min(4,seen[x.Mask]++)).Take(Math.Min(150,width)).ToList();
+                }
+                return open;
+            }
+            bool Meet(MixPoint prev,MixPoint suffix,Material a,Material b)
+            {
+                var d=suffix.Position-prev.Position;
+                var local=new Point2(Point2.Dot(_axis,d),Point2.Cross(_axis,d));
+                bool won=false;
+                a.Track.VisitPoint(b.Track,local,new Point2(1,0),(u,v)=>
+                {
+                    var mid=prev.Position+a.Path.Full.AtDistance(u);
+                    var hp=prev.Health;
+                    var low=hp;
+                    field.Accumulate(prev.Position,a.Path.Full,u,ref hp,ref low);
+                    if (low<-.035f) return false;
+                    field.Accumulate(mid,b.Path.Full,v,ref hp,ref low);
+                    if (low<-.035f || hp+.045f<suffix.Health) return false;
+                    if (Stop()) return true;
+                    var steps=Reconstruct(prev);
+                    steps.Add(a.Step(a.Path.GrindAtArc(u)));
+                    steps.Add(b.Step(b.Path.GrindAtArc(v)));
+                    var tail=suffix;
+                    while (tail.Parent!=null)
+                    {
+                        var m=tail.Item!;
+                        if (tail.Arc<m.Path.Full.Length*m.Path.Definition.UngroundFraction)
+                            steps.Add(new RecipeStep(m.Id,m.Path.Definition.Name,1,"搅至药效延长线",tail.Parent.Position,
+                                expectedAngle:root.Angle,travelDistance:tail.Arc,stirToEnd:false));
+                        else steps.Add(m.Step(m.Path.GrindAtArc(tail.Arc)));
+                        tail=tail.Parent;
+                    }
+                    _stats.MixtureReplays++;
+                    attempts++;
+                    if (!Finish(steps.ToArray(),tail.Position,root.Angle)) return attempts>40;
+                    won=_hit!=null && pool.Publish(_request,_hit);
+                    _hit=null;
+                    if (won) { _stats.MixtureWins++; _stats.MeetMixWins++; }
+                    return won;
+                });
+                return won;
+            }
             bool Close(MixPoint prev,Material a,Material b)
             {
                 var d=_target-prev.Position;
@@ -246,14 +405,7 @@ internal sealed partial class ReachabilitySearch
                     if (low<-.035f) return false;
                     field.Line(p,_target,p.DistanceTo(_target),ref hp,ref low);
                     if (low<-.035f || Stop()) return false;
-                    var steps=new List<RecipeStep>(n+3);
-                    for (var x=prev;x.Parent!=null;x=x.Parent)
-                    {
-                        if (x.Pour>0) steps.Add(new RecipeStep("base:"+_request.Snapshot.BaseId,"倒基底",0,
-                            "倒到标记处",x.Position,RecipeAction.Pour,root.Angle,x.Pour));
-                        steps.Add(x.Item!.Step(x.Item.Path.GrindAtArc(x.Arc)));
-                    }
-                    steps.Reverse();
+                    var steps=Reconstruct(prev);
                     steps.Add(a.Step(a.Path.GrindAtArc(u)));
                     if (v>=b.Path.Full.Length*b.Path.Definition.UngroundFraction)
                         steps.Add(b.Step(b.Path.GrindAtArc(v)));
@@ -276,13 +428,13 @@ internal sealed partial class ReachabilitySearch
     {
         internal readonly MixPoint? Parent;
         internal readonly Material? Item;
-        internal readonly float Health,Score,Arc,Pour;
+        internal readonly float Health,Score,Arc,Pour,Cut;
         internal readonly Point2 Position;
         internal readonly int Mask;
         internal MixPoint(Point2 p,float hp,int mask,float score,MixPoint? parent=null,
-            Material? item=null,float arc=0,float pour=0)
+            Material? item=null,float arc=0,float pour=0,float cut=0)
         {
-            Position=p; Health=hp; Mask=mask; Score=score; Parent=parent; Item=item; Arc=arc; Pour=pour;
+            Position=p; Health=hp; Mask=mask; Score=score; Parent=parent; Item=item; Arc=arc; Pour=pour; Cut=cut;
         }
     }
 }
