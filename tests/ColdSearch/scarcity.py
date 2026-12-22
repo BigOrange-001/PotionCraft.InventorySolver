@@ -81,4 +81,3 @@ if __name__ == "__main__":
     args.output.parent.mkdir(parents=True, exist_ok=True)
     with args.output.open("x", encoding="utf8") as file:
         file.write("\n".join(content))
-

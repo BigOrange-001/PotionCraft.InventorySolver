@@ -93,4 +93,3 @@ with (out / "cases.csv").open("w", newline="", encoding="utf-8-sig") as handle:
     table.writeheader()
     for old, row in zip(base, current):
         table.writerow(dict(row, base_status=old["status"], base_cost=old.get("cost"), base_count=old.get("count")) if args.baseline else row)
-
