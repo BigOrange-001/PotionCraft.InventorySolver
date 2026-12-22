@@ -187,6 +187,8 @@ public sealed class SearchDiagnostics
     public int GeometryLanes { get; internal set; }
     public long GeometryPrefixes { get; internal set; }
     public int[]? TourDepths { get; internal set; }
+    public int OrdinaryTours { get; internal set; }
+    public int FreeMoves { get; internal set; }
     public int JoinOffers { get; internal set; }
     public int JoinHits { get; internal set; }
     public int GeometryDepth { get; internal set; }
@@ -339,6 +341,8 @@ public sealed class SearchDiagnostics
         GeometryIntersections += other.GeometryIntersections;
         GeometryReplays += other.GeometryReplays;
         RefitTrials += other.RefitTrials;
+        OrdinaryTours += other.OrdinaryTours;
+        FreeMoves += other.FreeMoves;
         RefitWins += other.RefitWins;
         ReverseWindows+=other.ReverseWindows;
         ReverseAttempts+=other.ReverseAttempts;

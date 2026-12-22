@@ -60,7 +60,7 @@ def main():
     p.add_argument("--samples", type=int, default=32)
     p.add_argument("--workers", type=int, default=16)
     p.add_argument("--jobs", type=int, default=1)
-    p.add_argument("--stage", default="PhilosophersSalt", help="stage name or all")
+    p.add_argument("--stage", default="PhilosophersSalt", help="stage name, compound or all")
     p.add_argument("--only", nargs="+", help="case IDs from manifest, for isolated retries")
     a = p.parse_args()
     if not (1 <= a.seconds <= 300 and a.jobs > 0 and a.workers > 0 and a.samples >= 32):
@@ -75,8 +75,10 @@ def main():
             maps[name] = {e["id"] for e in json.loads(raw)["effects"]}
     stages = spec["stages"]
     cases = {}
-    for stage in stages if a.stage == "all" else [a.stage]:
+    for stage in stages if a.stage in ("all", "compound") else [a.stage]:
         for i, (slot, targets) in enumerate(stages[stage].items(), 1):
+            if a.stage == "compound" and len(targets) < 2:
+                continue
             required = {t.split(":")[0] for t in targets}
             for name, effects in maps.items():
                 key = f"{stage}-{i:02d}-{name}"

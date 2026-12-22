@@ -1285,6 +1285,72 @@ Check(multi.Diagnostics is { GeometryLanes: > 0, HybridLanes:0, GeometryReplays:
 Check(multi.Candidates.Any(c=>c.Plan.Steps.Count(s=>s.Action==RecipeAction.Collect)==2 &&
     RecipeReplay.Run(compound,c.Plan).Success), "both effects replay in geometry-only mode");
 {
+    SearchRequest OneStroke(SearchRequest source, params Point2[] points)
+    {
+        var goals = new[]{new EffectGoal(source.Target,1,.4f)}.Concat(points.Select((p,i) => new EffectGoal(
+            new EffectTarget("Water/q"+i,"q"+i,"q"+i,p,0,EffectDiscovery.Known),1,.4f)));
+        return new SearchRequest(source.World,source.Snapshot,source.Target,.4f,Polyline.Empty,true,false,"control",
+            allowVortex:source.AllowVortex,maxTargetTier:1,compound:new CompoundSpec(goals));
+    }
+    // One L-shaped stroke. Only a mid-stroke pull can move the vertical
+    // segment onto the ray shared by the three targets.
+    var corner = Herb("corner",8,8,1,native:new Point2[]{default,new(8,0),new(8,8)});
+    var offset = OneStroke(Make(new[]{corner},new(4,8),tier:1),new(2,4),new(1,2));
+    var shifted = CompoundPlanner.Solve(offset,new SearchOptions(.55,maxIngredients:1,workers:2,goldLimit:1));
+    Check(shifted.Diagnostics is { OrdinaryTours: >0, FreeMoves: >0 } &&
+        shifted.Candidates.Any(c => c.Plan.IngredientCount==1 &&
+        c.Plan.Steps.Any(s => s.Action==RecipeAction.Pour && s.ExpectedRemainingPathLength>1) &&
+        RecipeReplay.Run(offset,c.Plan,correctFinalPour:false).Success),
+        "a radial pull translates an already paid stroke across three annuli");
+
+    var ring = new VortexDefinition("bend",new(6,0),new(6,0),1.9f,new(18,-4),
+        new Polyline(new Point2[]{default,new(12,-4)}));
+    var block = ZoneShape.Box(ZoneKind.Excluded,new(7.3f,1.1f),new(1,0),new(0,1),new(.68f,1.1f));
+    var rim = OneStroke(Make(new[]{Herb("exit",12,0,1)},new(20,-4),walls:new[]{block},tier:1,
+        start:new(6,1.7f),portals:new[]{ring}),new(23,-4),new(26,-4));
+    var bypass = CompoundPlanner.Solve(rim,new SearchOptions(.7,maxIngredients:1,workers:2,goldLimit:1));
+    Check(bypass.Candidates.Any(c => c.Plan.IngredientCount==1 &&
+        c.Plan.Steps.Count(s=>s.Action==RecipeAction.VortexArc)>=2 &&
+        c.Plan.Steps.Count(s=>s.Action==RecipeAction.Pour)>=2 &&
+        c.Plan.Steps.Any(s=>s.Action==RecipeAction.Vortex) &&
+        RecipeReplay.Run(rim,c.Plan,correctFinalPour:false).Success),
+        "multiple partial turns and pours before teleporting on a compound tour");
+    // Spending 12 units on the first two legs cannot exhaust the
+    // next leg's local depth. The actual global cap still applies.
+    var far = OneStroke(Make(new[]{Herb("cheap",1.5f,0,1)},new(9,0),stock:18,tier:1),new(18,0),new(27,0));
+    var longTour = CompoundPlanner.Solve(far,new SearchOptions(.7,maxIngredients:18,workers:2,goldLimit:18));
+    Check(longTour.Diagnostics?.TourDepths?[3]>0 && longTour.Candidates.Any(c=>c.Plan.IngredientCount==18 &&
+        RecipeReplay.Run(far,c.Plan,correctFinalPour:false).Success),"whole pot count is not the depth of a single leg");
+    Check(CompoundPlanner.Solve(far,new SearchOptions(.15,maxIngredients:17,workers:2)).Candidates.Count==0,
+        "local depth cannot bypass whole-pot material cap");
+
+    // The expensive stroke visits a target mid-path. Two cheap axes
+    // must retain that collect and pull back before the vertical stroke.
+    var kit = new[]{Herb("horizontal",7,0,1),Herb("vertical",0,10,.5f),Herb("other",-1,0,1),
+        Herb("costly",3,8,1,native:new Point2[]{default,new(7,0),new(3,8)})};
+    var joint = OneStroke(Make(kit,new(7,0),start:new(3,0),tier:1),new(6.32f,8),new(3.32f,4));
+    var ledger = new MaterialCostLedger(joint.Snapshot);
+    RecipePlan Costed(IEnumerable<RecipeStep> route) => new(joint.Snapshot.Sequence,joint.Target.Id,route,"",1,
+        goalTier:1,materialCost:ledger.Estimate(route));
+    RecipeStep Take(string id) => new("effect:"+id,id,0,"",null,RecipeAction.Collect,amount:1);
+    var oldJoint = Costed(new RecipeStep[]{
+        new("costly","",1,"",null,travelDistance:3.68f,stirToEnd:false),Take("Test"),
+        new("","",0,"",null,RecipeAction.Stir),Take("q0"),
+        new("base:Water","",0,"",new Point2(3,4),RecipeAction.Pour,travelDistance:5),Take("q1")});
+    var trace = new List<RecipeStep>();
+    Check(RecipeReplay.Run(joint,oldJoint,trace:trace,correctFinalPour:false).Success,"original cross-collect fixture");
+    var improve = new CompoundPlanner.EffectTour(joint,new SearchOptions(1,maxIngredients:2),
+        new OrderConstraints(null,false),default,new CompoundPlanner.EffectTour.Cache());
+    var diag = new SearchDiagnostics();
+    RecipePlan? cheaper = null;
+    improve.Refit(Costed(trace),steps => { cheaper = Costed(steps); return true; },()=>false,diag,
+        new ParallelOptions { MaxDegreeOfParallelism=2 },()=>false);
+    Check(diag.RefitWins==1 && cheaper?.MaterialCost?.Added==3 &&
+        cheaper.Steps.Count(s=>s.Action==RecipeAction.Collect)==3 &&
+        cheaper.Steps.Count(s=>s.Action==RecipeAction.Pour)==2 &&
+        cheaper.Steps.First(s=>s.Action==RecipeAction.Collect).ExpectedRemainingPathLength>2 &&
+        RecipeReplay.Run(joint,cheaper,correctFinalPour:false).Success,
+        "joint refit solves grinds, intervening pour and paid path crossing a collect");
     // A single paid path visits five distinct grade-I annuli. The input
     // order deliberately zigzags. A center hit would be grade III.
     var row = Make(new[]{Herb("sweep",12,0,1)},new(2,0),tier:1);

@@ -250,7 +250,8 @@ public static partial class CompoundPlanner
                 Limit, Submit, stats);
             if (results.Count > 0 && !Expired())
                 tours.Refit(results.OrderBy(c => c.Plan.MaterialCost!.Added).First().Plan, Submit,
-                    () => Expired() || clock.Elapsed.TotalSeconds >= options.BudgetSeconds * .94, stats);
+                    () => Expired() || clock.Elapsed.TotalSeconds >= options.BudgetSeconds * .94, stats, parallel,
+                    () => Expired() || clock.Elapsed.TotalSeconds >= options.BudgetSeconds * .86);
             if (results.Count > 0) stats.DeferredEdges = 1;
         }
         var prepared = new HashSet<string>();

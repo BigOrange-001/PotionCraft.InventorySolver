@@ -22,6 +22,7 @@ public static partial class CompoundPlanner
         private readonly float _angle, _reserve;
         private readonly CancellationToken _token;
         private readonly Material[] _stock;
+        private readonly Material[] _ordinary;
         private readonly double _rate;
         private readonly VortexDefinition[] _gates;
         // Equal visited sets can share a prefix ending on the same effect.
@@ -31,6 +32,7 @@ public static partial class CompoundPlanner
         {
             internal readonly Dictionary<EffectGoal, ObstaclePotential> Fields = new();
             internal readonly Dictionary<(int, int), List<Stop>> Bank = new();
+            internal readonly Dictionary<(int, int), List<Stop>> Ordinary = new();
         }
         private readonly Cache _cache;
         private readonly Dictionary<EffectGoal, int> _bits;
@@ -38,10 +40,12 @@ public static partial class CompoundPlanner
         {
             internal readonly InventoryEntry Item;
             internal readonly IngredientPathProfile Profile;
+            internal readonly float Reach;
             internal Material(InventoryEntry item, IngredientDefinition definition)
             {
                 Item = item;
                 Profile = IngredientPathProfile.For(definition, item.Count);
+                Reach = Profile.MaxTravel;
             }
         }
 
@@ -95,7 +99,8 @@ public static partial class CompoundPlanner
                 !rules.Forbidden(i.Id) && i.PriceKnown && i.BasePrice > 0).ToDictionary(i => i.Id);
             _stock = _world.Ingredients.Where(d => entries.ContainsKey(d.Id))
                 .Select(d => new Material(entries[d.Id], d)).OrderBy(m => m.Item.BasePrice).ToArray();
-            _rate = _stock.Select(m => m.Item.BasePrice / Math.Max(.001, m.Profile.MaxTravel * 1.001 + .02)).DefaultIfEmpty().Min();
+            _ordinary = _stock.Where(m => !m.Profile.Definition.IsTeleportation).ToArray();
+            _rate = _stock.Select(m => m.Item.BasePrice / Math.Max(.001, m.Reach * 1.001 + .02)).DefaultIfEmpty().Min();
             _gates = request.AllowVortex ? _world.Map.Vortexes.ToArray() : Array.Empty<VortexDefinition>();
         }
 
@@ -159,12 +164,18 @@ public static partial class CompoundPlanner
             for (int batch = 0; !expired(); batch++)
             {
                 var limit = ceiling();
-                var hits = new List<Stop>[lanes];
-                var workers = new LegSearch[lanes];
+                // Give ordinary materials their own trials and prefix bank
+                // without replacing the original mixed-stock trials. The
+                // parallelism limit still applies to the whole batch.
+                var extra = _ordinary.Length == 0 ? 0 : (lanes + 3) / 4;
+                var hits = new List<Stop>[lanes + extra];
+                var workers = new LegSearch[lanes + extra];
                 var used = 0;
-                Parallel.For(0, lanes, parallel, i =>
+                var concurrency = new ParallelOptions { MaxDegreeOfParallelism = lanes, CancellationToken = _token };
+                Parallel.For(0, workers.Length, concurrency, i =>
                 {
-                    var ticket = batch * lanes + i;
+                    var ordinary = i < extra;
+                    var ticket = batch * lanes + (ordinary ? (4*i + round + batch * lanes / orders.Length) % lanes : i-extra);
                     // Periodically search the low-price orders independently.
                     // A cheap arrival can be crowded out by fast crystal moves
                     // or by an earlier cached prefix with no easy way out.
@@ -190,7 +201,8 @@ public static partial class CompoundPlanner
                         }
                     }
                     if (job.floor[0] > limit || expired()) return;
-                    var search = workers[i] = new LegSearch(this, expired, pass, ticket + (frugal ? 13 : 16) * phase, limit, frugal);
+                    var search = workers[i] = new LegSearch(this, expired, pass, ticket + (frugal ? 13 : 16) * phase,
+                        limit, frugal, ordinary);
                     hits[i] = search.Follow(job.order, job.floor);
                     Interlocked.Increment(ref counts[search.Reached]);
                     Interlocked.Add(ref expanded, search.Expanded);
@@ -204,9 +216,12 @@ public static partial class CompoundPlanner
                 foreach (var worker in workers)
                 {
                     if (worker == null) continue;
+                    if (worker.Ordinary) stats.OrdinaryTours++;
+                    stats.FreeMoves += worker.FreeMoves;
                     foreach (var (key, point) in worker.Saved)
                     {
-                        if (!_cache.Bank.TryGetValue(key, out var stops)) _cache.Bank[key] = stops = new List<Stop>();
+                        var bank = worker.Ordinary ? _cache.Ordinary : _cache.Bank;
+                        if (!bank.TryGetValue(key, out var stops)) bank[key] = stops = new List<Stop>();
                         var at = point.At + (point.Tail?.End ?? default);
                         var twin = stops.FindIndex(s => s.At.DistanceTo(point.At) < .2f &&
                             Math.Abs(s.Health - point.Health) < .1f &&
@@ -218,8 +233,8 @@ public static partial class CompoundPlanner
                         if (stops.Count > 8) stops.RemoveAt(8);
                     }
                 }
-                stats.GeometryLanes = Math.Max(stats.GeometryLanes, used);
-                stats.PeakWorkers = Math.Max(stats.PeakWorkers, used);
+                stats.GeometryLanes = Math.Max(stats.GeometryLanes, Math.Min(used,lanes));
+                stats.PeakWorkers = Math.Max(stats.PeakWorkers, Math.Min(used,lanes));
                 foreach (var hit in hits.Where(h => h != null).SelectMany(h => h).OrderBy(h => h.Cost))
                 {
                     if (expired()) break;
@@ -237,7 +252,7 @@ public static partial class CompoundPlanner
             return expanded;
         }
 
-        private sealed class LegSearch
+        private sealed partial class LegSearch
         {
             private readonly EffectTour _tour;
             private readonly BrewingSimulator _sim;
@@ -245,6 +260,8 @@ public static partial class CompoundPlanner
             private readonly double _limit, _weight;
             private readonly int _width, _seed;
             private readonly bool _stride, _frugal;
+            internal readonly bool Ordinary;
+            internal int FreeMoves;
             private readonly float _angle, _reserve;
             private readonly WorldSnapshot _world;
             private readonly Point2 _home;
@@ -252,11 +269,12 @@ public static partial class CompoundPlanner
             internal int Reached;
             internal readonly List<((int, int), Stop)> Saved = new();
 
-            internal LegSearch(EffectTour tour, Func<bool> expired, int pass, int seed, double limit, bool frugal)
+            internal LegSearch(EffectTour tour, Func<bool> expired, int pass, int seed, double limit, bool frugal, bool ordinary)
             {
                 _tour = tour; _expired = expired; _seed = seed;
-                _frugal = frugal;
-                _stride = !frugal && seed % 4 == 3;
+                Ordinary = ordinary;
+                _frugal = frugal && !ordinary;
+                _stride = !ordinary && !frugal && seed % 4 == 3;
                 _limit = limit; _angle = tour._angle;
                 _reserve = frugal ? tour._reserve : tour._request.SafeOnly ? Math.Max(tour._reserve, (seed % 4) * .035f) : 0;
                 _home = tour._home; _world = tour._world;
@@ -288,8 +306,9 @@ public static partial class CompoundPlanner
                     var next = i + 1 < order.Length ? order[i + 1] : null;
                     int bit = _tour._bits[order[i]];
                     mask |= bit;
-                    _tour._cache.Bank.TryGetValue((mask,bit), out var shared);
-                    if (_frugal || _seed % 4 == 0) shared = null;
+                    var bank = Ordinary ? _tour._cache.Ordinary : _tour._cache.Bank;
+                    bank.TryGetValue((mask,bit), out var shared);
+                    if (!Ordinary && (_frugal || _seed % 4 == 0)) shared = null;
                     if (shared != null && _seed % 3 == 1 && next != null)
                     {
                         layer = new List<Stop>(shared);
@@ -322,6 +341,9 @@ public static partial class CompoundPlanner
                         }
                     }
                     if (shared != null && next != null) layer.AddRange(shared);
+                    if (!Ordinary && !_frugal && next != null && _seed % 4 == 2 &&
+                        _tour._cache.Ordinary.TryGetValue((mask,bit), out var cheap))
+                        layer.AddRange(cheap);
                     if (layer.Count != 0) Reached = i + 1;
                 }
                 return layer;
@@ -390,7 +412,7 @@ public static partial class CompoundPlanner
                 var moves = new List<Move>();
                 var seen = new Dictionary<(int,int), double>();
                 _tour._cache.Fields.TryGetValue(goal, out var field);
-                if (_stride || _frugal || _seed % 3 != 2) field = null;
+                if (_stride || _frugal || (Ordinary ? _seed % 3 == 0 : _seed % 3 != 2)) field = null;
                 var gates = _tour._gates.Where(g => _tour.Gap(g.ExitCenter, target) + 2 < _tour.Gap(g.EntryCenter, target))
                     .OrderBy(g => _tour.Gap(g.ExitCenter, target)).Take(5).ToArray();
 
@@ -412,7 +434,7 @@ public static partial class CompoundPlanner
                     return gap;
                 }
 
-                bool escape = !_frugal && (_stride || _seed % 4 == 1 || _seed % 5 == 3);
+                bool escape = Ordinary ? _seed % 3 == 1 : !_frugal && (_stride || _seed % 4 == 1 || _seed % 5 == 3);
                 double Rank(Stop p) => (escape ? .12 : 1) * p.Cost + _weight * Distance(p.At) + (1 - p.Health) * 4;
                 double Future(Stop p)
                 {
@@ -470,12 +492,58 @@ public static partial class CompoundPlanner
                         });
                 }
 
+                void FinishMove(Stop p, List<Stop> arrivals)
+                {
+                    Contact(p);
+                    if (p.Tail != null)
+                    {
+                        Split(p, null);
+                        var end = Travel(p, null);
+                        if (end == null) return;
+                        p = end;
+                        Contact(p);
+                    }
+                    arrivals.Add(p);
+                }
+
+                int bends = 0;
+                void Adjust(Stop p, Material? item, List<Stop> arrivals)
+                {
+                    void Offer(Stop stop) => FinishMove(stop, arrivals);
+                    DrawStroke(p, item, target, radius, Offer);
+                    if (bends >= 2 || _tour._gates.Length == 0 || _expired()) return;
+                    var path = item == null ? p.Tail! : item.Profile.Full;
+                    foreach (var gate in _tour._gates)
+                    {
+                        var center = gate.ColliderCenter - p.At - _world.Physics.Offset.Rotate(_angle);
+                        var reach = gate.ColliderRadius + _world.Physics.Radius - .1f;
+                        if (!path.Bounds.Expand(reach).Contains(center)) continue;
+                        if (ReachabilitySearch.InsideDisk(path, center, reach, .025f, path.Length, arc =>
+                        {
+                            var pivot = Travel(p, item, stop:arc);
+                            if (pivot == null || _sim.TouchingVortex(pivot.At, _angle, 0) != gate) return false;
+                            var through = _tour.Gap(gate.ExitCenter, target) < _tour.Gap(pivot.At, target);
+                            Steer(pivot, gate, target, through, Offer);
+                            bends++;
+                            return true;
+                        })) break;
+                    }
+                }
+
                 void Handoff(Stop p)
                 {
                     Contact(p);
+                    if (Ordinary && _tour._request.AllowVortex && bends < 2 &&
+                        _sim.TouchingVortex(p.At, _angle, 0) is { } gate)
+                    {
+                        bends++;
+                        if (Teleport(p, gate) is { } exit) FinishMove(exit, fringe);
+                        else Steer(p, gate, target, true, s => FinishMove(s, fringe));
+                    }
                     if (p.Tail == null) { fringe.Add(p); return; }
                     Split(p, null);
                     Portals(p, null, fringe);
+                    if (Ordinary && fringe.Count < 4) Adjust(p, null, fringe);
                     var end = Travel(p, null);
                     if (end != null) { Contact(end); fringe.Add(end); }
                 }
@@ -506,11 +574,16 @@ public static partial class CompoundPlanner
                         {
                             var start = Travel(p, m, stop:arc);
                             if (start == null || _sim.TouchingVortex(start.At, _angle, 0) != g) return false;
-                            var spin = _sim.SimulateVortex(g, start.At, _angle, start.Health, .45f, out _);
-                            if (!spin.Success || spin.Minimum <= _reserve) return false;
-                            var exit = new Stop(g.ExitCenter, spin.Health, start, new RecipeStep("vortex:" + g.Id,
-                                "漩涡传送", 0, "加热至传送，冷却后继续", g.ExitCenter, RecipeAction.Vortex,
-                                _angle, targetHeat:.45f), tail:start.Tail);
+                            var exit = Teleport(start, g);
+                            if (exit == null)
+                            {
+                                if (Ordinary && bends < 2 && !_expired())
+                                {
+                                    bends++;
+                                    Steer(start, g, target, true, s => FinishMove(s, arrivals));
+                                }
+                                return false;
+                            }
                             if (exit.Tail != null) Split(exit, null);
                             var result = exit.Tail == null ? exit : Travel(exit, null);
                             if (result == null) return false;
@@ -533,9 +606,12 @@ public static partial class CompoundPlanner
                     var chosen = new HashSet<(int,int)>();
                     var arrivals = new List<Stop>();
                     moves.Clear();
+                    bends = 0;
                     foreach (var p in fringe.OrderBy(Rank))
                     {
-                        if (p.Count >= steps || !chosen.Add(Cell(p.At, .55f))) continue;
+                        // steps bounds this leg. Count is cumulative across
+                        // all legs and is limited only by the whole-pot cap.
+                        if (p.Count >= _tour._options.MaxIngredients || !chosen.Add(Cell(p.At, .55f))) continue;
                         if (chosen.Count > _width || _expired()) break;
                         var before = _tour.ClosestPour(p.At, target);
                         if (depth > 0 && before.DistanceTo(p.At) > 2)
@@ -547,7 +623,9 @@ public static partial class CompoundPlanner
                                 if (!_frugal) seen[Cell(pull,1.4f)] = p.Cost;
                             }
                         }
-                        foreach (var m in _tour._stock)
+                        bool efficient = Ordinary && _seed % 3 == 2;
+                        double initialGap = efficient ? Distance(p.At) : 0;
+                        foreach (var m in Ordinary ? _tour._ordinary : _tour._stock)
                         {
                             var price = p.Cost + m.Item.BasePrice;
                             if (price > _limit + .000001) break;
@@ -566,6 +644,10 @@ public static partial class CompoundPlanner
                                 if (escape && m.Profile.Definition.IsTeleportation)
                                     priority -= (_seed % 5 == 3 ? .90 : .84) * m.Item.BasePrice;
                                 if (escape) priority += (1 - p.Health) * 12;
+                                // Reward progress per gold on a subset of
+                                // lanes. Keep detours in the other beams.
+                                if (efficient && distance < initialGap)
+                                    priority -= 12 * Math.Min(1, (initialGap - distance) / m.Item.BasePrice);
                                 if (_frugal && _seed % 5 == 3 && m.Profile.Definition.IsTeleportation)
                                     priority -= .84 * m.Item.BasePrice;
                                 if (_stride)
@@ -578,8 +660,17 @@ public static partial class CompoundPlanner
                         }
                     }
                     moves.Sort((a,b) => a.Rank.CompareTo(b.Rank));
+                    if (Ordinary && hits.Count == 0)
+                    {
+                        var probed = new HashSet<Material>();
+                        foreach (var move in moves)
+                        {
+                            if (_expired() || probed.Count >= 5) break;
+                            if (probed.Add(move.Item)) Adjust(move.Parent, move.Item, arrivals);
+                        }
+                    }
                     chosen.Clear();
-                    if (!_frugal && hits.Count == 0 && (_seed % 2 == 0 || depth > 3))
+                    if (!Ordinary && !_frugal && hits.Count == 0 && (_seed % 2 == 0 || depth > 3))
                     {
                         // Keep a separate far-reaching escape from a cheap
                         // but blocked corridor. Still charge its actual price.

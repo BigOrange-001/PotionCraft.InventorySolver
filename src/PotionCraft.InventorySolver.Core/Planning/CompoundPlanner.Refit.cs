@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading.Tasks;
 using PotionCraftInventorySolver.Core.Model;
 
 namespace PotionCraftInventorySolver.Core.Planning;
@@ -9,11 +10,22 @@ public static partial class CompoundPlanner
 {
     internal sealed partial class EffectTour
     {
-        // Keep both ends of an expensive stretch fixed. Solve the two
-        // continuous grind controls jointly, then test the whole bottle.
-        // Equal displacement need not mean equal wall or swamp contact.
+        private sealed class Window
+        {
+            internal readonly int Start, End, Count;
+            internal readonly double Price;
+            internal readonly RecipeStep? Collect;
+            internal readonly List<Stop> Edits = new();
+            internal int Trials;
+
+            internal Window(int start, int end, int count, double price, RecipeStep? collect)
+            { Start = start; End = end; Count = count; Price = price; Collect = collect; }
+        }
+
+        // Search all windows on the same immutable trace. A worker can
+        // propose a local edit but cannot approve or publish a recipe.
         internal void Refit(RecipePlan winner, Func<RecipeStep[],bool> submit, Func<bool> expired,
-            SearchDiagnostics stats)
+            SearchDiagnostics stats, ParallelOptions parallel, Func<bool> stopProbing)
         {
             if (winner.SaltGrains != 0 || winner.MaterialCost?.Complete != true || _stock.Length == 0) return;
             var steps = winner.Steps.ToArray();
@@ -22,59 +34,147 @@ public static partial class CompoundPlanner
             var tracks = _stock.ToDictionary(m => m, m => PourRayTrack.Build(m.Profile,axis));
             var pairs = (from a in _stock from b in _stock
                 orderby a.Item.BasePrice + b.Item.BasePrice select (a,b)).ToArray();
-            var windows = new List<(int Start,int Length,double Price)>();
+            var windows = new List<Window>();
+            var health = new float[steps.Length + 1];
+            health[0] = _request.Snapshot.Brew!.Health;
+            if (!RecipeReplay.Run(_request, winner, correctFinalPour:false,
+                observe:(i,_,_,hp,_) => health[i+1] = hp).Success) return;
+
             for (int start = 0; start < steps.Length; start++)
             {
-                if (start > 0 && steps[start-1].ExpectedRemainingPathLength is not <= .0001f) continue;
+                if (steps[start].Action != RecipeAction.Ingredient ||
+                    start > 0 && steps[start-1].ExpectedRemainingPathLength is not <= .0001f) continue;
                 double price = 0;
-                for (int end = start; end < steps.Length && end < start+3; end++)
+                int count = 0;
+                RecipeStep? collect = null;
+                for (int end = start; end < steps.Length; end++)
                 {
                     var s = steps[end];
-                    if (s.Action != RecipeAction.Ingredient || s.QueueOnly || !s.StirToEnd || !s.ExpectedPosition.HasValue) break;
-                    price += ledger.Price(s.IngredientId);
-                    if (price > _stock[0].Item.BasePrice * 2 + .0001 && winner.IngredientCount + 1 - (end-start) <= _options.MaxIngredients)
-                        windows.Add((start,end-start+1,price));
+                    if (s.QueueOnly || !s.ExpectedPosition.HasValue) break;
+                    if (s.Action == RecipeAction.Ingredient)
+                    {
+                        if (++count > 4) break;
+                        price += ledger.Price(s.IngredientId);
+                    }
+                    else if (s.Action == RecipeAction.Collect && collect == null) collect = s;
+                    else if (s.Action != RecipeAction.Stir && s.Action != RecipeAction.Pour) break;
+                    if (s.Action == RecipeAction.Collect || s.ExpectedRemainingPathLength is not <= .0001f) continue;
+                    if (price > _stock[0].Item.BasePrice * 2 + .0001 && winner.IngredientCount + 2 - count <= _options.MaxIngredients)
+                        windows.Add(new Window(start,end,count,price,collect));
                 }
             }
-            // Apply disjoint edits from right to left, so a change of
-            // ingredient count cannot invalidate the remaining indices.
-            int right = steps.Length;
-            int count = winner.IngredientCount;
-            foreach (var (start,length,price) in windows.OrderByDescending(w => w.Start).ThenByDescending(w => w.Price))
+
+            Parallel.ForEach(windows.OrderByDescending(w => w.Price / w.Count).ToArray(), parallel, window =>
             {
-                if (expired()) break;
-                if (start+length > right || count+2-length > _options.MaxIngredients) continue;
-                var before = start == 0 ? _request.Snapshot.Brew!.Position : steps[start-1].ExpectedPosition;
-                if (!before.HasValue) continue;
-                var need = steps[start+length-1].ExpectedPosition!.Value - before.Value;
+                if (stopProbing()) return;
+                var pos = window.Start == 0 ? _request.Snapshot.Brew!.Position : steps[window.Start-1].ExpectedPosition;
+                if (!pos.HasValue) return;
+                var root = new Stop(pos.Value, health[window.Start]);
+                var goal = steps[window.End].ExpectedPosition!.Value;
+                var local = new LegSearch(this, stopProbing, 0, 0, window.Price, false, false);
+                // A pour leaves fraction f of the first displacement from home.
+                // Solve B(y) + f*A(x) = end - home - f*(start - home).
+                // The exact segment intersection determines both grinds.
+                var distance = pos.Value.DistanceTo(_home);
+                var pulls = new[] { 0f, .55f, 1.6f, 3.8f, 7.5f, distance * .45f, distance };
+                var rays = new Dictionary<Material, PourRayTrack>();
                 foreach (var (a,b) in pairs)
                 {
-                    if (expired() || a.Item.BasePrice + b.Item.BasePrice >= price - .0001) break;
-                    if (!tracks[a].Overlaps(tracks[b],need.X,need.Y,.0001f)) continue;
-                    bool accepted = false;
-                    bool Try(float x,float y)
+                    var cost = a.Item.BasePrice + b.Item.BasePrice;
+                    if (stopProbing() || cost >= window.Price - .0001 || window.Edits.Count >= 3) break;
+                    if (a == b && a.Item.Count < 2) continue;
+                    bool Propose(float x, float f, float y)
                     {
-                        if (expired()) return true;
-                        RecipeStep Buy(Material item,float arc) => new(item.Item.Id,item.Item.Name,
-                            item.Profile.GrindAtArc(arc),"冷锅搅到底",null,isTeleportation:item.Profile.Definition.IsTeleportation);
-                        var proposal = steps.Take(start).Concat(new[] { Buy(a,x), Buy(b,y) })
-                            .Concat(steps.Skip(start+length)).ToArray();
-                        var trace = new List<RecipeStep>();
-                        stats.RefitTrials++;
-                        var plan = new RecipePlan(winner.SnapshotSequence,winner.TargetId,proposal,"",winner.PredictedTier);
-                        if (!RecipeReplay.Run(_request,plan,trace:trace,correctFinalPour:false).Success) return false;
-                        var changed = trace.ToArray();
-                        if (!submit(changed)) return false;
-                        steps = changed;
-                        count += 2-length;
-                        stats.RefitWins++;
-                        right = start;
-                        accepted = true;
+                        if (stopProbing()) return true;
+                        if (f < 0 || f > 1) return false;
+                        window.Trials++;
+                        var change = local.Connect(root, a, x, f, b, y, window.Collect);
+                        if (change == null || change.At.DistanceTo(goal) > .01f) return false;
+                        window.Edits.Add(change);
                         return true;
                     }
-                    tracks[a].VisitPoint(tracks[b],need,axis,Try);
-                    if (accepted) break;
+                    // With A ground fully, the pull itself is a continuous
+                    // segment. Intersect it with the entire second track.
+                    var radial = pos.Value - _home + a.Profile.Full.End;
+                    if (goal.DistanceTo(_home) <= radial.Length + b.Reach + .001f)
+                    {
+                        if (!rays.TryGetValue(a, out var ray))
+                            rays[a] = ray = PourRayTrack.FromArc(new[] {
+                                new PourRayTrack.Vertex(default, axis, 0), new PourRayTrack.Vertex(radial, axis, 1) });
+                        if (tracks[b].VisitPoint(ray, goal-_home, axis, (y,f) => Propose(a.Profile.Full.Length,f,y))) continue;
+                    }
+                    foreach (var pull in pulls)
+                    {
+                        float f = 1 - pull / (distance + 1);
+                        if (f <= 0) continue;
+                        var need = goal - _home - (pos.Value - _home) * f;
+                        if (need.Length > a.Reach * f + b.Reach + .001f) continue;
+                        if (tracks[b].VisitPoint(tracks[a], need, new Point2(f,0), (y,x) => Propose(x,f,y))) break;
+                    }
                 }
+            });
+            stats.RefitTrials += windows.Sum(w => w.Trials);
+
+            // Prefer the largest savings first. Earlier edits can change
+            // residual health and inventory, so replay the entire pot each
+            // time, including all collects and any later portal crossings.
+            var applied = new List<(Window Window,int Delta)>();
+            int countNow = winner.IngredientCount;
+            foreach (var (window, edit) in windows.SelectMany(w => w.Edits.Select(e => (w,e)))
+                .OrderByDescending(pair => pair.w.Price - pair.e.Cost))
+            {
+                if (expired()) break;
+                if (countNow + 2 - window.Count > _options.MaxIngredients ||
+                    applied.Any(a => a.Window.Start <= window.End && a.Window.End >= window.Start)) continue;
+                int offset = applied.Where(a => a.Window.End < window.Start).Sum(a => a.Delta);
+                var replacement = edit.Steps();
+                var proposal = steps.Take(window.Start+offset).Concat(replacement)
+                    .Concat(steps.Skip(window.End+1+offset)).ToArray();
+                var trace = new List<RecipeStep>();
+                var plan = new RecipePlan(winner.SnapshotSequence,winner.TargetId,proposal,"",winner.PredictedTier);
+                if (!RecipeReplay.Run(_request, plan, trace:trace, correctFinalPour:false).Success) continue;
+                var changed = trace.ToArray();
+                if (!submit(changed)) continue;
+                steps = changed;
+                countNow += 2-window.Count;
+                stats.RefitWins++;
+                applied.Add((window, replacement.Length - (window.End+1-window.Start)));
+            }
+        }
+
+        private sealed partial class LegSearch
+        {
+            // Allow a collect on either ingredient, including a point
+            // before its minimum grind. The unspent suffix is still paid.
+            internal Stop? Connect(Stop root, Material a, float x, float fraction, Material b, float y, RecipeStep? collect)
+            {
+                var goal = collect == null ? null : _tour._request.Compound!.Find(collect.IngredientId);
+                Stop? Stroke(Stop p, Material m, float arc, bool take)
+                {
+                    var grind = m.Profile.GrindAtArc(arc);
+                    if (!take) return Travel(p,m,grind);
+                    if (goal == null || collect == null || m.Profile.Definition.IsTeleportation) return null;
+                    float radius = AimRadius(_world, goal, _angle, out _);
+                    Stop? found = null;
+                    ReachabilitySearch.InsideDisk(m.Profile.Full, goal.Target.Position - p.At, radius, .02f, arc, cut =>
+                    {
+                        var at = Travel(p,m,grind,cut);
+                        if (at == null || Math.Abs(at.At.DistanceTo(goal.Target.Position)-radius) > .04f ||
+                            _sim.TouchingVortex(at.At, _angle) != null) return false;
+                        var stop = new Stop(at.At, at.Health, at, collect, tail:at.Tail);
+                        found = stop.Tail == null ? stop : Travel(stop,null);
+                        return found != null;
+                    });
+                    return found != null && found.Tail == null ? found : null;
+                }
+                Stop? Join(bool first)
+                {
+                    var mid = Stroke(root,a,x,first);
+                    if (mid != null && fraction < 1)
+                        mid = Pour(mid,_home + (mid.At - _home)*fraction);
+                    return mid == null ? null : Stroke(mid,b,y,collect != null && !first);
+                }
+                return Join(false) ?? (collect == null ? null : Join(true));
             }
         }
     }

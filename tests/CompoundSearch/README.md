@@ -32,3 +32,7 @@ dotnet "$lab/check/RouteAudit.dll" "$lab/maps" "$lab/best" "$lab/recheck" 128
 - 每瓶每个基底独立计时，默认禁用路线库和停滞早停。用 `--only PhilosophersSalt-12-Water` 单跑一题。任务编号、容器名和输入哈希在 `manifest.json`。
 - `score.py` 可接受多批输出，逐瓶选最低价。跨批汇总不代表单次表现。缺瓶不报总价。整条生产链按本机配方的基础产量折算，每粒成本列在 `score.json`。
 - 复核目录的 `robust` 和 `screen` 都要看。复核不向搜索器回传路线。
+
+只比较多效搜索时，生成题目用 `--stage compound`，汇总用 `--compound`。保留原容器编号，跳过单效瓶，不折算每粒价格。两版使用相同地图、库存、时间和线程设置，分别输出到新目录。
+
+`score.json` 的 `actions` 和 `crystals` 统计逐瓶择优后的实际操作和晶体用量。单题分段里的 `OrdinaryTours` 是纯普通材料搜索次数，`FreeMoves` 是新搜索模拟通过的中途回拉和漩涡转向次数，两者均包含最后没有入选的候选。

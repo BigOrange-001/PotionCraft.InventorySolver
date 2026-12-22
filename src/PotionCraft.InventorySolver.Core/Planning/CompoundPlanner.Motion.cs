@@ -1,0 +1,150 @@
+using System;
+using PotionCraftInventorySolver.Core.Model;
+using PotionCraftInventorySolver.Core.Simulation;
+
+namespace PotionCraftInventorySolver.Core.Planning;
+
+public static partial class CompoundPlanner
+{
+    internal sealed partial class EffectTour
+    {
+        private sealed partial class LegSearch
+        {
+            // After stirring to s, a pull translates every remaining point
+            // P(t) by -u*(P(s)-home), 0 <= u <= 1. Solve for u by projection.
+            // Repeat on the actual remainder. Each iteration consumes arc
+            // length and strictly improves the projected endpoint.
+            private void DrawStroke(Stop p, Material? item, Point2 target, float radius, Action<Stop> offer)
+            {
+                if (item?.Profile.Definition.IsTeleportation == true) return;
+                var path = item == null ? p.Tail! : item.Profile.Full;
+                while (path.Length > .2f && !_expired())
+                {
+                    var delta = p.At + path.End - target;
+                    var score = delta.Length;
+                    float cut = 0, draw = 0;
+                    if (score < radius) return;
+                    var origin = p.At - _home;
+                    void Try(float arc, Point2 v)
+                    {
+                        if (arc < .025f || arc > path.Length - .025f) return;
+                        var length = v.Length;
+                        if (length < .08f) return;
+                        var t = Math.Clamp(Point2.Dot(delta, v) / length, 0, length);
+                        if (t < .06f) return;
+                        var miss = (delta - v * (t / length)).Length;
+                        if (miss >= score - .0001f) return;
+                        if (miss < radius && t < length)
+                            t -= MathF.Sqrt(radius * radius - miss * miss);
+                        if (t < .04f) return;
+                        score = miss; cut = arc; draw = t;
+                    }
+                    // All possible pulls along a segment sweep a triangle
+                    // with vertices 0, A and B. Test the radial edges, the
+                    // base AB, and an exact interior ray crossing.
+                    for (int j = 1; j < path.Points.Count && score > .001f; j++)
+                    {
+                        var a = origin + path.Points[j-1];
+                        var edge = path.Points[j] - path.Points[j-1];
+                        float left = path.ArcAt(j-1), length = path.ArcAt(j) - left;
+                        if (length < .00001f) continue;
+                        var lo = Math.Max(0, (.03f-left)/length);
+                        var hi = Math.Min(1, (path.Length-.03f-left)/length);
+                        if (lo > hi) continue;
+                        void At(float t) => Try(left + length*t, a + edge*t);
+                        // Test the middle before near-zero cuts on radial
+                        // segments where an interval of controls is optimal.
+                        At((lo + hi) * .5f);
+                        At(lo); At(hi);
+                        At(Math.Clamp(Point2.Dot(delta-a,edge)/Point2.Dot(edge,edge),lo,hi));
+                        var cross = Point2.Cross(delta,edge);
+                        if (Math.Abs(cross) < 1e-7f) continue;
+                        var u = Point2.Cross(a,delta)/cross;
+                        if (u >= lo && u <= hi) At(u);
+                    }
+                    if (cut <= 0 || Travel(p, item, stop:cut) is not { Tail: { } rest } pivot) return;
+                    var offset = _home - pivot.At;
+                    if (offset.Length < .04f || Pour(pivot, pivot.At + offset * Math.Min(1,draw / offset.Length))
+                        is not { } moved) return;
+                    if ((moved.At + rest.End).DistanceTo(target) >= delta.Length - .015f) return;
+                    FreeMoves++;
+                    offer(moved);
+                    path = rest;
+                    p = moved;
+                    item = null;
+                }
+            }
+
+            private Stop? Arc(Stop start, VortexDefinition gate, float travel)
+            {
+                var arc = _sim.FollowArc(gate, start.At, _angle, start.Health, travel, coolBeforeMotion:true);
+                if (!arc.Success || arc.Minimum <= _reserve) return null;
+                FreeMoves++;
+                var step = new RecipeStep("vortex:" + gate.Id, "漩涡转向", 0, "沿漩涡转至标记处",
+                    arc.EndPosition, RecipeAction.VortexArc, _angle, travel);
+                return new Stop(arc.EndPosition, arc.Health, start, step, tail:start.Tail);
+            }
+
+            // The best exit for the remaining stroke can be partway round
+            // the spiral. For a blocked portal, turn and pull toward home
+            // on the inward side, then try again from the measured state.
+            // Radius must shrink, so there is no zero-cost cycle.
+            private void Steer(Stop start, VortexDefinition gate, Point2 target, bool portal, Action<Stop> offer)
+            {
+                var center = gate.EntryCenter;
+                var settings = _world.Physics.Vortex;
+                while (!_expired())
+                {
+                    var r = start.At.DistanceTo(center);
+                    if (r < .17f) return;
+                    float turn = 0, bend = 0;
+                    var aim = target - (start.Tail?.End ?? default);
+                    float best = start.At.DistanceTo(aim) - .08f;
+                    float nearest = r - .10f;
+                    for (int i = 1; i <= 32; i++)
+                    {
+                        if (!ReachabilitySearch.PredictArc(settings, start.At, gate, i * (MathF.PI / 16),
+                            out var at, out var distance)) continue;
+                        var gap = at.DistanceTo(aim);
+                        if (gap < best) { best = gap; bend = distance; }
+                        if (!portal) continue;
+                        var inward = _tour.ClosestPour(at, center);
+                        var remaining = inward.DistanceTo(center);
+                        if (remaining < nearest && at.DistanceTo(inward) > .10f)
+                        {
+                            nearest = remaining;
+                            turn = distance;
+                        }
+                    }
+                    if (bend > 0 && Arc(start, gate, bend) is { } corner) offer(corner);
+                    // A wall may cut off the preferred arc. Back off to
+                    // the open part and recompute the pull on its own ray.
+                    Stop? pivot = null;
+                    for (; turn > .045f && !_expired(); turn *= .58f)
+                    {
+                        if (Arc(start, gate, turn) is not { } spin) continue;
+                        var pull = _tour.ClosestPour(spin.At,center) - spin.At;
+                        if (Pour(spin, spin.At + pull * .78f) is not { } step ||
+                            step.At.DistanceTo(center) >= r - .05f ||
+                            _sim.TouchingVortex(step.At, _angle, 0) != gate) continue;
+                        pivot = step;
+                        break;
+                    }
+                    if (pivot == null) return;
+                    offer(pivot);
+                    if (Teleport(pivot, gate) is { } exit) { offer(exit); return; }
+                    start = pivot;
+                }
+            }
+
+            private Stop? Teleport(Stop start, VortexDefinition gate)
+            {
+                var result = _sim.SimulateVortex(gate, start.At, _angle, start.Health, .45f, out _);
+                if (!result.Success || result.Minimum <= _reserve) return null;
+                return new Stop(gate.ExitCenter, result.Health, start, new RecipeStep("vortex:" + gate.Id,
+                    "漩涡传送", 0, "加热至传送，冷却后继续", gate.ExitCenter, RecipeAction.Vortex,
+                    _angle, targetHeat:.45f), tail:start.Tail);
+            }
+        }
+    }
+}
