@@ -1090,6 +1090,18 @@ using (var session = new SearchSession())
     Check(!ReachabilitySearch.DoseIntersection(a,b,axis,new(1,1),0,0,(u,v)=>true),
         "a partial final stir does not unlock a sub-minimum initial grind");
 }
+{
+    RecipeStep WaterStep(float amount,float x) => new("base:Water","",0,"",new(x,0),RecipeAction.Pour,0,amount);
+    var start=new RecipeStep("a","",1,"",new(5,0));
+    var end=new RecipeStep("Test","",0,"",new(3,0),RecipeAction.Collect);
+    var input=new[]{start,WaterStep(.75f,4.25f),WaterStep(1.25f,3),end};
+    var collapsed=ReachabilitySearch.CoalescePours(input)!;
+    Check(collapsed.Count==3 && collapsed[1].TravelDistance==2 && collapsed[1].ExpectedPosition!.Value.X==3 &&
+        input[1].TravelDistance==.75f,"coalesced water keeps the last stop and original input unmodified");
+    Check(ReachabilitySearch.CoalescePours(new[]{start,WaterStep(.001f,4.999f),end})!.SequenceEqual(new[]{start,end}) &&
+        ReachabilitySearch.CoalescePours(new[]{start,WaterStep(.005f,4.995f),end})==null,
+        "only propose omitting a tiny pull before independent physical replay");
+}
 var firstCount = new RecipePlan(1, "Water/Test", new[] { new RecipeStep("a","",1,"",default(Point2)) },
     "", materialCost:new MaterialCost(0,8), optimization:OptimizationMode.CountFirst);
 var firstMoney = new RecipePlan(1, "Water/Test", new[] { new RecipeStep("b","",1,"",default(Point2)),

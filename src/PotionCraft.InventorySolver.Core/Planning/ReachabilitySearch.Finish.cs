@@ -8,6 +8,40 @@ namespace PotionCraftInventorySolver.Core.Planning;
 
 internal sealed partial class ReachabilitySearch
 {
+    // Adjacent radial pulls can usually be expressed by one input. A
+    // tiny isolated pull can also be dispensable, but stroke placement,
+    // bottle rotation, health, and cold-tick rounding may all change.
+    // The caller therefore retains the original until complete replay.
+    internal static List<RecipeStep>? CoalescePours(IReadOnlyList<RecipeStep> source)
+    {
+        List<RecipeStep>? result=null;
+        for (int i=0;i<source.Count;i++)
+        {
+            var current=source[i];
+            if (current.Action!=RecipeAction.Pour)
+            {
+                result?.Add(current);
+                continue;
+            }
+            var sum=current.TravelDistance;
+            int j=i;
+            while (j+1<source.Count && source[j+1].Action==RecipeAction.Pour)
+                sum+=source[++j].TravelDistance;
+            if (j==i && sum>.0015f)
+            {
+                result?.Add(current);
+                continue;
+            }
+            result??=source.Take(i).ToList();
+            i=j;
+            if (sum<=.0015f) continue;
+            var end=source[j];
+            result.Add(new RecipeStep(end.IngredientId,end.Name,0,end.Instruction,end.ExpectedPosition,
+                RecipeAction.Pour,end.ExpectedAngle,sum));
+        }
+        return result;
+    }
+
     private bool Finish(RecipeStep[] steps, Point2 from, float angle)
     {
         if (_reattach!=null)
@@ -177,6 +211,24 @@ internal sealed partial class ReachabilitySearch
         }
         // Preserve an exact, replayed answer even if the robustness pass hits the deadline.
         _hit = GrindRobustness.Exact(candidate, _request);
+        if (_lane.Shared.Pool!=null && _goal==3 && !_expired() &&
+            CoalescePours(plan.Steps) is {} simpler && _order.Accepts(_request,simpler,_goal))
+        {
+            var moved=Replay(simpler);
+            if (moved.Success && moved.Tier==_goal && moved.MinimumHealth>=plan.MinimumHealth-.003f)
+            {
+                var next=new RecipePlan(plan.SnapshotSequence,plan.TargetId,_trace,plan.Consumption,
+                    _goal,moved.MinimumHealth,saltGrains:plan.SaltGrains,usesVortex:plan.UsesVortex,
+                    goalTier:_goal,mandatoryTier:plan.MandatoryTier,materialCost:cost,optimization:plan.Optimization);
+                if (ToleratesDrift(_request,next,_expired,_sim,Check))
+                {
+                    var value=_world.Tiers.RawPower(moved.Position.DistanceTo(_target),
+                        TierRules.DeltaAngle(moved.Angle,_request.Target.Rotation));
+                    candidate=new SearchCandidate(next,moved.Position,moved.Angle,value);
+                    _hit=GrindRobustness.Exact(candidate,_request);
+                }
+            }
+        }
         if (_lane.Work != null || _refitting) return true;
         var profiles = _materials.ToDictionary(m => m.Id, m => m.Path, StringComparer.Ordinal);
         try

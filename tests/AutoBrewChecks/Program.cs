@@ -151,6 +151,12 @@ foreach (var swamp in new[] { .15f, 1f })
     var result = PourTrial(distance, swamp, true, 1f / 144, 1f / 30, 1f / 60, 1f / 15);
     Check(Math.Abs(result.Error) <= .0015f, "precise partial pour with varying frame times and swamp slowdown");
 }
+foreach (var hz in new[] { 30,60,90,144,240,360 })
+{
+    var small=PourTrial(.001f,1,true,1f/hz);
+    Check(Math.Abs(small.Error)<(hz==30 ? .00035f : .000025f),
+        "short pour terminates within the nearest native movement tick");
+}
 Check(PourTrial(20.97609f, .15f, true, 1f / 60).Seconds > 18, "a slow but valid pour can exceed the old timeout");
 Check(!ProbeInput.NeedsSalt(2,2,2,2), "stop after last grain");
 Reject(() => ProbeInput.NeedsSalt(2,1,2,1), "salt stock mismatch");
