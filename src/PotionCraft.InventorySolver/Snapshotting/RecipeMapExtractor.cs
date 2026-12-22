@@ -314,7 +314,7 @@ internal sealed class RecipeMapExtractor
     public bool TryCreateRequest(GameSnapshot snapshot, EffectTarget target, bool respect, bool allowRotationSalts, bool allowVortex,
         out SearchRequest? request, out string reason, OptimizationMode optimization = OptimizationMode.CostFirst,
         IEnumerable<string>? selectedBonuses = null, int maxTargetTier = 3, IReadOnlyList<EffectGoal>? goals = null,
-        bool safeOnly = SearchPolicy.SafeOnlyByDefault)
+        bool safeOnly = SearchPolicy.SafeOnlyByDefault, bool allowMinerals = SearchPolicy.AllowMineralsByDefault)
     {
         request = null; reason = Status;
         if (World == null || !snapshot.IsReady || snapshot.Brew == null || !BeamSearch.IsSupportedBase(snapshot.BaseId) || _baseId != snapshot.BaseId)
@@ -408,8 +408,9 @@ internal sealed class RecipeMapExtractor
             if ((MapPoint(effectCollider.transform, effectCollider.offset) - target.Position).Length > 0.005f)
             { reason = "目标药效碰撞体偏心，当前接触模型需校准。"; return false; }
             var bonuses = (selectedBonuses ?? Array.Empty<string>()).Distinct().OrderBy(k => k, StringComparer.Ordinal).ToArray();
+            snapshot = SearchPolicy.ForSearch(snapshot, allowMinerals);
             var revision = SnapshotRevisionKey.Create(snapshot, target.Id, respect, World.Map.Version, remaining, path.rotateFixedHints,
-                allowRotationSalts, allowVortex, pendingSegments, optimization, bonuses, maxTargetTier, safeOnly);
+                allowRotationSalts, allowVortex, pendingSegments, optimization, bonuses, maxTargetTier, safeOnly) + (allowMinerals ? "/minerals" : "/no-minerals");
             CompoundSpec? compound = null;
             var active = respect && snapshot.Order != null ? snapshot.Order.Requirements
                 .Where(r => r.Mandatory || bonuses.Contains(CustomerBonuses.Key(r))).ToArray() : Array.Empty<RequirementSnapshot>();

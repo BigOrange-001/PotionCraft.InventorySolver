@@ -108,9 +108,27 @@ internal sealed partial class ReachabilitySearch
         var extra=_order.ForbidsSalts ? null : _world.ExtraSalts;
         var eraser=extra==null ? null : _request.Snapshot.Inventory.FirstOrDefault(i=>i.Id==extra.VoidId && i.Count>0);
         var cap = Math.Min(_options.MaxIngredients, SharedParetoPool.MaxCount);
+        var floor = _reattach == null ? _lane.Shared.Floor : null;
         // Use a stride coprime to the independent opening, risk, price,
         // and vortex policy periods. Keep the policy fixed for this heap.
         var lane = _lane.Index+11*wave.Exploration;
+        // On a medium worker budget keep both the unrestricted price
+        // search and a separate cheap-material search on distant targets.
+        bool cheapPortfolio=lane==2 && _goal==3 && _lane.Count is >=5 and <8 &&
+            _materials.Length>17 && _target.DistanceTo(root.Position)>=28 &&
+            _request.Optimization==OptimizationMode.CostFirst && !_order.PrefersCount &&
+            (!_request.RespectOrder || _request.Snapshot.Order==null) && _reattach==null;
+        // Absolute price alone can select a portfolio whose contours
+        // point away from this target. Compare achievable forward motion
+        // per gold across the entire continuous grind interval.
+        const int cheapCount=8;
+        if (cheapPortfolio)
+        {
+            float Efficiency(Material m) => (float)(m.Track.Forward/Math.Max(.01,m.Price));
+            var best=_materials.Max(Efficiency);
+            cheapPortfolio=best>0 && _materials.Take(cheapCount).Max(Efficiency)>=best*.8f;
+            if (cheapPortfolio) lane=1;
+        }
         var costLane = lane % 3 != 0;
         var variant=wave.Variant;
         var random=new Random(unchecked(5171+lane*19+variant*7207));
@@ -171,6 +189,7 @@ internal sealed partial class ReachabilitySearch
         }
         var arcs = _lane.Count == 1 || lane % 5 != 0;
         var chained=(passage!=null || _lane.Count==1 || lane%3==1 || lane%5==3) && _request.AllowVortex;
+        var inverseGates = chained && (lane % 3 == 1 || _lane.Count == 1) && _reattach == null;
         var controls = _request.AllowVortex && _world.Map.Vortexes.Count > 0 &&
             Math.Abs(TierRules.DeltaAngle(root.Angle,_world.BaseAngle)) < .00001f &&
             (_lane.Count == 1 || lane % 5 != 3);
@@ -199,10 +218,11 @@ internal sealed partial class ReachabilitySearch
         // Large inventories can crowd the frontier with expensive first
         // moves. A subset of price workers treats the cheapest available
         // ingredients as its own portfolio. All other workers stay unrestricted.
-        var frugal=_lane.Count>=8 && _materials.Length>17 && !signatures && lane%6==1;
+        var frugal=(_lane.Count>=8 || _goal<3 || cheapPortfolio) && _materials.Length>17 && !signatures && lane%6==1;
         if (fresh) frugal=costLane && !signatures && variant%3!=0;
         if (passage!=null && !signatures && lane%3==1) frugal=true;
-        var shortlist=frugal ? _materials.Take(fresh ? random.Next(8,25) : 8+lane/6*3).ToArray() : _materials;
+        var shortlist=frugal ? _materials.Take(fresh ? random.Next(8,25) :
+            cheapPortfolio ? cheapCount : 8+lane/6*3).ToArray() : _materials;
         var shortest = (float)_materials.Min(m => m.Price);
         var maxReach = _materials.Max(m => m.Path.Full.Length);
         var mapOrigin = _world.BasePosition;
@@ -341,6 +361,20 @@ internal sealed partial class ReachabilitySearch
             if (_reattach==null && (lane%5==0 || lane%6==4 || _lane.Count==1) && node.Depth>0 &&
                 (node.Depth<=3 || wave.Expanded%5==0) && node.Steps[^1].Action!=RecipeAction.Pour)
                 FitNearby(node);
+            // Only fixed-prefix continuations are bounded. Finish, local
+            // refits and reverse joins above may still alter earlier strokes.
+            if (floor != null)
+            {
+                var paidTail = node.Tail is { } tail ? Math.Max(0, tail.Material.Path.MaxTravel - tail.Cursor) : 0;
+                var lower = floor.From(p, paidTail);
+                if (lower.Pieces > 0 && (node.Depth + lower.Pieces > cap ||
+                    node.Cost + lower.Gold > _options.GoldLimit + .0001 ||
+                    node.Cost + lower.Gold > pool.GoalGold(_goal, economyOnly ? cap : node.Depth + lower.Pieces) + .0001))
+                {
+                    stats.BoundPrunes++;
+                    return;
+                }
+            }
             if (_request.AllowVortex && _sim.TouchingVortex(p, node.Angle, -.008f) is { } v)
             {
                 Offer(node, null, 0, v.ExitCenter, v);
@@ -366,6 +400,21 @@ internal sealed partial class ReachabilitySearch
             var length = radial.Length;
             var direction = radial / Math.Max(length, .00001f);
             var canPull = length > .1f && (node.Steps.Length == 0 || node.Steps[^1].Action != RecipeAction.Pour);
+            if (inverseGates && node.Tail != null && _sim.TouchingVortex(p,node.Angle,-.02f) is { } activeGate &&
+                (node.Steps[^1].Action == RecipeAction.Ingredient || wave.Expanded % 5 == 0))
+            {
+                TryDepartures(node,activeGate,aim,stop =>
+                {
+                    var rest = stop.Tail!;
+                    var trail = rest.Oriented;
+                    var shift = stop.Position - trail.AtDistance(rest.Cursor);
+                    if (RayGap(stop.Position) <= trail.Length - rest.Cursor + .06f) CloseTail(stop,rest);
+                    Offer(stop,null,0,shift+trail.End,cut:trail.Length);
+                    var g = Project(rest.Material.Path,(aim-shift).Rotate(-rest.Rotation));
+                    var s = rest.Material.Path.AtGrind(g).Length;
+                    if (s>rest.Cursor+.02f && s<trail.Length-.025f) Offer(stop,null,0,shift+trail.AtDistance(s),cut:s);
+                });
+            }
             if (canPull)
             {
                 // A radial segment may project onto a corner or cross a portal, even
@@ -514,11 +563,34 @@ internal sealed partial class ReachabilitySearch
                             var path = m.Path.Full;
                             var margin = portal.ColliderRadius + _world.Physics.Radius - .025f;
                             var next = .03f;
-                            if (chained && (lane%2==1 || _lane.Count==1))
+                            if (chained && (lane%2==1 || inverseGates || _lane.Count==1))
                             {
                                 // Enter just inside the first/last contact, even
                                 // if an entire crossing lies between two samples.
                                 var center=portal.ColliderCenter-p-_world.Physics.Offset.Rotate(node.Angle);
+                                if (inverseGates)
+                                {
+                                    // Project both an ideal jump and a local steering
+                                    // endpoint onto the continuously reachable cuts.
+                                    var ideal = path.End + portal.ExitCenter - _target;
+                                    var local = path.End + portal.EntryCenter - aim;
+                                    float jumpCut=-1, steerCut=-1, bestJump=float.PositiveInfinity, bestTurn=float.PositiveInfinity;
+                                    DepartureWindows(path,.015f,center,margin,ideal,(lo,cut,hi) =>
+                                    {
+                                        if (cut>=path.Length-.02f) return;
+                                        var at = path.AtDistance(cut);
+                                        var d = ideal.DistanceTo(at);
+                                        if (d<bestJump) { bestJump=d; jumpCut=cut; }
+                                        var a=path.AtDistance(lo);
+                                        var span=path.AtDistance(hi)-a;
+                                        var u=Math.Clamp(Point2.Dot(local-a,span)/Math.Max(.0000001f,Point2.Dot(span,span)),0,1);
+                                        d=local.DistanceTo(a+span*u);
+                                        if (d<bestTurn) { bestTurn=d; steerCut=lo+(hi-lo)*u; }
+                                    });
+                                    if (jumpCut>0) Offer(node,m,1,portal.ExitCenter,portal,jumpCut,keep:true);
+                                    if (steerCut>0 && steerCut<path.Length-.02f)
+                                        Offer(node,m,1,p+path.AtDistance(steerCut),cut:steerCut,keep:true);
+                                }
                                 InsideDisk(path,center,margin,.012f,path.Length-.015f,cut =>
                                 {
                                     Offer(node,m,1,portal.ExitCenter,portal,cut,keep:true);

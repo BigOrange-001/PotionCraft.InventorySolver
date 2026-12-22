@@ -29,7 +29,7 @@ internal sealed partial class InventoryPanel : IDisposable
     private readonly MapWaypointOverlay _waypoints;
     private readonly MapAidOverlay _aids;
     private readonly RectTransform _settings;
-    private readonly Toggle _hybrid;
+    private readonly Toggle _hybrid, _minerals;
     private WorldSnapshot? _mapWorld;
     private readonly PanelLayoutSettings _layout;
     private readonly PanelModeState _mode;
@@ -112,6 +112,7 @@ internal sealed partial class InventoryPanel : IDisposable
     public bool RespectOrder => _respectOrder.isOn;
     public bool AllowRotationSalts => _allowRotationSalts.interactable && _allowRotationSalts.isOn;
     public bool AllowVortex => _allowVortex.isOn;
+    public bool AllowMinerals => _layout.AllowMinerals;
     public bool SafeOnly => _safeOnly.isOn;
     public bool FastCooling => _layout.FastCooling;
     public bool ShowMapMarkers => _showMapMarkers.isOn;
@@ -142,6 +143,7 @@ internal sealed partial class InventoryPanel : IDisposable
             scaler.screenMatchMode = CanvasScaler.ScreenMatchMode.MatchWidthOrHeight;
             scaler.matchWidthOrHeight = 0.5f;
             _interaction = _root.GetComponent<CanvasGroup>();
+            _interaction.alpha = 1f - _layout.Transparency / 100f;
             _interaction.interactable = false;
             _interaction.blocksRaycasts = false;
 
@@ -211,7 +213,7 @@ internal sealed partial class InventoryPanel : IDisposable
             _targetLabel = _ui.Label(target, "TargetDetail", "", 14, 34);
             UguiControls.FitText(_targetLabel, 12, 14);
             _targetLabel.color = RuntimeSkin.Muted;
-            _settings = BuildSettings(target, out _hybrid);
+            _settings = BuildSettings(target, out _hybrid, out _minerals);
 
             var steps = UguiControls.Rect("Recipe", body);
             UguiControls.Size(steps, PanelDocking.BodyHeight, PanelDocking.ColumnWidth(false));
@@ -421,6 +423,7 @@ internal sealed partial class InventoryPanel : IDisposable
         _timeProgress.parent.gameObject.SetActive(calculating);
         _timeSlider.SetEnabled(!calculating); _memorySlider.SetEnabled(!calculating); _segmented.interactable = !calculating;
         _hybrid.interactable = !calculating;
+        _minerals.interactable = !calculating && !_autoBrewing;
         _continueButton.interactable = !_autoBrewing && PlanSummary.CanContinue(_solverStatus);
         _hud.Render(_snapshot, SelectedTarget, _plan, _progress, _automatic.IsManualPending(_progress.ActiveIndex),
             _layout.EnableExactGrindAssist, _brewPhase, actions, calculating, Time.unscaledTime < _noticeUntil ? _notice : "");
@@ -466,7 +469,7 @@ internal sealed partial class InventoryPanel : IDisposable
     private void SyncWaypoints() => _waypoints.Sync(_snapshot, _plan, _progress, ShowMapMarkers && _sceneVisible && GameUiState.InAlchemy);
     public void SetMapWorld(WorldSnapshot? world) { _mapWorld = world; }
 
-    private RectTransform BuildSettings(Transform parent, out Toggle hybrid)
+    private RectTransform BuildSettings(Transform parent, out Toggle hybrid, out Toggle minerals)
     {
         var rect = UguiControls.Rect("SettingsDrawer", parent); UguiControls.Stretch(rect, 2);
         rect.gameObject.AddComponent<LayoutElement>().ignoreLayout = true;
@@ -474,6 +477,11 @@ internal sealed partial class InventoryPanel : IDisposable
         rect.gameObject.AddComponent<RectMask2D>();
         _ui.Label(rect, "SettingsTitle", "求解与辅助设置", 15, 22, _skin.TitleFont);
         var list = _ui.Scroll(rect, "SettingsList");
+        var transparency = BudgetControl(list, "透明度", 0, 80, 1, _layout.Transparency,
+            value => value + "%", value => _layout.Transparency = value);
+        transparency.onValueChanged.AddListener(value => _interaction.alpha = 1f - value / 100f);
+        minerals = AddSetting(list, "允许使用矿物（晶体）", AllowMinerals,
+            value => { _layout.AllowMinerals = value; ResetSelection(); });
         hybrid = AddSetting(list, "同时启用原版 Hybrid A*", Budget.EnableHybridAStar, _layout.SetHybrid);
         AddSetting(list, "分段搜索无改善时提前停止", Budget.AdaptiveStop, _layout.SetAdaptiveStop);
         AddSetting(list, "自动执行时快速冷却", FastCooling, value => _layout.FastCooling = value);

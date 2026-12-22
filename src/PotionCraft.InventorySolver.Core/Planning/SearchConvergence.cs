@@ -12,38 +12,19 @@ public sealed class SearchConvergence
     private (int Pieces, double Gold)? _floor;
     public string Reason { get; private set; } = "";
 
-    // Relax all walls, stock limits and angles. Before the first possible
-    // portal the radial displacement cannot exceed paid path length: water
-    // contracts it and rotation preserves the length of the remaining path.
-    // Grant FREE completion from any portal contact, even an unhelpful one.
-    // This bound may be very loose. It is never used to exclude a route.
     internal static (int Pieces, double Gold) LowerBound(SearchRequest request)
     {
         if (request.Compound != null || !RecipeRouteLibrary.IsFreshPot(request)) return default;
-        var world = request.World;
-        var origin = world.BasePosition;
-        double distance = request.Target.Position.DistanceTo(origin) - request.ContactRadius;
-        if (request.AllowVortex)
-            foreach (var gate in world.Map.Vortexes)
-                distance = Math.Min(distance, gate.ColliderCenter.DistanceTo(origin)
-                    - gate.ColliderRadius - world.Physics.Radius);
-        distance -= world.Physics.Offset.Length + .02;
-        if (!(distance > 0)) return default;
-        double cheapest = double.PositiveInfinity, rate = double.PositiveInfinity, reach = 0;
+        var offers = new System.Collections.Generic.List<(double, float)>();
         foreach (var item in request.Snapshot.Inventory)
         {
             if (!item.IsIngredient || item.Count <= 0) continue;
-            if (!item.PriceKnown || !(item.BasePrice > 0)) return default;
-            var definition = world.Ingredients.FirstOrDefault(m => m.Id == item.Id);
+            if (!item.PriceKnown) return default;
+            var definition = request.World.Ingredients.FirstOrDefault(m => m.Id == item.Id);
             if (definition == null) return default;
-            double length = IngredientPathProfile.For(definition, item.Count).MaxTravel * 1.001 + .02;
-            reach = Math.Max(reach, length);
-            cheapest = Math.Min(cheapest, item.BasePrice);
-            rate = Math.Min(rate, item.BasePrice / length);
+            offers.Add((item.BasePrice, IngredientPathProfile.For(definition, item.Count).MaxTravel));
         }
-        if (!(reach > 0) || distance > reach * SharedParetoPool.MaxCount) return default;
-        int count = (int)Math.Ceiling(distance / reach);
-        return (count, Math.Max(count * cheapest, rate * distance));
+        return new ReachabilityFloor(request, offers).From(request.World.BasePosition);
     }
 
     public bool Observe(SearchBudget budget, SearchRequest request, RecipePlan? plan)

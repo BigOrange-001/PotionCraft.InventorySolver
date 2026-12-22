@@ -41,6 +41,7 @@ internal sealed partial class ReachabilitySearch
         internal readonly object FieldGate = new();
         internal ObstaclePotential? Field;
         internal EconomyField? Prices, TerrainPrices;
+        internal ReachabilityFloor? Floor;
         internal PassageField? Passages;
         internal readonly object PassageGate=new();
         internal HealthField? Recovery;
@@ -65,7 +66,7 @@ internal sealed partial class ReachabilitySearch
         internal int Depth, Single, Pair;
         internal float BestGap = float.PositiveInfinity, BestWalk = float.PositiveInfinity;
         internal int Stagnant;
-        internal bool PortalsChecked, ControlsChecked, PairsRotated, Joined;
+        internal bool TangentsChecked, PortalsChecked, ControlsChecked, PairsRotated, Joined;
         internal int Steering, GuidedSteering, Round, SteeringPass, Combinations;
         internal int OpeningPass, WaterPairs, MixPass, Discount, DrawRound, FanPass, TransitPass;
         internal Frontier(Inputs shared, int index, int count)
@@ -122,7 +123,7 @@ internal sealed partial class ReachabilitySearch
         { Tail = tail; Depth = depth; Position = position; Steps = steps; Used = used; Cost = cost; Health = health; Angle = angle; }
     }
 
-    private ReachabilitySearch(SearchRequest request, SearchOptions options, SearchDiagnostics stats, int goal,
+    internal ReachabilitySearch(SearchRequest request, SearchOptions options, SearchDiagnostics stats, int goal,
         OrderConstraints order, Func<bool> expired, CancellationToken cancellation, Frontier lane,Point2? waypoint=null)
     {
         _request = request; _world = request.World; _options = options; _stats = stats;
@@ -246,6 +247,9 @@ internal sealed partial class ReachabilitySearch
                 inputs.Materials = materials.OrderBy(m => m.Price).ThenBy(m => m.Id, StringComparer.Ordinal).ToArray();
             }
             _materials = inputs.Materials;
+            if (inputs.Pool != null && _target.DistanceTo(_world.BasePosition) >= 20)
+                inputs.Floor ??= new ReachabilityFloor(_request, _materials.Select(m =>
+                    (stock[m.Id].PriceKnown ? m.Price : 0, m.Path.MaxTravel)));
             if (_lane.Count>1 && _options.MemoryMiB>=128 && _options.BudgetSeconds>=1)
                 inputs.Samples??=new Approaches(_options.MemoryMiB);
         }
@@ -309,7 +313,9 @@ internal sealed partial class ReachabilitySearch
         if (_lane.Work != null)
         {
             _field = inputs.Field;
-            if (_lane.Index%6==3 && _lane.Count>=8 && _options.Checkpoint && _options.BudgetSeconds>=1 &&
+            if (_goal==3 && _lane.Index%6==3 && (_lane.Count>=8 ||
+                _request.Optimization==OptimizationMode.CountFirst || _order.PrefersCount) &&
+                _options.Checkpoint && _options.BudgetSeconds>=1 &&
                 _request.AllowRotationSalts && !_order.ForbidsSalts && inputs.Pool!=null &&
                 _target.DistanceTo(root.Position)>=12 && double.IsPositiveInfinity(inputs.Pool.GoalGold(_goal,1)))
                 SearchChords(root,retry:++_lane.SteeringPass);
@@ -336,6 +342,12 @@ internal sealed partial class ReachabilitySearch
         }
         if (_request.AllowRotationSalts && !_order.ForbidsSalts && _goal == 3 && inputs.Pool != null)
         {
+            if (!_lane.TangentsChecked && _lane.Index==0 && _options.BudgetSeconds>=1 &&
+                (_request.Optimization==OptimizationMode.CountFirst || _order.PrefersCount))
+            {
+                _lane.TangentsChecked=true;
+                FollowTangents(root);
+            }
             for (; _lane.Steering < _openings.Length; _lane.Steering++)
                 SteerSingle(root, _openings[_lane.Steering]);
         }
@@ -349,7 +361,12 @@ internal sealed partial class ReachabilitySearch
         {
             Check();
             var depth = _lane.Depth;
-            var refine = depth == 0 && inputs.Pool != null && _goal == 3 && (cap > 2 || _request.AllowVortex && _world.Map.Vortexes.Count > 0) &&
+            // Keep the layered search for early hits. A price lane can also
+            // refine a distant I/II contact with intermediate pours and turns.
+            bool economy = _goal < 3 && _lane.Count >= 4 && _lane.Index % 6 == 1 &&
+                _request.Optimization == OptimizationMode.CostFirst && !_order.PrefersCount &&
+                _options.BudgetSeconds >= 1 && _target.DistanceTo(root.Position) >= 28;
+            var refine = depth == 0 && inputs.Pool != null && (_goal == 3 || economy) && (cap > 2 || _request.AllowVortex && _world.Map.Vortexes.Count > 0) &&
                 (_lane.Count == 1 || _lane.Index % 6 != 5);
             _stats.GeometryDepth = depth;
             _stats.FrontierBytes = Math.Max(_stats.FrontierBytes, frontier.Count * (1024L + depth * 512L));
@@ -416,7 +433,7 @@ internal sealed partial class ReachabilitySearch
                     bool prioritizeCost = _request.Optimization == OptimizationMode.CostFirst &&
                         !_order.PrefersCount && _lane.Count >= 8 && _lane.Index % 6 == 1 &&
                         _target.DistanceTo(root.Position) >= 28;
-                    if (!prioritizeCost && _field != null && _request.AllowRotationSalts && !_order.ForbidsSalts)
+                    if (!economy && !prioritizeCost && _field != null && _request.AllowRotationSalts && !_order.ForbidsSalts)
                     {
                         SearchChords(root);
                         for (; _lane.GuidedSteering < _openings.Length; _lane.GuidedSteering++)
@@ -523,6 +540,13 @@ internal sealed partial class ReachabilitySearch
     private bool Join(Prefix prefix, Material first, Material? second, float x, float y)
     {
         var track = (_lane.Shared.Pool!=null ? second?.Terminal : second?.Track) ?? PourRayTrack.Zero;
+        if (second!=null && !_refitting && _reattach==null && !_hasSwamp &&
+            !first.Path.HasCacheDifference && !second.Path.HasCacheDifference &&
+            first.Envelope.Value.Separated(second.Envelope.Value,x,y,_joinMargin))
+        {
+            _stats.EnvelopePrunes++;
+            return false;
+        }
         var trials = 0;
         bool Stop() { Check(); return trials >= 12; }
         bool Try(float a, float b)

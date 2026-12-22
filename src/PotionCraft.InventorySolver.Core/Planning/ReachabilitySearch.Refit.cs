@@ -199,7 +199,7 @@ internal sealed partial class ReachabilitySearch
             var before = _stats.RefitWins;
             var oldEnd = s.ExpectedPosition ?? default;
             var oldStart = ix > 0 ? original[ix-1].ExpectedPosition ?? default : _request.Snapshot.Brew!.Position;
-            void Probe(List<RecipeStep> variant,bool requeue=false)
+            void Probe(List<RecipeStep> variant,bool requeue=false,bool exact=false)
             {
                 Check();
                 if (variant.Count == 0) return;
@@ -208,7 +208,7 @@ internal sealed partial class ReachabilitySearch
                 if (!WorthTrying(count,price.Added,pool)) return;
                 _stats.RefitTrials++;
                 if (requeue) _stats.RequeueTrials++;
-                if (Fit(variant.ToArray(),materials,ix,rng,iteration>0 && (!requeue || iteration%3!=1)))
+                if (Fit(variant.ToArray(),materials,ix,rng,!exact && iteration>0 && (!requeue || iteration%3!=1)))
                 {
                     if (_hit != null && pool.Publish(_request,_hit))
                     {
@@ -242,6 +242,40 @@ internal sealed partial class ReachabilitySearch
                     }
                     var current = materials[s.IngredientId];
                     var delta = oldEnd - oldStart;
+                    // A single costly move may be dominated by two cheap
+                    // strokes even when neither one can span it. Alternate
+                    // projections along both full grind intervals, then
+                    // let Fit readjust the neighbors and replay the route.
+                    if (_request.Optimization==OptimizationMode.CostFirst && !_order.PrefersCount &&
+                        plan.IngredientCount<slots && iteration<selectable.Count && (lane%2==0 || _lane.Count==1) &&
+                        current.Price>2*_materials[0].Price && delta.Length>.1f)
+                    {
+                        var pairs=new List<(Material a,Material b,float u,float v,double score)>();
+                        float x=Point2.Dot(_axis,delta), y=Point2.Cross(_axis,delta);
+                        foreach (var a in _materials)
+                        {
+                            if (a.Price+_materials[0].Price>=current.Price) break;
+                            Check();
+                            foreach (var b in _materials)
+                            {
+                                if (a.Price+b.Price>=current.Price) break;
+                                if ((a==b && a.Limit<2) ||
+                                    !a.Track.Overlaps(b.Track,x,y,.45f)) continue;
+                                var u=Project(a.Path,delta*.5f);
+                                var v=Project(b.Path,delta-a.Path.EndAtGrind(u));
+                                u=Project(a.Path,delta-b.Path.EndAtGrind(v));
+                                var gap=delta.DistanceTo(a.Path.EndAtGrind(u)+b.Path.EndAtGrind(v));
+                                if (gap<.45f) pairs.Add((a,b,u,v,gap+.025*(a.Price+b.Price)));
+                            }
+                        }
+                        foreach (var pair in pairs.OrderBy(p=>p.score).Take(3))
+                        {
+                            var variant=new List<RecipeStep>(original);
+                            variant[ix]=pair.a.Step(pair.u);
+                            variant.Insert(ix+1,pair.b.Step(pair.v));
+                            Probe(variant,exact:true);
+                        }
+                    }
                     var cheaper = _materials.Where(m=>m.Price < current.Price)
                         .Select(m=>(m, grind:Project(m.Path,delta)))
                         .OrderBy(x=>x.m.Path.EndAtGrind(x.grind).DistanceTo(delta)+x.m.Price*.03).ToArray();
