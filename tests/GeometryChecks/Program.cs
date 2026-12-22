@@ -131,6 +131,10 @@ static SearchRequest Make(IngredientDefinition[] items, Point2 goal, int stock =
         new RecipeStep("Life","",0,"",new(1.6f,0),RecipeAction.Salt,amount:n),
         new RecipeStep("walk","",0,"",new(3.2f,0),RecipeAction.Stir),
         new RecipeStep("effect:Test","",0,"",new(3.2f,0),RecipeAction.Collect)},"");
+    var life=hot.Snapshot.Inventory.Single(i=>i.Id=="Life");
+    Check(ReachabilitySearch.AvailableDose(life,Dose(10).Steps.ToArray())==90 &&
+        ReachabilitySearch.AvailableDose(life,Dose(101).Steps.ToArray())==0,
+        "terminal steering spends only the salt remaining after earlier turns");
     var ok=RecipeReplay.Run(hot,Dose(100));
     Check(ok.Success && ok.Angle==0 && ok.MinimumHealth>.1f && !RecipeReplay.Run(hot,Dose(10)).Success &&
         !RecipeReplay.Run(hot,Dose(101)).Success && extra.Refill(0,100)==0 && extra.Refill(.95f,100)==1,

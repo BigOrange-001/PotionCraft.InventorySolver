@@ -37,6 +37,15 @@ internal sealed partial class ReachabilitySearch
         return false;
     }
 
+    internal static int AvailableDose(InventoryEntry stock,RecipeStep[] actions)
+    {
+        int rest=stock.Count;
+        foreach (var action in actions)
+            if (action.Action==RecipeAction.Salt && action.IngredientId==stock.Id)
+                rest=Math.Max(0,rest-action.Amount);
+        return rest;
+    }
+
     private bool TryStop(RecipeStep[] prefix, Point2 from, float angle, Point2 stop, int retry=0,
         RecipeStep? previousDose=null,float observedDistance=0)
     {
@@ -66,7 +75,7 @@ internal sealed partial class ReachabilitySearch
                 if (Math.Abs(unit) < .00001f || item.Count <= 0) continue;
                 var degrees = TierRules.DeltaAngle(angle, _request.Target.Rotation);
                 if (unit * degrees < 0) degrees += Math.Sign(unit) * 360;
-                var grains = Math.Min(item.Count, (int)Math.Round(degrees / unit));
+                var grains = Math.Min(AvailableDose(item,prefix), (int)Math.Round(degrees / unit));
                 if (grains <= 0 || !Fits(angle + grains * unit)) continue;
                 // Leave room for small grind and travel errors. At the exact
                 // threshold even the last float conversion can lose a grade.
@@ -77,13 +86,21 @@ internal sealed partial class ReachabilitySearch
                     prefix.Length <= 5 ? .00072f : .002f;
                 if (retry==1) margin+=.0017f;
                 if (retry==2) margin=Math.Max(margin+.004f,Math.Min(.047f,.002f+prefix.Length*.00085f));
-                if (retry==2 && _hasSwamp) margin=Math.Max(margin,.019f);
+                if (retry==2 && _hasSwamp)
+                {
+                    int strokes=prefix.Count(s=>s.Action==RecipeAction.Stir ||
+                        s.Action==RecipeAction.Ingredient && !s.QueueOnly && !s.IsTeleportation);
+                    margin=Math.Max(margin,Math.Min(.039f,.019f+strokes*.0011f));
+                }
                 bool Stable(float a) => Fits(a) &&
                     _world.Tiers.RawPower(Math.Max(observedDistance,distance + margin),
                         TierRules.DeltaAngle(a, _request.Target.Rotation)) >= 1;
                 var room = Stable(angle + grains * unit);
                 var lo = 0;
-                while (grains > lo + 1)
+                // If the estimated error exceeds the entire tier radius,
+                // a retry must try the closest attainable angle. Falling
+                // back to the nominal minimum would repeat the failed dose.
+                while ((room || retry==0) && grains > lo + 1)
                 {
                     var mid = (grains + lo) / 2;
                     if (room ? Stable(angle + mid * unit) : Fits(angle + mid * unit)) grains = mid; else lo = mid;
@@ -140,7 +157,11 @@ internal sealed partial class ReachabilitySearch
             // At zero collider offset, adding salt at the final stationary
             // stop cannot undo an earlier death, lost portal or missed ray.
             if (physics.Offset.Length<1e-6f && (!grade || _world.Tiers.RawPower(error,0)<1)) adjust=false;
-            if (grade) required=Math.Max(required,error+.0005f);
+            if (grade)
+            {
+                var extra=_hasSwamp && prefix.Length>10 ? .003f : .0005f;
+                required=Math.Max(required,error+extra);
+            }
         }
         if (_lane.Shared.Pool != null && _goal == 3 && !ToleratesDrift(_request, plan, _expired, _sim, Check,Reject))
         {
