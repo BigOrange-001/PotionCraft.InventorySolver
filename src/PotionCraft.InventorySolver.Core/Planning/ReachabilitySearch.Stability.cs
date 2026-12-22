@@ -98,6 +98,20 @@ internal sealed partial class ReachabilitySearch
                 if (!Safe(moved)) return false;
             }
         }
+        // A high refresh rate can change the very last cooling tick
+        // while an arc is still moving. Require a small positional margin
+        // at the actual final angle, including turns made before the stop.
+        bool hot=bends && steps.Any(s=>s.Action==RecipeAction.VortexArc);
+        if (hot && plan.PredictedTier==3 && steps[^1].ExpectedPosition is {} at)
+        {
+            var angle=steps[^1].ExpectedAngle;
+            if (request.World.Tiers.RawPower(at.DistanceTo(request.Target.Position)+.004f,
+                TierRules.DeltaAngle(angle,request.Target.Rotation))<1)
+            {
+                rejected?.Invoke(new RecipeReplayResult(false,at,angle,plan.MinimumHealth,0,"Collect"));
+                return false;
+            }
+        }
         bool Sensitive(RecipeStep s) => s.Action is RecipeAction.Pour or RecipeAction.VortexArc ||
             s.Action is RecipeAction.Stir or RecipeAction.Ingredient && !s.StirToEnd && !s.QueueOnly;
         RecipeStep Shift(RecipeStep s, float delta) => new RecipeStep(s.IngredientId,s.Name,s.GrindFraction,s.Instruction,
@@ -129,7 +143,7 @@ internal sealed partial class ReachabilitySearch
             // Changing the input phase can move the exact point where a
             // swamp starts deleting path. Perturb it jointly with the grind
             // and travel controls. The audit uses a separate random stream.
-            int frames=swamp ? 192 : fragileHealth ? 96 : 0;
+            int frames=swamp ? 192 : fragileHealth ? 96 : hot && request.World.Physics.UseTriggerUpdates ? 24 : 0;
             if (frames!=0) simulator??=new BrewingSimulator(request.World.Map,request.World.Physics,
                 allowVortex:request.AllowVortex,useAtlas:false);
             for (int k=0; k<ordinary+frames; k++)
@@ -150,6 +164,8 @@ internal sealed partial class ReachabilitySearch
                 else
                 {
                     var hz=(k%9) switch { 0=>30,1=>60,2=>90,3=>120,4=>144,5=>165,6=>240,7=>360,_=>rand.Next(30,361) };
+                    if (hot && !swamp && !fragileHealth)
+                        hz=(k%6) switch { 0=>30,1=>144,2=>210,3=>260,4=>300,_=>360 };
                     var phase=(k*.618034f)%1;
                     if (!Test(hz,timing,k,simulator!.WithSpoonFrames(hz,phase))) return false;
                 }

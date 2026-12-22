@@ -50,9 +50,12 @@ dotnet build tests/RouteAudit -c Release -o "$lab/check"
 dotnet "$lab/check/RouteAudit.dll" "$lab/maps" "$lab/full" "$lab/audited" 256
 & $py tests/ColdSearch/score.py "$lab/audited" "$lab/maps" "$lab/dump.csv"
 & $py tests/ColdSearch/report.py "$lab/audited" "$lab/report"
+& $py tests/ColdSearch/review.py "$lab/audited" "$lab/screened"
 & $py tests/ColdSearch/scarcity.py "$lab/limited.md" "$lab/early" "$lab/start"
 ```
 
 将 [The Alchemist's Tome 的 Recipe Dump](https://docs.google.com/spreadsheets/d/1NnccFzDo-gujhCQ3KH7p7-2bpqcTf7hiwmb-QsPuhYI/edit#gid=595197043) 导出为 `dump.csv`。仅计同基底、同药效、同等级、价格能核对且盐种受支持的记录。参考表不传给求解器。输出保留表格摘要、行号、缺项和过滤原因。
 
 游戏价按库存单价含盐计算。社区价按材料价四倍另加日盐每粒 0.18、月盐每粒 0.23。件数只计材料，另报盐粒数。最低价和最少件数各自比较，`one_plan` 要求同一条路线同时达标。无对照不计胜负。
+
+`review.py` 另报独立扰动复核和当前求解器筛选都通过的结果。两者使用不同的误差组合，保留各自的失败情况。
