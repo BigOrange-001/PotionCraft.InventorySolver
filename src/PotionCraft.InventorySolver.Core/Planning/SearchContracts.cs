@@ -226,6 +226,8 @@ public sealed class SearchDiagnostics
     public int TripleWins { get; internal set; }
     public int TripleChains { get; internal set; }
     public int ChainWins { get; internal set; }
+    public int RimTests { get; internal set; }
+    public int RimWins { get; internal set; }
     public int PullPairTests { get; internal set; }
     public int PullPairWins { get; internal set; }
     public int BarrierStarts { get; internal set; }
@@ -288,6 +290,8 @@ public sealed class SearchDiagnostics
         TripleWins+=other.TripleWins;
         TripleChains+=other.TripleChains;
         ChainWins+=other.ChainWins;
+        RimTests+=other.RimTests;
+        RimWins+=other.RimWins;
         PullPairTests+=other.PullPairTests;
         PullPairWins+=other.PullPairWins;
         BarrierStarts+=other.BarrierStarts;

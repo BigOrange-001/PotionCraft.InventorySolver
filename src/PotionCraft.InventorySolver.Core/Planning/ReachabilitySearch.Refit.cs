@@ -59,6 +59,7 @@ internal sealed partial class ReachabilitySearch
         };
         try
         {
+            if (lane.Index%3==1 && request.AllowVortex && !expired()) pass.MatchRim();
             if (lane.Index%2==1 && request.AllowRotationSalts && !order.ForbidsSalts && !expired())
                 pass.TurnBatch(token);
             if (lane.Index%2==1 && !expired()) pass.ReplanWindow(token);

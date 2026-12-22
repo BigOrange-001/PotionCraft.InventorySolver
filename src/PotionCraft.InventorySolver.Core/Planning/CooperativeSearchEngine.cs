@@ -245,7 +245,12 @@ public sealed class CooperativeSearchEngine
             diagnostics.CheckpointStates += stats.CheckpointStates;
         }
         if (hits.Any(c => c != null)) _routeCandidates = _routeCandidates.Concat(hits.OfType<SearchCandidate>()).ToArray();
-        var candidates=new List<SearchCandidate>(_routeCandidates);
+        var candidates=new List<SearchCandidate>(_routeCandidates.Count+SharedParetoPool.MaxCount);
+        foreach (var candidate in _routeCandidates)
+        {
+            var rebound=Rebind(candidate,request);
+            candidates.Add(rebound.Plan.GrindCertificate==null ? GrindRobustness.Exact(rebound,request) : rebound);
+        }
         long expanded=diagnostics.GeometryPrefixes;var depth=diagnostics.GeometryDepth;
         diagnostics.ImprovementProbes = probes.Sum();
         for(var i=0;i<lanes;i++)

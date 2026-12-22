@@ -128,6 +128,7 @@ internal static class Stress
         }
         return new {
             cost = plan.MaterialCost?.Added, count = plan.IngredientCount, salt = plan.SaltGrains,
+            optimization=plan.Optimization.ToString(), width=plan.GrindCertificate?.OperationalWidth,
             nominal.Success, nominal.Tier, nominal.Failure, minHealth, reserve, lowestAt, lowestAttempt, maxShift, failedShift, firstFailure,
             robust = nominal.Success && nominal.Tier == tier && errors.Count == 0 && minHealth > reserve, checks, errors,
             steps = steps.Select(s => new { action = s.Action.ToString(), id = s.IngredientId,

@@ -42,10 +42,15 @@ public static class CandidateVerification
         if (a.Plan.Optimization == OptimizationMode.CostFirst && b.Plan.Optimization == OptimizationMode.CostFirst &&
             a.Plan.MaterialCost?.Complete == true && b.Plan.MaterialCost?.Complete == true)
         { order = a.Plan.MaterialCost.Added.CompareTo(b.Plan.MaterialCost.Added); if (order != 0) return order; }
-        if (a.Plan.Optimization == OptimizationMode.CountFirst && b.Plan.Optimization == OptimizationMode.CountFirst &&
-            a.Plan.IngredientCount == b.Plan.IngredientCount &&
-            a.Plan.MaterialCost?.Complete == true && b.Plan.MaterialCost?.Complete == true)
-        { order = a.Plan.MaterialCost.Added.CompareTo(b.Plan.MaterialCost.Added); if (order != 0) return order; }
+        if (a.Plan.Optimization == OptimizationMode.CountFirst && b.Plan.Optimization == OptimizationMode.CountFirst)
+        {
+            // An exact certificate and a missing certificate can describe
+            // the same action. Neither should outrank the requested count.
+            order = a.Plan.IngredientCount.CompareTo(b.Plan.IngredientCount);
+            if (order != 0) return order;
+            if (a.Plan.MaterialCost?.Complete == true && b.Plan.MaterialCost?.Complete == true)
+            { order = a.Plan.MaterialCost.Added.CompareTo(b.Plan.MaterialCost.Added); if (order != 0) return order; }
+        }
         order = (a.Plan.GrindCertificate?.HasNarrowStep ?? false).CompareTo(b.Plan.GrindCertificate?.HasNarrowStep ?? false);
         if (order != 0) return order;
         order = PrimaryCost(a.Plan).CompareTo(PrimaryCost(b.Plan));

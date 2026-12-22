@@ -817,6 +817,15 @@ Console.WriteLine($"Arc control worst drift {arcDrift:F6}");
         "a noisy marker cannot extend the turn indefinitely");
 }
 Check(!bendSim.FollowArc(bend,default,0,1,1).Success,"arc must start inside the named vortex");
+{
+    var segment=new Polyline(new Point2[]{default,new(0,8)});
+    Check(ReachabilitySearch.TailReachesRay(segment,1,new(4,-3),new(3,0),new(1,0),.2f),
+        "interior of long remaining segment reaches beyond ray origin");
+    Check(ReachabilitySearch.TailReachesRay(segment,1,new(2.9f,-3),new(3,0),new(1,0),.2f),
+        "entry disk touches cap of ray even before crossing it");
+    Check(!ReachabilitySearch.TailReachesRay(segment,1,new(2.7f,-3),new(3,0),new(1,0),.2f),
+        "radius cannot rescue a suffix falling short");
+}
 var hooked = Herb("hook",4,2,native:new Point2[]{default,new(4,0),new(4,2)});
 var midway = Make(new[]{hooked},new(2,2));
 var split = new CooperativeSearchEngine().Search(midway,new SearchOptions(1,maxIngredients:1,workers:1));
@@ -963,6 +972,21 @@ var firstCount = new RecipePlan(1, "Water/Test", new[] { new RecipeStep("a","",1
     "", materialCost:new MaterialCost(0,8), optimization:OptimizationMode.CountFirst);
 var firstMoney = new RecipePlan(1, "Water/Test", new[] { new RecipeStep("b","",1,"",default(Point2)),
     new RecipeStep("c","",1,"",default(Point2)) }, "", materialCost:new MaterialCost(0,4), optimization:OptimizationMode.CountFirst);
+{
+    var exact=new RecipePlan(1,"Water/Test",firstCount.Steps,"",
+        grindCertificate:new GrindCertificate(0,0,0,0,0,1,true),materialCost:firstCount.MaterialCost,
+        optimization:OptimizationMode.CountFirst);
+    var broad=new RecipePlan(1,"Water/Test",firstMoney.Steps,"",
+        grindCertificate:new GrindCertificate(0,0,0,0,.4f,1,true),materialCost:firstMoney.MaterialCost,
+        optimization:OptimizationMode.CountFirst);
+    var one=new SearchCandidate(exact,default,0,1);
+    foreach (var p in new[]{firstMoney,broad})
+    {
+        var two=new SearchCandidate(p,default,0,1);
+        Check(CandidateVerification.Compare(one,two)<0 && CandidateVerification.Compare(two,one)>0,
+            "count preference before certificate representation on valid candidates");
+    }
+}
 Check(PlanAlternative.Select(new[] { new SearchCandidate(firstMoney,default,0,1), new SearchCandidate(firstCount,default,0,1) })
     .First().Plan == firstCount, "respect count preference for execution");
 var queued = Make(new[]{east},new(5,0), pending:true, stock:2);
