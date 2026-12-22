@@ -217,6 +217,9 @@ public sealed class SearchDiagnostics
     public int SingleHealth { get; internal set; }
     public int SingleDistance { get; internal set; }
     public int SingleAngle { get; internal set; }
+    public int ReentryTrials { get; internal set; }
+    public int ReentryWins { get; internal set; }
+    public int InverseWins { get; internal set; }
     public int BatchTrials { get; internal set; }
     public int BatchWins { get; internal set; }
     public int LinkPairs { get; internal set; }
@@ -264,6 +267,9 @@ public sealed class SearchDiagnostics
         SingleHealth+=other.SingleHealth;
         SingleDistance+=other.SingleDistance;
         SingleAngle+=other.SingleAngle;
+        ReentryTrials+=other.ReentryTrials;
+        ReentryWins+=other.ReentryWins;
+        InverseWins+=other.InverseWins;
         BatchTrials+=other.BatchTrials;
         BatchWins+=other.BatchWins;
         LinkPairs+=other.LinkPairs;

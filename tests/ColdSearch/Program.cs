@@ -48,6 +48,7 @@ while (true)
         d?.SweepPairs,d?.SweepWins,
         d?.SingleReplays,d?.SingleNominal,d?.SingleFragile,
         d?.SingleMotion,d?.SingleHealth,d?.SingleDistance,d?.SingleAngle,
+        d?.ReentryTrials,d?.ReentryWins,d?.InverseWins,
         d?.ExchangeTrials,d?.ExchangeWins,d?.LinkPairs,d?.LinkFinishes,d?.BatchTrials,d?.BatchWins,
         d?.LocalTrials,d?.LocalFinishes,
         d?.DetourTrials,d?.DetourWins,

@@ -679,6 +679,37 @@ foreach (var rate in new[]{30,60,90,120,144,165,240})
     Check(result.Success && frames>rate && spiral>3,"full spiral before flight "+rate);
 }
 
+// Invert a point anywhere on an Archimedean turn. Translate the
+// incoming line by a paid tail, then intersect in the target frame.
+{
+    var k=1/(MathF.PI*2);
+    var origin=new Point2(8,-11);
+    var lead=new Point2(1.73f,-1.4f);
+    Check(ReachabilitySearch.ReverseBend(default,k,2,new(1,0))==null &&
+        ReachabilitySearch.ReverseBend(new(2,0),k,2,new(1,0))==null,
+        "no radial inverse at a point singularity or outside the disk");
+    for (int j=0;j<96;j++)
+    {
+        var direction=new Point2(1,0).Rotate(j*53);
+        var axis=new Point2(1,0).Rotate(j*7);
+        var radius=1.22f+.11f*(j%10);
+        var theta=.04f+j*.064f;
+        var entry=direction*radius;
+        var relative=direction.Rotate(-theta*180/MathF.PI)*(radius-k*theta);
+        var curve=ReachabilitySearch.ReverseBend(relative,k,2.3f,axis)!;
+        Check(ReachabilitySearch.InverseSpiral(relative,k,theta).DistanceTo(entry)<.00001f,
+            "reverse spiral on the same angular branch "+j);
+        var start=origin+entry-lead-direction*1.5f;
+        var draw=PourRayTrack.FromArc(new PourRayTrack.Vertex[]{
+            new(default,axis,0),new(direction*3,axis,3)});
+        var diff=origin-lead-start;
+        var local=new Point2(Point2.Dot(axis,diff),Point2.Cross(axis,diff));
+        Check(draw.VisitPoint(curve,local,new(1,0),(s,t)=>
+            Math.Abs(s-1.5f)<.001f && Math.Abs(t-theta)<.001f &&
+            (start+direction*s+lead).DistanceTo(origin+ReachabilitySearch.InverseSpiral(relative,k,t))<.001f),
+            "shifted entry family intersects the approach "+j);
+    }
+}
 var arcDrift = 0f;
 foreach (var r in new[]{.6f,1.05f,1.65f,2f})
 foreach (var d in new[]{.18f,.86f,1.54f,3.07f,5.58f})
