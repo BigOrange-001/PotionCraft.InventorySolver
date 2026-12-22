@@ -57,7 +57,7 @@ while (true)
         d?.WindowSearches,d?.WindowStates,d?.WindowTrials,d?.WindowFinishes,
         d?.ChordMoves,d?.ChordFinishes,d?.OneGap,d?.PairGap,d?.FocusedLanes,d?.DiversifiedLanes,d?.PeakWorkers,
         cost=goals.Min(p=>p.MaterialCost?.Added), count=goals.Min(p=>(int?)p.IngredientCount) });
-    if (!segmented || !budget.ShouldAdvance(now,result.Status,false,d?.DeferredEdges ?? 0)) break;
+    if (!segmented || !budget.ShouldAdvance(now,result.Status,false,d?.DeferredEdges ?? 0,d?.GeometryTimedOut==true)) break;
     start = now;
     opts = budget.Options(++round,now);
     result = engine.Continue(opts);

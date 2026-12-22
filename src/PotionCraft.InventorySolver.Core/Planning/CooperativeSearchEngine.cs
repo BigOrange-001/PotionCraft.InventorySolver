@@ -120,7 +120,11 @@ public sealed class CooperativeSearchEngine
                     diagnostics.DiversifiedLanes++;
                 }
         }
-        var groups = haveGoal && !_geometry.Any(g => g.Work != null) ? 0 : _geometry.Length;
+        // A probe or refiner may have run out of time before opening a
+        // wave. Continue from the same query's geometry in that case.
+        var groups = haveGoal && !_geometry.Any(g => g.Work != null ||
+            continuing && !options.EnableHybridAStar && goal==3 && g.Shared.Materials!=null)
+            ? 0 : _geometry.Length;
         var geometricStats = Enumerable.Range(0, groups).Select(_ => new SearchDiagnostics()).ToArray();
         var hits = new SearchCandidate?[groups];
         var deadline = options.BudgetSeconds - Math.Min(.16, options.BudgetSeconds * .055);

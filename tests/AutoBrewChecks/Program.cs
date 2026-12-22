@@ -279,6 +279,12 @@ Check(maximum.Seconds == 300 && maximum.MemoryMiB == 4096, "five minute ceiling"
 var minimum = new SearchBudget(-1, false, 0);
 Check(minimum.Seconds == 1 && minimum.MemoryMiB == 64, "budget minima");
 Check(maximum.Options(0,0).MaxIngredients >= 17, "opening segment admits long inexpensive paths");
+Check(maximum.ShouldAdvance(5,SolverStatus.Tier3PlanReady,false,0,true) &&
+    !maximum.ShouldAdvance(300,SolverStatus.Tier3PlanReady,false,0,true) &&
+    !maximum.ShouldAdvance(5,SolverStatus.Tier3PlanReady,false,0,false) &&
+    !maximum.ShouldAdvance(5,SolverStatus.KnownImpossible,false,0,true) &&
+    !new SearchBudget(20,enableHybridAStar:true).ShouldAdvance(5,SolverStatus.Tier3PlanReady,false,0,true),
+    "resume a timed-out geometry slice without creating fake queue entries");
 Check(maximum.ShouldAdvance(5,SolverStatus.Tier3PlanReady,false,12) &&
     !maximum.ShouldAdvance(300,SolverStatus.Tier3PlanReady,false,12) &&
     !maximum.ShouldAdvance(5,SolverStatus.KnownImpossible,false,12), "resume only a useful deferred frontier within time");

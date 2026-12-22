@@ -274,7 +274,8 @@ internal sealed partial class SolverController : IDisposable
         _stalledSegments = result.Seconds < .15 && result.Expanded == _lastExpanded ? _stalledSegments + 1 : 0;
         _lastExpanded = result.Expanded;
         if (!final && _stalledSegments < 3 && !_session.DeadlineReached &&
-            _budget.ShouldAdvance(_elapsed.Elapsed.TotalSeconds, status, rejected, statsNow?.DeferredEdges ?? 0))
+            _budget.ShouldAdvance(_elapsed.Elapsed.TotalSeconds, status, rejected, statsNow?.DeferredEdges ?? 0,
+                statsNow?.GeometryTimedOut==true))
         {
             var next = Math.Min(_round + 1, 3);
             if (_session.TryContinue(completed.Request, _budget.Options(next, _elapsed.Elapsed.TotalSeconds)))
