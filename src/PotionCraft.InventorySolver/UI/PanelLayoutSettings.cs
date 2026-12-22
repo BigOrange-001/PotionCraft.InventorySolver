@@ -16,7 +16,7 @@ internal sealed class PanelLayoutSettings
     private readonly ConfigEntry<bool> _traderStock, _autoHaggle, _autoHaggleStart;
     private readonly ConfigEntry<bool> _exactGrind, _fastCooling;
     private readonly ConfigEntry<int> _seconds, _memoryMiB;
-    private readonly ConfigEntry<bool> _segmented, _hybrid;
+    private readonly ConfigEntry<bool> _segmented, _hybrid, _safeOnly, _allowVortex;
 
     public SearchBudget Budget => new SearchBudget(_seconds.Value, _segmented.Value, _memoryMiB.Value, _hybrid.Value);
     public void SetHybrid(bool enabled) => _hybrid.Value = enabled;
@@ -31,6 +31,8 @@ internal sealed class PanelLayoutSettings
             "Estimated search state budget across lanes (64-4096 MiB). Excludes game, map caches and scratch space.");
         _segmented = config.Bind("Solver", "Segmented", true, "Continue the search in five-second segments until a verified goal or the deadline.");
         _hybrid = config.Bind("Search", "EnableHybridAStar", false, "Also run the original Hybrid A* solver alongside geometric search.");
+        _safeOnly = config.Bind("Search", "SafeOnly", SearchPolicy.SafeOnlyByDefault, "只选保留生命余量且通过操作误差检查的路线。");
+        _allowVortex = config.Bind("Search", "AllowVortex", SearchPolicy.AllowVortexByDefault, "允许利用漩涡。");
         _fastCooling = config.Bind("AutoBrew", "FastCooling", true, "Clear residual heat after collection or leaving a vortex during automatic brewing.");
         _optimization = config.Bind("Solver", "OptimizationMode", OptimizationMode.CostFirst, "CostFirst uses standard material prices; CountFirst prefers fewer ingredients. Ingredient-limit orders select CountFirst automatically.");
         _pourRay = config.Bind("MapAids", "PourRay", true, "Show a live ink line from the bottle to the base origin.");
@@ -85,6 +87,8 @@ internal sealed class PanelLayoutSettings
     public bool CollisionEdges { get => _collisionEdges.Value; set => _collisionEdges.Value = value; }
     public bool BottlePeek { get => _bottlePeek.Value; set => _bottlePeek.Value = value; }
     public bool MapMarkers { get => _mapMarkers.Value; set => _mapMarkers.Value = value; }
+    public bool SafeOnly { get => _safeOnly.Value; set => _safeOnly.Value = value; }
+    public bool AllowVortex { get => _allowVortex.Value; set => _allowVortex.Value = value; }
     public bool TraderStock { get => _traderStock.Value; set => _traderStock.Value = value; }
     public bool AutoHaggle { get => _autoHaggle.Value; set => _autoHaggle.Value = value; }
     public bool AutoHaggleStart { get => _autoHaggleStart.Value; set => _autoHaggleStart.Value = value; }

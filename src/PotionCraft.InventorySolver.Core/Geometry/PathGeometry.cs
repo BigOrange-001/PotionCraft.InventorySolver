@@ -63,6 +63,18 @@ public sealed class Polyline
         if (_points.Length < 2 || distance >= Length) return End;
         var lo = 1; var hi = _arc.Length - 1;
         while (lo < hi) { var mid = (lo + hi) / 2; if (_arc[mid] < distance) lo = mid + 1; else hi = mid; }
+        return Interpolate(distance, lo);
+    }
+    // Physical stirring visits the arc in increasing order. Keep the
+    // cursor on the stack of that replay, never on the shared polyline.
+    internal Point2 Advance(float distance, ref int segment)
+    {
+        if (distance >= Length || _points.Length < 2) return End;
+        while (segment < _arc.Length - 1 && _arc[segment] < distance) segment++;
+        return Interpolate(distance, segment);
+    }
+    private Point2 Interpolate(float distance, int lo)
+    {
         var span = _arc[lo] - _arc[lo - 1];
         return span > 0 ? _points[lo - 1] + (_points[lo] - _points[lo - 1]) * ((distance - _arc[lo - 1]) / span) : _points[lo];
     }

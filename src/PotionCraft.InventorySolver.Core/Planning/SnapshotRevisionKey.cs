@@ -11,17 +11,17 @@ namespace PotionCraftInventorySolver.Core.Planning;
 public static class SnapshotRevisionKey
 {
     public static string Create(GameSnapshot state, string target, bool respect, long mapVersion, Polyline remaining, bool rotate) =>
-        Create(state, target, respect, mapVersion, remaining, rotate, true, false, null);
+        Create(state, target, respect, mapVersion, remaining, rotate, true);
 
     public static string Create(GameSnapshot state, string target, bool respect, long mapVersion, Polyline remaining, bool rotate,
-        bool allowRotationSalts, bool allowVortex = false, IEnumerable<PendingSegment>? pendingSegments = null, OptimizationMode optimization = OptimizationMode.CostFirst,
-        IEnumerable<string>? selectedBonuses = null, int maxTargetTier = 3)
+        bool allowRotationSalts, bool allowVortex = SearchPolicy.AllowVortexByDefault, IEnumerable<PendingSegment>? pendingSegments = null, OptimizationMode optimization = OptimizationMode.CostFirst,
+        IEnumerable<string>? selectedBonuses = null, int maxTargetTier = 3, bool safeOnly = SearchPolicy.SafeOnlyByDefault)
     {
         var b = new StringBuilder();
         void Add(object? value) { b.Append(Convert.ToString(value, CultureInfo.InvariantCulture)); b.Append('|'); }
         void Number(float value, float scale) => Add(Math.Round(value * scale));
         Add(state.IsReady); Add(state.BaseId); Add(mapVersion); Add(target); Add(respect); Add(rotate);
-        Add(allowRotationSalts); Add(allowVortex);
+        Add(allowRotationSalts); Add(allowVortex); Add(safeOnly);
         Add(optimization); Add(TargetTierPolicy.NormalizeCap(maxTargetTier));
         if (respect && selectedBonuses != null)
             foreach (var bonus in selectedBonuses.Distinct().OrderBy(k => k, StringComparer.Ordinal)) { Add("bonus"); Add(bonus); }

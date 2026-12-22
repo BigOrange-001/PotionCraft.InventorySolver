@@ -356,7 +356,7 @@ internal sealed partial class SolverController
             var limited = new GameSnapshot(snap.Sequence, snap.Availability, "", snap.BaseId, snap.BaseName,
                 null, snap.Brew, new[] { one }, snap.Targets);
             var query = new SearchRequest(req.World, limited, req.Target, req.ContactRadius, req.RemainingPath,
-                req.RotatePathOnPour, false, req.Revision + "/probe", false, false, req.PendingSegments);
+                req.RotatePathOnPour, false, req.Revision + "/probe", false, false, req.PendingSegments, safeOnly: req.SafeOnly);
             var timer = Stopwatch.StartNew();
             var hit = library.Find(query, 1, () => timer.ElapsedMilliseconds >= 1400)
                 .FirstOrDefault(c => c.Plan.PredictedTier == row.Tier && c.Plan.IngredientCount == 1);

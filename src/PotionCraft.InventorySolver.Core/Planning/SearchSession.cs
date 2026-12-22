@@ -49,7 +49,8 @@ public sealed class SearchSession : IDisposable
     public bool TryContinue(SearchRequest request, SearchOptions options)
     {
         if (_disposed) throw new ObjectDisposedException(nameof(SearchSession));
-        if (IsRunning || _retained?.Revision != request.Revision || _engine?.RetainedRevision != request.Revision ||
+        if (IsRunning || _retained?.Revision != request.Revision || _retained.SafeOnly != request.SafeOnly ||
+            _retained.AllowVortex != request.AllowVortex || _engine?.RetainedRevision != request.Revision ||
             _engineUsesHybrid != options.EnableHybridAStar) return false;
         _queued = _retained; _options = options; _queuedContinue = true; StartQueued(); return true;
     }

@@ -150,7 +150,7 @@ internal sealed partial class ReachabilitySearch
                 bool Stable(float a) => Fits(a) &&
                     _world.Tiers.RawPower(Math.Max(observedDistance,distance + margin),
                         TierRules.DeltaAngle(a, _request.Target.Rotation)) >= 1;
-                var room = Stable(angle + grains * unit);
+                var room = _request.SafeOnly && Stable(angle + grains * unit);
                 var lo = 0;
                 // If the estimated error exceeds the entire tier radius,
                 // a retry must try the closest attainable angle. Falling
@@ -229,7 +229,7 @@ internal sealed partial class ReachabilitySearch
                 required=Math.Max(required,error+extra);
             }
         }
-        if (_lane.Shared.Pool != null && _goal == 3 && !ToleratesDrift(_request, plan, _expired, _sim, Check,Reject))
+        if (_lane.Shared.Pool != null && !ToleratesDrift(_request, plan, _expired, _sim, Check,Reject))
         {
             _stats.RejectedIntervals++;
             if (pieces==1) _stats.SingleFragile++;
@@ -269,7 +269,7 @@ internal sealed partial class ReachabilitySearch
             if (GrindRobustness.VerifyBoundaryProduct(certified, _request, Check, profiles, _world.SpatialIndex))
             {
                 var normalized=GrindRobustness.NormalizeExecution(certified, _request, profiles);
-                if (ReferenceEquals(normalized,certified) || _lane.Shared.Pool==null || _goal!=3 ||
+                if (ReferenceEquals(normalized,certified) || _lane.Shared.Pool==null ||
                     ToleratesDrift(_request, normalized.Plan, _expired, _sim, Check)) _hit=normalized;
             }
         }

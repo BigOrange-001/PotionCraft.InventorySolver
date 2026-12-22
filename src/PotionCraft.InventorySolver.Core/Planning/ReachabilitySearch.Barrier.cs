@@ -130,7 +130,7 @@ internal sealed partial class ReachabilitySearch
                     if (!(score<best) || !WorthTrying(source.Depth+2,estimate,pool)) return;
                     var jump=spin.Salt==null ? Advance(source,m,grind) :
                         TurnAndAdvance(new Edge(source,m,grind,end,null,0,0,false,spin));
-                    if (jump==null || jump.Health<.25f) return;
+                    if (jump==null || _request.SafeOnly && jump.Health<.25f) return;
                     after=jump;
                     best=score;
                 }

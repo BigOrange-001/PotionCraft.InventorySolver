@@ -32,7 +32,7 @@ public sealed class PlanAlternative
             string.Concat(groups.Select(g => $"{g.Key.Length}:{g.Key}={g.Sum(s => s.Amount)};"));
     }
 
-    public static IReadOnlyList<PlanAlternative> Select(IReadOnlyList<SearchCandidate> verified)
+    public static IReadOnlyList<PlanAlternative> Select(IReadOnlyList<SearchCandidate> verified, bool safeOnly = SearchPolicy.SafeOnlyByDefault)
     {
         var valid = verified.Where(c => c.Plan.MeetsOrder && c.Plan.PredictedTier > 0).ToArray();
         if (valid.Length == 0) return Array.Empty<PlanAlternative>();
@@ -58,7 +58,7 @@ public sealed class PlanAlternative
         Add(count.First(), "少料");
         Add(steps.First(), "少步");
         foreach (var option in safe)
-            if (!seen.Contains(option.Signature)) { Add(option, "稳妥"); break; }
+            if (!seen.Contains(option.Signature)) { Add(option, safeOnly ? "稳妥" : "备选"); break; }
         foreach (var option in cost) Add(option, "备选");
         return output;
     }

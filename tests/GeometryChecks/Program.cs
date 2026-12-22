@@ -43,9 +43,11 @@ var passed = 0;
     var contour=new Polyline(raw);
     raw[0]=new(900,700);
     Check(contour.Points.SequenceEqual(data),"public contour does not alias the input array");
+    int segment = 1;
     foreach (float d in new[]{-1f,0f,.24f,float.BitIncrement(.24f),1.23f,contour.Length,contour.Length+1})
     {
         var at=contour.AtDistance(d);
+        Check(contour.Advance(Math.Max(0, d), ref segment).Equals(at), "arc cursor matches binary search including repeated vertices");
         var before=new List<Point2>{data[0]};
         var after=new List<Point2>{default};
         for (int i=1;i<data.Length;i++)
@@ -78,7 +80,7 @@ static IngredientDefinition Herb(string id, float x, float y, float min = .1f, b
 static SearchRequest Make(IngredientDefinition[] items, Point2 goal, int stock = 1, ZoneShape[]? walls = null,
     RequirementSnapshot[]? rules = null, int tier = 3, float rotation = 0, int salt = 0, bool allowSalt = true,
     Point2 start = default, Point2 origin = default, bool pending = false, VortexDefinition[]? portals = null,
-    bool allowVortex = true, PhysicsSettings? settings=null, AuxiliarySaltSettings? extra=null)
+    bool allowVortex = true, PhysicsSettings? settings=null, AuxiliarySaltSettings? extra=null, bool safeOnly=true)
 {
     var target = new EffectTarget("Water/Test", "Test", "Test", goal, rotation, EffectDiscovery.Known);
     var distance = new CurveModel(new[] { new CurveKey(0, .7f), new CurveKey(.015f, .7f), new CurveKey(.4f, 0) });
@@ -99,7 +101,51 @@ static SearchRequest Make(IngredientDefinition[] items, Point2 goal, int stock =
     var state = new GameSnapshot(1, SnapshotAvailability.Ready, "", "Water", "Water", order, brew, inventory, new[] { target });
     return new SearchRequest(world, state, target, .4f,
         pending ? new Polyline(new Point2[] { default, new(.2f,0) }) : Polyline.Empty, true, order != null, "fixture",
-        allowSalt, allowVortex && portals != null, maxTargetTier: tier);
+        allowSalt, allowVortex && portals != null, maxTargetTier: tier, safeOnly: safeOnly);
+}
+
+{
+    var crossing = Herb("cross", 1, 0, 1);
+    SearchRequest Cross(float damage, bool safe) => Make(new[] { crossing }, new(1, 0),
+        walls: new[] { ZoneShape.Circle(ZoneKind.Strong, new(.5f, 0), 2) },
+        settings: new PhysicsSettings(.04f, default, strong: -damage, coldStirArc: .1f), safeOnly: safe);
+    var risk = Cross(.96f, false);
+    var safe = Cross(.96f, true);
+    var defaults = new SearchRequest(risk.World, risk.Snapshot, risk.Target, .4f, Polyline.Empty, true, false, "defaults");
+    Check(defaults.AllowVortex && defaults.SafeOnly, "vortex and safe mode on by default");
+    string Key(bool only) => SnapshotRevisionKey.Create(risk.Snapshot, risk.Target.Id, false, 3, Polyline.Empty, true, true, safeOnly: only);
+    Check(Key(true) != Key(false), "safety changes invalidate a search");
+    var options = new SearchOptions(.5, maxIngredients: 1, workers: 1);
+    var crossingSolver = new CooperativeSearchEngine();
+    var crossingRoute = crossingSolver.Search(risk, options).Candidates.FirstOrDefault();
+    var plan = crossingRoute?.Plan;
+    Check(plan != null && RecipeReplay.Run(risk, plan).Success && plan.MinimumHealth > 0 &&
+        plan.MinimumHealth < ReachabilitySearch.HealthReserve(risk.World.Physics),
+        "risky mode can return a surviving crossing below the safety reserve");
+    Check(crossingSolver.Search(safe, options).Candidates.Count == 0, "safe mode excludes the same crossing");
+    Check(crossingSolver.Search(Cross(1.5f, false), options).Candidates.Count == 0, "risky mode still excludes fatal crossings");
+    var stored = new RecipeRouteLibrary();
+    Check(stored.Remember(risk, crossingRoute!) && stored.Find(risk, 1).Count > 0 && stored.Find(safe, 1).Count == 0,
+        "a previously recorded risky route cannot bypass the active safety filter");
+}
+
+{
+    // Price by inventory index: two short strokes cost less than one
+    // long stroke. A partial vertical stroke and a pour complete either.
+    var sweep = Make(new[] { Herb("short", 3, 0), Herb("north", 0, 4), Herb("long", 6, 0) }, new(5, 3), stock: 2);
+    var ledger = new MaterialCostLedger(sweep.Snapshot);
+    var found = new List<(int Count, double Price)>();
+    StrokeSweep.Find(sweep, new EffectGoal(sweep.Target, 3, sweep.ContactRadius),
+        new SearchOptions(maxIngredients: 3), new BrewingSimulator(sweep.World.Map, sweep.World.Physics),
+        () => false, (steps, end, stop) =>
+        {
+            var proposal = steps.Append(new RecipeStep("", "", 0, "", stop, RecipeAction.Pour, travelDistance: end.DistanceTo(stop)))
+                .Append(new RecipeStep("effect:Test", "", 0, "", stop, RecipeAction.Collect));
+            if (!RecipeReplay.Run(sweep, new RecipePlan(1, sweep.Target.Id, proposal, "")).Success) return false;
+            found.Add((steps.Length, ledger.Estimate(steps).Added));
+            return true;
+        });
+    Check(found.Contains((2, 5)) && found.Contains((3, 4)), "sweep keeps a cheaper longer chain after a short finish");
 }
 
 {
@@ -777,6 +823,9 @@ Check(Probe(Make(new[]{east}, new(10,0), portals:new[]{portal}), 1)?.Plan.UsesVo
     Check(RecipeReplay.Run(request,nominal).Success && RecipeReplay.Run(request,nominal,worst).Success &&
         !ReachabilitySearch.ToleratesDrift(request,nominal,()=>false),
         "shorter grinds and a longer stir can jointly exhaust a queue that passes single errors");
+    var relaxed = Make(herbs, new(12, 0), safeOnly: false);
+    Check(RecipeReplay.Run(relaxed, nominal).Success &&
+        ReachabilitySearch.ToleratesDrift(relaxed, nominal, () => false), "allow a nominally valid fragile stir when requested");
     var stopped=ReachabilitySearch.FinishTinyTail(steps)!;
     var fixedPlan=new RecipePlan(1,"Water/Test",stopped,"");
     Check(!steps[2].StirToEnd && stopped[2].StirToEnd && RecipeReplay.Run(request,fixedPlan,worst).Success &&

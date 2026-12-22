@@ -1,5 +1,6 @@
 using System;
 using System.Linq;
+using System.Threading.Tasks;
 using PotionCraftInventorySolver.Core.Simulation;
 using PotionCraftInventorySolver.Core.Model;
 
@@ -11,6 +12,7 @@ internal sealed partial class ReachabilitySearch
     // stroke. Allow a second native tick for a shifted crossing or exit.
     internal static float HealthReserve(PhysicsSettings p) =>
         p.ColdStirArc*Math.Abs(p.Strong)*(p.InstantRegeneration ? 1 : 2);
+    private float RequiredReserve => _request.SafeOnly ? HealthReserve(_world.Physics) : 0;
 
     // Teleportation sets the position but does not reset a paid tail or
     // a heading modified by earlier pours. Drop earlier controls only
@@ -28,14 +30,25 @@ internal sealed partial class ReachabilitySearch
         return start;
     }
 
+    private static readonly (int Hz, float Phase, bool Spoon)[] Cadences =
+        (from hz in new[] { 30, 60, 144, 90, 120, 165 }
+         from phase in new[] { 0f, .35f, .7f }
+         let fast = hz switch { 30 => 240, 60 => 360, 90 => 200, 120 => 300, _ => 0 }
+         from sample in new[] { (hz, phase, false), (hz, phase, true), (fast, phase, true) }
+         where sample.Item1 != 0
+         select sample).ToArray();
+
     // A finite stress screen, independent of the interval certificate. Use
     // fixed-distance pours even when replay could automatically re-aim one.
     internal static bool ToleratesDrift(SearchRequest request, RecipePlan plan, Func<bool> expired,
         BrewingSimulator? simulator = null, Action? checkpoint = null,
-        Action<RecipeReplayResult>? rejected = null)
+        Action<RecipeReplayResult>? rejected = null, ParallelOptions? parallel = null, Action<float>? minimum = null)
     {
         // Reserve health against contact-order drift.
         // This is a candidate filter; an in-progress brew is never stopped here.
+        // Callers have already checked the exact route. Opting into risk
+        // removes only the extra reserve and perturbation screen.
+        if (!request.SafeOnly) return plan.MinimumHealth > 0;
         var reserve = HealthReserve(request.World.Physics);
         if (plan.MinimumHealth <= reserve)
         {
@@ -63,23 +76,30 @@ internal sealed partial class ReachabilitySearch
         {
             simulator ??= new BrewingSimulator(request.World.Map,request.World.Physics,
                 allowVortex:request.AllowVortex,useAtlas:false);
-            foreach (var hz in new[] {30,60,144,90,120,165})
-            foreach (var phase in new[] {0f,.35f,.7f})
+            (RecipeReplayResult Result, bool Swamp) Frame(int index)
+            {
+                var (hz, phase, spoon) = Cadences[index];
+                var probe = spoon ? simulator.WithSpoonFrames(hz, phase) : simulator.WithRenderCadence(hz, phase);
+                var result = RecipeReplay.Run(request, plan, simulator: probe, checkpoint: checkpoint,
+                    pulseDelta: (_, _) => 1f / hz, correctFinalPour: false);
+                return (result, probe.SwampFrames > 0);
+            }
+            // Compound verification runs between searches, with no active
+            // solver lanes. Each frame has its own simulator. Reduce the
+            // results in serial order, keeping all callbacks on the caller.
+            (RecipeReplayResult Result, bool Swamp)[]? samples = null;
+            if (parallel != null && parallel.MaxDegreeOfParallelism > 1 && checkpoint == null && steps.Count > 4)
             {
                 if (expired()) return false;
-                bool TestFrame(BrewingSimulator probe,int fps)
-                {
-                    var result=RecipeReplay.Run(request,plan,simulator:probe,checkpoint:checkpoint,
-                        pulseDelta:(_,_)=>1f/fps,correctFinalPour:false);
-                    swamp|=probe.SwampFrames>0;
-                    return Safe(result);
-                }
-                if (!TestFrame(simulator.WithRenderCadence(hz,phase),hz) || expired() ||
-                    !TestFrame(simulator.WithSpoonFrames(hz,phase),hz)) return false;
-                // Keep the vortex time step consistent with the frame that
-                // supplies the spoon movement, including zero-tick frames.
-                int fast=hz switch { 30=>240,60=>360,90=>200,120=>300,_=>0 };
-                if (fast>0 && (expired() || !TestFrame(simulator.WithSpoonFrames(fast,phase),fast))) return false;
+                samples = new (RecipeReplayResult, bool)[Cadences.Length];
+                Parallel.For(0, samples.Length, parallel, i => { samples[i] = Frame(i); });
+            }
+            for (int i = 0; i < Cadences.Length; i++)
+            {
+                if (expired()) return false;
+                var sample = samples == null ? Frame(i) : samples[i];
+                swamp |= sample.Swamp;
+                if (!Safe(sample.Result)) return false;
             }
         }
         // A small position shift can remove a single clear frame between
@@ -291,6 +311,7 @@ internal sealed partial class ReachabilitySearch
                 if (!Safe(Run(true))) return false;
             }
         }
+        minimum?.Invoke(low);
         return true;
     }
 }

@@ -33,6 +33,8 @@ ThreadPool.GetMinThreads(out var min, out var io);
 ThreadPool.SetMinThreads(Math.Max(min, workers), io);
 var budget = new SearchBudget(seconds, true, 4096);
 var engine = new BonusAwareSearch(routes:null);
+SearchCandidate? preview = null;
+engine.FirstSolution = (_, candidate) => preview ??= candidate;
 using var process = Process.GetCurrentProcess();
 var cpuStart = process.TotalProcessorTime;
 var watch = Stopwatch.StartNew();
@@ -56,7 +58,10 @@ var chain = winner?.Steps.SkipWhile(s => s.Action != RecipeAction.Collect).Skip(
 bool reset = chain?.Any(s => s.Action == RecipeAction.Pour &&
     s.ExpectedPosition?.DistanceTo(first.World.BasePosition) < .001f) == true;
 var plans = outcome.Candidates.Take(3).Select(c => Stress.Evaluate(request, c.Plan, first.MaxTargetTier, true, samples)).ToArray();
+// Measure preview quality separately: the first executable solution
+// might have been superseded before the end of its slice.
+var firstPlan = preview == null ? null : Stress.Evaluate(request, preview.Plan, first.MaxTargetTier, true, samples);
 Console.WriteLine(JsonSerializer.Serialize(new {
     targets, stock, seconds, workers, samples, cpu, reset, elapsed=watch.Elapsed.TotalSeconds,
-    overrun=watch.Elapsed.TotalSeconds>seconds, status=outcome.Status.ToString(), slices, plans
+    overrun=watch.Elapsed.TotalSeconds>seconds, status=outcome.Status.ToString(), slices, firstPlan, plans
 }));

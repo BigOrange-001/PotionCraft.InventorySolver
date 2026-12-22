@@ -121,7 +121,7 @@ internal sealed partial class ReachabilitySearch
                         float rating=Math.Min(1.4f,slack)+.16f*slack+(float)rng.NextDouble()*.38f;
                         if (next.TryGetValue(bin,out var before) && before.rank>=rating+health) return;
                         var child=Advance(here,m,m.Path.GrindAtArc(arc));
-                        if (child==null || child.Health<HealthReserve(_world.Physics)) return;
+                        if (child==null || child.Health<=RequiredReserve) return;
                         rating+=child.Health*health;
                         if (before.child==null || rating>before.rank) next[bin]=(rating,child);
                     }

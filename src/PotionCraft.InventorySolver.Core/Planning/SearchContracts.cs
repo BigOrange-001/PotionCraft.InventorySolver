@@ -109,11 +109,13 @@ public sealed class SearchRequest
     public SearchRequest(WorldSnapshot world, GameSnapshot snapshot, EffectTarget target, float contactRadius, Polyline remainingPath,
         bool rotatePathOnPour, bool respectOrder, string revision, bool allowRotationSalts = true, bool allowVortex = SearchPolicy.AllowVortexByDefault,
         IEnumerable<PendingSegment>? pendingSegments = null, OptimizationMode optimization = OptimizationMode.CostFirst,
-        IEnumerable<string>? selectedBonuses = null, int maxTargetTier = 3, CompoundSpec? compound = null)
+        IEnumerable<string>? selectedBonuses = null, int maxTargetTier = 3, CompoundSpec? compound = null,
+        bool safeOnly = SearchPolicy.SafeOnlyByDefault)
     {
         World = world; Snapshot = snapshot; Target = target; ContactRadius = contactRadius; RemainingPath = remainingPath;
         RotatePathOnPour = rotatePathOnPour; RespectOrder = respectOrder; Revision = revision;
         AllowRotationSalts = allowRotationSalts; AllowVortex = allowVortex;
+        SafeOnly = safeOnly;
         Optimization = optimization;
         SelectedBonuses = Frozen.Copy(selectedBonuses ?? Array.Empty<string>());
         Compound = compound; MaxTargetTier = TargetTierPolicy.NormalizeCap(maxTargetTier);
@@ -131,6 +133,7 @@ public sealed class SearchRequest
     public string Revision { get; }
     public bool AllowRotationSalts { get; }
     public bool AllowVortex { get; }
+    public bool SafeOnly { get; }
     public IReadOnlyList<PendingSegment> PendingSegments { get; }
     public OptimizationMode Optimization { get; }
     public IReadOnlyList<string> SelectedBonuses { get; }

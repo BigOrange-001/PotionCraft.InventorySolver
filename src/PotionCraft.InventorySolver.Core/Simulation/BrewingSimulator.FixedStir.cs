@@ -129,6 +129,7 @@ public sealed partial class BrewingSimulator
         var priorCenter = pos + offset;
         var lost = default(Point2);
         var cursor = 0f;
+        int segment = 1;
         var minimum = health;
         var cache = default(Bounds2);
         var frame = 0;
@@ -196,7 +197,7 @@ public sealed partial class BrewingSimulator
             }
             var stop = consumed >= left ? path.Length : Math.Min(path.Length, cursor + consumed);
             if (!(stop > cursor)) return new StirResult(false, pos, health, minimum, "该帧搅拌无路径进展");
-            var next = path.AtDistance(stop);
+            var next = path.Advance(stop, ref segment);
             // Use the absolute path point outside swamps to avoid accumulating
             // rounding errors across thousands of additions.
             var rawTarget = start + (next - origin) - lost;

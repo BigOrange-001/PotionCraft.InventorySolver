@@ -171,7 +171,7 @@ internal sealed partial class SolverController : IDisposable
         var snapshot = _reader.Capture(); panel.SetSnapshot(snapshot);
         var target = panel.SelectedTarget;
         if (target == null) { panel.SetSolverStatus(SolverStatus.Unavailable, "请先选择目标。"); return; }
-        if (!_map.TryCreateRequest(snapshot, target, panel.RespectOrder, panel.AllowRotationSalts, panel.AllowVortex, out var request, out var reason, panel.Optimization, panel.SelectedBonuses, panel.MaxTargetTier, panel.CompoundGoals))
+        if (!_map.TryCreateRequest(snapshot, target, panel.RespectOrder, panel.AllowRotationSalts, panel.AllowVortex, out var request, out var reason, panel.Optimization, panel.SelectedBonuses, panel.MaxTargetTier, panel.CompoundGoals, panel.SafeOnly))
         { panel.SetSolverStatus(SolverStatus.Unsupported, reason); return; }
         _round = more ? Math.Min(_round + 1, 3) : 0;
         _budget = panel.Budget;
@@ -187,7 +187,7 @@ internal sealed partial class SolverController : IDisposable
             $"  ·  最多 {_budget.Seconds} 秒  ·  状态预算 {_budget.MemoryMiB} MiB");
         _log("Search started: target=" + target.Id + ", base=" + snapshot.BaseId + ", map=" + request!.World.Map.Version +
             ", budget=" + _budget.Seconds + "s, segmented=" + _budget.Segmented + ", memoryMiB=" + _budget.MemoryMiB + ", respectOrder=" + panel.RespectOrder +
-            ", salts=" + panel.AllowRotationSalts + ", vortex=" + panel.AllowVortex + ", maxTier=" + panel.MaxTargetTier +
+            ", salts=" + panel.AllowRotationSalts + ", vortex=" + panel.AllowVortex + ", safeOnly=" + panel.SafeOnly + ", maxTier=" + panel.MaxTargetTier +
             ", hybrid=" + _budget.EnableHybridAStar);
     }
 
@@ -195,7 +195,7 @@ internal sealed partial class SolverController : IDisposable
     {
         var target = _panel?.SelectedTarget;
         return target != null &&
-            _map.TryCreateRequest(snapshot, target, _panel!.RespectOrder, _panel.AllowRotationSalts, _panel.AllowVortex, out var current, out _, _panel.Optimization, _panel.SelectedBonuses, _panel.MaxTargetTier, _panel.CompoundGoals) &&
+            _map.TryCreateRequest(snapshot, target, _panel!.RespectOrder, _panel.AllowRotationSalts, _panel.AllowVortex, out var current, out _, _panel.Optimization, _panel.SelectedBonuses, _panel.MaxTargetTier, _panel.CompoundGoals, _panel.SafeOnly) &&
             current!.Revision == request.Revision;
     }
     private void Preview(CompletedSearch early)
@@ -211,7 +211,7 @@ internal sealed partial class SolverController : IDisposable
             candidate.Plan.PredictedTier != RecipeMapExtractor.VerifyNative(candidate, validation) ||
             !RecipeMapExtractor.VerifyOrder(candidate, validation)) return;
         panel.SetSnapshot(fresh);
-        _choices = PlanAlternative.Select(early.Outcome.Candidates);
+        _choices = PlanAlternative.Select(early.Outcome.Candidates, early.Request.SafeOnly);
         _published = early.Request; _preview = early;
         _bonusNotice = "";
         _publishedTechDetail = $"首个方案已复核 · {_elapsed.Elapsed.TotalSeconds:F3} 秒";
@@ -254,7 +254,7 @@ internal sealed partial class SolverController : IDisposable
         // Prefer the worker's final interval certificate on ties, but never
         // lose a verified first solution when refinement produces no improvement.
         if (previous != null && !approved.Contains(previous)) approved.Add(previous);
-        var choices = PlanAlternative.Select(approved);
+        var choices = PlanAlternative.Select(approved, completed.Request.SafeOnly);
         var verified = choices.FirstOrDefault();
         var statsNow = result.Diagnostics;
         if (statsNow != null)
@@ -337,7 +337,7 @@ internal sealed partial class SolverController : IDisposable
                 if (!_budget.EnableHybridAStar)
                     nextStep += "也可在设置勾选「同时启用原版 Hybrid A*」。";
                 else if (!completed.Request.AllowVortex && completed.Request.World.Map.Vortexes.Count > 0)
-                    nextStep += "也可以勾选「允许利用漩涡」。";
+                    nextStep += "也可以勾选「允许漩涡」。";
                 message = $"已搜 {_segment} 段，耗时 {_elapsed.Elapsed.TotalSeconds:F1} 秒。{nextStep}";
             }
             panel.SetSolverStatus(rejected ? SolverStatus.BudgetExhausted : result.Status, message,
@@ -379,7 +379,7 @@ internal sealed partial class SolverController : IDisposable
         _stockWarning = false;
         var salt = plan.SaltGrains > 0 ? $" · 盐 {plan.SaltGrains} 粒" : " · 无盐";
         var vortex = _choices[index].Vortex ? " · 含漩涡" : "";
-        _publishedDetail = _bonusNotice + PlanSummary.Describe(plan) +
+        _publishedDetail = (request.SafeOnly ? "" : "允许冒险，未检查操作误差。") + _bonusNotice + PlanSummary.Describe(plan) +
             (plan.IsFallback ? "，可继续搜索。" : "。") +
             $"新增 {plan.IngredientCount} 件 / {_choices[index].Kinds} 种{salt}{vortex} · 最低生命 {plan.MinimumHealth:P0}。";
         if (plan.GrindCertificate is { } proof)
@@ -395,7 +395,8 @@ internal sealed partial class SolverController : IDisposable
         if (plan == null || !current.IsReady || current.Brew == null || current.BaseId != initial.Snapshot.BaseId ||
             _panel?.SelectedTarget?.Id != initial.Target.Id || _map.World?.Map.Version != initial.World.Map.Version ||
             _panel.RespectOrder != initial.RespectOrder || _panel.AllowRotationSalts != initial.AllowRotationSalts ||
-            _panel.AllowVortex != initial.AllowVortex || _panel.MaxTargetTier != initial.MaxTargetTier) return false;
+            _panel.AllowVortex != initial.AllowVortex || _panel.SafeOnly != initial.SafeOnly ||
+            _panel.MaxTargetTier != initial.MaxTargetTier) return false;
         return PlanExecutionGuard.IsConsistent(current, initial.Snapshot, plan, initial.Target.EffectId, initial.RespectOrder, out reason, inTransitIndex);
     }
     public void Dispose() { StopAutoBrew("模组已关闭"); EndProbe(); _session.Dispose(); _map.Reset(); _panel = null; }
