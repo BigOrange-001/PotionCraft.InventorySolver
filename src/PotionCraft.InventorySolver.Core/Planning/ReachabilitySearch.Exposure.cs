@@ -73,23 +73,30 @@ internal sealed partial class ReachabilitySearch
                 (Rate(x,y+1)*(1-a)+Rate(x+1,y+1)*a)*b;
         }
 
-        internal void Accumulate(Point2 from,Polyline path,float arc,ref float hp,ref float worst)
+        internal void Line(Point2 a,Point2 b,float length,ref float hp,ref float worst)
         {
-            float previous=0;
-            var a=from;
+            int count=Math.Max(1,(int)MathF.Ceiling(length/.14f));
+            var stride=(b-a)/count;
+            for (int j=0;j<count;j++)
+            {
+                hp=Math.Min(1,hp+At(a+stride*(j+.5f))*(length/count));
+                worst=Math.Min(worst,hp);
+            }
+        }
+
+        internal void Accumulate(Point2 from,Polyline path,float arc,ref float hp,ref float worst,float start=0)
+        {
+            float previous=start;
+            if (start>=arc) return;
+            var a=from+path.AtDistance(start);
             for (int i=1;i<path.Points.Count;i++)
             {
+                if (path.ArcAt(i)<=start) continue;
                 var end=path.ArcAt(i)>=arc;
                 var t=end ? arc : path.ArcAt(i);
                 if (!end && t-previous<.089f) continue;
                 var b=from+(end ? path.AtDistance(arc) : path.Points[i]);
-                int count=Math.Max(1,(int)MathF.Ceiling((t-previous)/.14f));
-                var stride=(b-a)/count;
-                for (int j=0;j<count;j++)
-                {
-                    hp=Math.Min(1,hp+At(a+stride*(j+.5f))*((t-previous)/count));
-                    worst=Math.Min(worst,hp);
-                }
+                Line(a,b,t-previous,ref hp,ref worst);
                 if (end) break;
                 previous=t;
                 a=b;

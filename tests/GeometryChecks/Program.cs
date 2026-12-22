@@ -896,6 +896,11 @@ Check(!bendSim.FollowArc(bend,default,0,1,1).Success,"arc must start inside the 
     hp=low=1;
     damage.Accumulate(new(0,4),new Polyline(new Point2[]{default,new(10,0)}),10,ref hp,ref low);
     Check(hp==1 && low==1,"translated safe stroke never exceeds full health");
+    hp=low=.30f;
+    damage.Accumulate(default,new Polyline(new Point2[]{default,new(10,0)}),10,ref hp,ref low,6);
+    Check(Math.Abs(hp-.6f)<.0001f && low>=.299f,"a resumed stroke excludes all damage before its cut");
+    damage.Line(new(8,0),new(6,0),2,ref hp,ref low);
+    Check(Math.Abs(hp-.75f)<.0001f,"interior pour uses its actual length for recovery");
 }
 var hooked = Herb("hook",4,2,native:new Point2[]{default,new(4,0),new(4,2)});
 var midway = Make(new[]{hooked},new(2,2));

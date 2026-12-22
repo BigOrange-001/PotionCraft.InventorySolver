@@ -20,8 +20,8 @@ internal sealed partial class ReachabilitySearch
         int cap=Math.Min(SharedParetoPool.MaxCount,_options.MaxIngredients);
         var plans=Enumerable.Range(3,cap-2).Select(i=>pool.At(i)?.Plan).OfType<RecipePlan>()
             .Where(p=>p.PredictedTier==3 && p.MaterialCost?.Complete==true &&
-                p.Steps.All(s=>s.Action is RecipeAction.Ingredient or RecipeAction.Pour or RecipeAction.Collect) &&
-                p.Steps.All(s=>s.Action!=RecipeAction.Ingredient || s.StirToEnd && !s.QueueOnly))
+                p.Steps.All(s=>s.Action is RecipeAction.Ingredient or RecipeAction.Pour or
+                    RecipeAction.Stir or RecipeAction.Collect))
             .OrderBy(p=>p.MaterialCost!.Added).ToArray();
         if (plans.Length==0) return;
         var rng=new Random(_lane.Index*4177+_lane.Round*2311);
