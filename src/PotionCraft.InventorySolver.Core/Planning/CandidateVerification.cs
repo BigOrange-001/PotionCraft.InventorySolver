@@ -31,63 +31,44 @@ public static class CandidateVerification
         (a.MeetsOrder || !b.MeetsOrder) && a.IngredientCount <= b.IngredientCount &&
         a.MaterialCost?.Complete == true && b.MaterialCost?.Complete == true && a.MaterialCost.Added <= b.MaterialCost.Added;
 
-    public static int Compare(SearchCandidate a, SearchCandidate b)
+    internal static readonly IComparer<SearchCandidate> ByCount =
+        Comparer<SearchCandidate>.Create((a, b) => CompareForMode(a, b, OptimizationMode.CountFirst));
+    internal static readonly IComparer<SearchCandidate> ByCost =
+        Comparer<SearchCandidate>.Create((a, b) => CompareForMode(a, b, OptimizationMode.CostFirst));
+
+    public static int Compare(SearchCandidate a, SearchCandidate b) =>
+        CompareForMode(a, b, a.Plan.Optimization == OptimizationMode.CountFirst && b.Plan.Optimization == OptimizationMode.CountFirst
+            ? OptimizationMode.CountFirst : OptimizationMode.CostFirst);
+
+    private static int CompareForMode(SearchCandidate a, SearchCandidate b, OptimizationMode mode)
     {
         var order = b.Plan.MeetsOrder.CompareTo(a.Plan.MeetsOrder);
         if (order != 0) return order;
         order = b.Plan.PredictedTier.CompareTo(a.Plan.PredictedTier);
         if (order != 0) return order;
-        // A known currency budget is a hard objective. Operability remains the next
-        // criterion at the same price; missing-price fixtures keep their old count policy.
-        if (a.Plan.Optimization == OptimizationMode.CostFirst && b.Plan.Optimization == OptimizationMode.CostFirst &&
-            a.Plan.MaterialCost?.Complete == true && b.Plan.MaterialCost?.Complete == true)
-        { order = a.Plan.MaterialCost.Added.CompareTo(b.Plan.MaterialCost.Added); if (order != 0) return order; }
-        if (a.Plan.Optimization == OptimizationMode.CountFirst && b.Plan.Optimization == OptimizationMode.CountFirst)
-        {
-            // An exact certificate and a missing certificate can describe
-            // the same action. Neither should outrank the requested count.
-            order = a.Plan.IngredientCount.CompareTo(b.Plan.IngredientCount);
-            if (order != 0) return order;
-            if (a.Plan.MaterialCost?.Complete == true && b.Plan.MaterialCost?.Complete == true)
-            { order = a.Plan.MaterialCost.Added.CompareTo(b.Plan.MaterialCost.Added); if (order != 0) return order; }
-        }
-        order = (a.Plan.GrindCertificate?.HasNarrowStep ?? false).CompareTo(b.Plan.GrindCertificate?.HasNarrowStep ?? false);
+        // Use the same ordering before native verification and when selecting
+        // alternatives. Incomplete prices cannot win on a partial sum.
+        var count = a.Plan.IngredientCount.CompareTo(b.Plan.IngredientCount);
+        var cost = a.Plan.RankedCost.CompareTo(b.Plan.RankedCost);
+        if (mode == OptimizationMode.CountFirst && count != 0) return count;
+        if (cost != 0) return cost;
+        if (count != 0) return count;
+        order = a.Plan.IngredientKinds.CompareTo(b.Plan.IngredientKinds);
         if (order != 0) return order;
-        order = PrimaryCost(a.Plan).CompareTo(PrimaryCost(b.Plan));
-        if (order != 0) return order;
-        if (a.Plan.Optimization == OptimizationMode.CountFirst && b.Plan.Optimization == OptimizationMode.CountFirst &&
-            a.Plan.MaterialCost != null && b.Plan.MaterialCost != null)
-        { order = a.Plan.MaterialCost.Added.CompareTo(b.Plan.MaterialCost.Added); if (order != 0) return order; }
-        if (a.Plan.Optimization == OptimizationMode.CostFirst && b.Plan.Optimization == OptimizationMode.CostFirst &&
-            a.Plan.MaterialCost != null && b.Plan.MaterialCost != null)
+        // Automation does not pay for manual difficulty. Break residual ties
+        // on resources and physical results, never steps or grind precision.
+        if (mode == OptimizationMode.CostFirst && a.Plan.MaterialCost?.Complete == true && b.Plan.MaterialCost?.Complete == true)
         {
             order = a.Plan.MaterialCost.ProtectionAdded.CompareTo(b.Plan.MaterialCost.ProtectionAdded);
             if (order != 0) return order;
         }
-        if (a.Plan.GrindCertificate != null && b.Plan.GrindCertificate != null)
-        {
-            order = b.Plan.GrindCertificate.OperationalWidth.CompareTo(a.Plan.GrindCertificate.OperationalWidth);
-            if (order != 0) return order;
-            order = b.Plan.GrindCertificate.ConservativeHealth.CompareTo(a.Plan.GrindCertificate.ConservativeHealth);
-            if (order != 0) return order;
-        }
-        order = a.Plan.IngredientCount.CompareTo(b.Plan.IngredientCount);
-        if (order != 0) return order;
         order = a.Plan.SaltGrains.CompareTo(b.Plan.SaltGrains);
         if (order != 0) return order;
-        if (a.Plan.PredictedTier == 3)
-        {
-            order = b.Power.CompareTo(a.Power);
-            if (order != 0) return order;
-        }
-        order = a.Plan.TravelDistance.CompareTo(b.Plan.TravelDistance);
-        if (order != 0) return order;
-        order = a.Plan.UsesVortex.CompareTo(b.Plan.UsesVortex);
-        if (order != 0) return order;
-        order = a.Plan.Steps.Count.CompareTo(b.Plan.Steps.Count);
-        if (order != 0) return order;
         order = b.Power.CompareTo(a.Power);
-        return order != 0 ? order : b.Plan.MinimumHealth.CompareTo(a.Plan.MinimumHealth);
+        if (order != 0) return order;
+        var healthA = a.Plan.GrindCertificate?.ConservativeHealth ?? a.Plan.MinimumHealth;
+        var healthB = b.Plan.GrindCertificate?.ConservativeHealth ?? b.Plan.MinimumHealth;
+        return healthB.CompareTo(healthA);
     }
     public static double PrimaryCost(RecipePlan plan) => plan.Optimization == OptimizationMode.CostFirst && plan.MaterialCost != null ?
         plan.MaterialCost.Added : plan.IngredientCount;

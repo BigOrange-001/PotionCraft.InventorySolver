@@ -76,6 +76,22 @@ public sealed class RecipePlan
     public int? MandatoryTier { get; }
     public bool IsFallback => PredictedTier != GoalTier;
     public int IngredientCount { get; }
+    // Most provisional plans never tie on both price and count. Only
+    // enumerate distinct ingredients on demand, using the frozen steps.
+    private int _ingredientKinds = -1;
+    internal int IngredientKinds
+    {
+        get
+        {
+            if (IngredientCount < 2) return IngredientCount;
+            if (_ingredientKinds >= 0) return _ingredientKinds;
+            var kinds = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var step in Steps)
+                if (step.Action == RecipeAction.Ingredient) kinds.Add(step.IngredientId);
+            return _ingredientKinds = kinds.Count;
+        }
+    }
+    internal double RankedCost => MaterialCost?.Complete == true ? MaterialCost.Added : double.PositiveInfinity;
     public float TravelDistance { get; }
     public GrindCertificate? GrindCertificate { get; }
     public MaterialCost? MaterialCost { get; }

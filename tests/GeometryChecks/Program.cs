@@ -1954,6 +1954,58 @@ var firstMoney = new RecipePlan(1, "Water/Test", new[] { new RecipeStep("b","",1
 }
 Check(PlanAlternative.Select(new[] { new SearchCandidate(firstMoney,default,0,1), new SearchCandidate(firstCount,default,0,1) })
     .First().Plan == firstCount, "respect count preference for execution");
+{
+    var stockUsed = new IngredientUsage(new Dictionary<string,int>{{"a",2},{"b",1}},new[]{"a","b","c"});
+    var after = stockUsed.Add("a").Add("a").Add("c");
+    Check(stockUsed.Count==2 && stockUsed.AddedKinds==0 && after.Count==3 && after.AddedKinds==2,
+        "rank newly added kinds separately from existing order ingredients");
+}
+foreach (var mode in new[] { OptimizationMode.CountFirst, OptimizationMode.CostFirst })
+{
+    SearchCandidate Ranked(string ingredients, double gold, int pours=0, float grind=1, bool complete=true,
+        int grade=3, bool meets=true)
+    {
+        var steps = ingredients.Select(id => new RecipeStep(id.ToString(),"",grind,"",null))
+            .Concat(Enumerable.Repeat(new RecipeStep("water","",0,"",null,RecipeAction.Pour),pours));
+        var recipe = new RecipePlan(1,"Water/Levitation",steps,"",grade,meetsOrder:meets,
+            materialCost:new MaterialCost(0,gold,complete:complete),optimization:mode);
+        return new SearchCandidate(recipe,default,0,1);
+    }
+    void Prefer(SearchCandidate winner, SearchCandidate other, string reason)
+    {
+        Check(CandidateVerification.Compare(winner,other)<0 && CandidateVerification.Compare(other,winner)>0 &&
+            PlanAlternative.Select(new[]{other,winner},false).First().Candidate==winner &&
+            PlanAlternative.Select(new[]{winner,other},true).First().Candidate==winner, mode+" "+reason);
+    }
+    var levitation = Ranked("aabcd",98.8,1);
+    Prefer(levitation,Ranked("aaabb",302),"five ingredients: price before number of kinds");
+    Prefer(Ranked("ab",10,2),Ranked("aaa",10),"count before kinds and actions at equal cost");
+    Prefer(Ranked("aaa",10,2),Ranked("abc",10),"kinds before actions at equal count and price");
+    var simple = Ranked("ab",10);
+    var precise = new SearchCandidate(new RecipePlan(1,"Water/Levitation",Ranked("ab",10,8,.6f).Plan.Steps,"",
+        usesVortex:true,grindCertificate:new GrindCertificate(0,0,0,0,.001f,1,true),
+        materialCost:simple.Plan.MaterialCost,optimization:mode),default,0,1);
+    Check(CandidateVerification.Compare(simple,precise)==0 && CandidateVerification.Compare(precise,simple)==0 &&
+        PlanAlternative.Select(new[]{precise,simple},false).First().Candidate==precise &&
+        PlanAlternative.Select(new[]{simple,precise},false).First().Candidate==simple,
+        "no manual difficulty tiebreak for extra actions, vortex or precision");
+    Prefer(Ranked("ab",10),Ranked("aa",1,complete:false),"do not rank incomplete prices as bargains");
+    Prefer(Ranked("ab",10),Ranked("a",1,grade:2),"preserve highest grade");
+    Prefer(Ranked("ab",10),Ranked("a",1,meets:false),"preserve mandatory requirements");
+    var cheaper = Ranked("abc",9);
+    var fewer = Ranked("ab",10);
+    var countMode = mode == OptimizationMode.CountFirst;
+    Prefer(countMode ? fewer : cheaper,countMode ? cheaper : fewer,"selected objective first");
+    var choices = PlanAlternative.Select(new[]{cheaper,fewer});
+    Check(choices.Count==2 && choices.Single(x=>x.Label=="省钱").Candidate==cheaper &&
+        choices.Single(x=>x.Label=="少料").Candidate==fewer,"preserve both alternative objectives");
+    var convergence = new SearchConvergence();
+    var budget = new SearchBudget(300);
+    var nearby = Make(new[] {Herb("east",5,0)},new(4,0), stock:20);
+    Check(!convergence.Observe(budget,nearby,Ranked("ab",10,grind:.6f).Plan) &&
+        !convergence.Observe(budget,nearby,Ranked("aa",10,grind:.6f).Plan) &&
+        convergence.Observe(budget,nearby,Ranked("aa",10).Plan),"fewer kinds reset patience, easier grinds do not");
+}
 var queued = Make(new[]{east},new(5,0), pending:true, stock:2);
 var selector = new CooperativeSearchEngine();
 var noFallback = selector.Search(queued,new SearchOptions(.6,maxIngredients:2,workers:2));

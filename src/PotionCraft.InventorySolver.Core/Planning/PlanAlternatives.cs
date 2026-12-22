@@ -15,7 +15,7 @@ public sealed class PlanAlternative
     public bool Vortex { get; }
     public string Label { get; private set; } = "";
     private string Signature { get; }
-    private double Cost => Plan.MaterialCost?.Complete == true ? Plan.MaterialCost.Added : double.PositiveInfinity;
+    private double Cost => Plan.RankedCost;
     private float Safety => Plan.GrindCertificate?.ConservativeHealth ?? Plan.MinimumHealth;
 
     private PlanAlternative(SearchCandidate candidate)
@@ -38,8 +38,8 @@ public sealed class PlanAlternative
         if (valid.Length == 0) return Array.Empty<PlanAlternative>();
         var grade = valid.Max(c => c.Plan.PredictedTier);
         var pool = valid.Where(c => c.Plan.PredictedTier == grade).Select(c => new PlanAlternative(c)).ToArray();
-        var cost = pool.OrderBy(x => x.Cost).ThenBy(x => x.Plan.IngredientCount).ThenBy(x => x.Plan.Steps.Count);
-        var count = pool.OrderBy(x => x.Plan.IngredientCount).ThenBy(x => x.Kinds).ThenBy(x => x.Cost);
+        var cost = pool.OrderBy(x => x.Candidate, CandidateVerification.ByCost);
+        var fewest = pool.OrderBy(x => x.Candidate, CandidateVerification.ByCount).First();
         var steps = pool.OrderBy(x => x.Plan.Steps.Count).ThenBy(x => x.Cost);
         var safe = pool.OrderBy(x => x.Plan.GrindCertificate?.HasNarrowStep == true)
             .ThenBy(x => x.Salt).ThenBy(x => x.Vortex).ThenByDescending(x => x.Safety)
@@ -53,9 +53,9 @@ public sealed class PlanAlternative
             output.Add(option);
         }
         var cheapest = cost.First();
-        if (pool[0].Plan.Optimization == OptimizationMode.CountFirst) Add(count.First(), "少料");
+        if (pool[0].Plan.Optimization == OptimizationMode.CountFirst) Add(fewest, "少料");
         if (!double.IsInfinity(cheapest.Cost)) Add(cheapest, "省钱");
-        Add(count.First(), "少料");
+        Add(fewest, "少料");
         Add(steps.First(), "少步");
         foreach (var option in safe)
             if (!seen.Contains(option.Signature)) { Add(option, safeOnly ? "稳妥" : "备选"); break; }

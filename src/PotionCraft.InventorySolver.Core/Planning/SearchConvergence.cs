@@ -89,7 +89,6 @@ public sealed class SearchConvergence
         plan.Optimization != prior.Optimization || plan.PredictedTier != prior.PredictedTier ||
         plan.IngredientCount != prior.IngredientCount ||
         Math.Abs(plan.MaterialCost!.Added - prior.MaterialCost!.Added) > .000001 ||
-        plan.SaltGrains < prior.SaltGrains || plan.Steps.Count < prior.Steps.Count ||
-        plan.MinimumHealth > prior.MinimumHealth + .01f ||
-        (plan.GrindCertificate?.OperationalWidth ?? 0) > (prior.GrindCertificate?.OperationalWidth ?? 0) + .001f;
+        plan.IngredientKinds < prior.IngredientKinds || plan.SaltGrains < prior.SaltGrains ||
+        plan.MinimumHealth > prior.MinimumHealth + .01f;
 }
