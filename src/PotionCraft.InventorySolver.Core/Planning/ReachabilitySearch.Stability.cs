@@ -43,17 +43,19 @@ internal sealed partial class ReachabilitySearch
             foreach (var phase in new[] {0f,.35f,.7f})
             {
                 if (expired()) return false;
-                bool TestFrame(BrewingSimulator probe)
+                bool TestFrame(BrewingSimulator probe,int fps)
                 {
                     var result=RecipeReplay.Run(request,plan,simulator:probe,checkpoint:checkpoint,
-                        pulseDelta:(_,_)=>1f/hz,correctFinalPour:false);
+                        pulseDelta:(_,_)=>1f/fps,correctFinalPour:false);
                     swamp|=probe.SwampFrames>0;
                     return Safe(result);
                 }
-                if (!TestFrame(simulator.WithRenderCadence(hz,phase)) || expired() ||
-                    !TestFrame(simulator.WithSpoonFrames(hz,phase))) return false;
-                if ((hz==30 || hz==60) && (expired() ||
-                    !TestFrame(simulator.WithSpoonFrames(hz==30 ? 240 : 360,phase)))) return false;
+                if (!TestFrame(simulator.WithRenderCadence(hz,phase),hz) || expired() ||
+                    !TestFrame(simulator.WithSpoonFrames(hz,phase),hz)) return false;
+                // Keep the vortex time step consistent with the frame that
+                // supplies the spoon movement, including zero-tick frames.
+                int fast=hz switch { 30=>240,60=>360,90=>200,120=>300,_=>0 };
+                if (fast>0 && (expired() || !TestFrame(simulator.WithSpoonFrames(fast,phase),fast))) return false;
             }
         }
         var g = new float[steps.Count];
@@ -100,7 +102,7 @@ internal sealed partial class ReachabilitySearch
                         (1 + .16f * MathF.Sin(step*3.31f+frame*1.61f+seed)) / fps);
                 if (!Safe(result)) return false;
                 if (probe==null || plan.PredictedTier!=3) return true;
-                var allowance=swamp && steps.Count>12 ? .006f : .002f;
+                var allowance=swamp ? .006f : .002f;
                 if (request.World.Tiers.RawPower(result.Position.DistanceTo(request.Target.Position)+allowance,
                     TierRules.DeltaAngle(result.Angle,request.Target.Rotation))>=1) return true;
                 rejected?.Invoke(new RecipeReplayResult(false,result.Position,result.Angle,result.MinimumHealth,0,"Collect"));
@@ -111,7 +113,7 @@ internal sealed partial class ReachabilitySearch
             // Changing the input phase can move the exact point where a
             // swamp starts deleting path. Perturb it jointly with the grind
             // and travel controls. The audit uses a separate random stream.
-            int frames=swamp ? 128 : fragileHealth ? 96 : 0;
+            int frames=swamp ? 192 : fragileHealth ? 96 : 0;
             if (frames!=0) simulator??=new BrewingSimulator(request.World.Map,request.World.Physics,
                 allowVortex:request.AllowVortex,useAtlas:false);
             for (int k=0; k<ordinary+frames; k++)
