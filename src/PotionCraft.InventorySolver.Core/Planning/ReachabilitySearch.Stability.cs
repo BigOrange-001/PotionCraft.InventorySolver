@@ -123,6 +123,25 @@ internal sealed partial class ReachabilitySearch
         if (swamp || fragileHealth || steps.Any(Sensitive))
         {
             var altered = steps.ToArray();
+            // Every queued grind can shorten the available stroke while
+            // every partial stir consumes more of it. A random joint draw
+            // rarely reaches this corner, even after hundreds of replays.
+            if (steps.Any(s=>s.Action is RecipeAction.Ingredient or RecipeAction.Stir &&
+                !s.QueueOnly && !s.StirToEnd && !s.IsTeleportation))
+            {
+                for (int i=0;i<steps.Count;i++)
+                {
+                    var step=steps[i];
+                    g[i]=Math.Max(0,step.GrindFraction-.0001f);
+                    if (step.Action is RecipeAction.Ingredient or RecipeAction.Stir &&
+                        !step.StirToEnd && !step.QueueOnly && !step.IsTeleportation)
+                        altered[i]=Shift(step,.0005f);
+                }
+                if (expired()) return false;
+                var shortQueue=new RecipePlan(plan.SnapshotSequence,plan.TargetId,altered,plan.Consumption,plan.PredictedTier);
+                if (!Safe(RecipeReplay.Run(request,shortQueue,g,simulator:simulator,
+                    checkpoint:checkpoint,correctFinalPour:false))) return false;
+            }
             bool Test(int fps, PulseTiming timing, int seed, BrewingSimulator? probe=null)
             {
                 var other = new RecipePlan(plan.SnapshotSequence,plan.TargetId,altered,plan.Consumption,plan.PredictedTier);

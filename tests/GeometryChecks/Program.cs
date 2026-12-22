@@ -753,6 +753,27 @@ Check(Probe(Make(new[]{east}, new(10,0), portals:new[]{portal}), 1)?.Plan.UsesVo
     }
 }
 {
+    var herbs=new[]{Herb("first",6,0,.5f),Herb("second",6,0,.5f)};
+    var request=Make(herbs,new(12,0));
+    RecipeStep[] steps={
+        new("first","",1,"",default,queueOnly:true),
+        new("second","",1,"",default,queueOnly:true),
+        new("second","",0,"",new(11.9992f,0),RecipeAction.Stir,0,11.9992f,false,expectedRemainingPathLength:.0008f),
+        new("effect:Test","",0,"",new(11.9992f,0),RecipeAction.Collect)
+    };
+    var nominal=new RecipePlan(1,"Water/Test",steps,"");
+    var worst=new[]{.9999f,.9999f,0,0};
+    Check(RecipeReplay.Run(request,nominal).Success && RecipeReplay.Run(request,nominal,worst).Success &&
+        !ReachabilitySearch.ToleratesDrift(request,nominal,()=>false),
+        "shorter grinds and a longer stir can jointly exhaust a queue that passes single errors");
+    var stopped=ReachabilitySearch.FinishTinyTail(steps)!;
+    var fixedPlan=new RecipePlan(1,"Water/Test",stopped,"");
+    Check(!steps[2].StirToEnd && stopped[2].StirToEnd && RecipeReplay.Run(request,fixedPlan,worst).Success &&
+        ReachabilitySearch.ToleratesDrift(request,fixedPlan,()=>false),"stable physical stop at the end of a short queue");
+    Check(ReachabilitySearch.FinishTinyTail(steps[..3].Append(steps[0]).ToArray())==null,
+        "do not consume a pending curve before a later addition");
+}
+{
     var herbs=new[]{Herb("one",2,0),Herb("two",2,0)};
     var profiles=herbs.Select(d=>IngredientPathProfile.For(d,1)).ToArray();
     var q=Make(herbs,new(0,3),rotation:180,salt:180);
@@ -1177,6 +1198,17 @@ using (var session = new SearchSession())
 }
 {
     var span=new Polyline(new Point2[]{default,new(10,0)});
+    foreach (var deg in new[]{0f,13f,-30f,52f})
+    {
+        var radial=new Point2(1,5);
+        var offset=new Point2(-1.4f,-.5f);
+        var target=radial*.68f+(offset+span.AtDistance(2.768f)).Rotate(deg);
+        bool Solved(float min,Point2 at) => ReachabilitySearch.FanPull(span,offset,min,at,radial,deg,
+            (t,d)=>Math.Abs(t-2.768f)<.0001f && Math.Abs(d-radial.Length*.32f)<.0001f);
+        Check(Solved(.1f,target) && !Solved(2.8f,target),"solve the interior pour and final stroke in a rotated queue");
+        Check(!ReachabilitySearch.FanPull(span,offset,.1f,target+radial,radial,deg,(_,_)=>true),
+            "a pour may not move away from the origin");
+    }
     var answers=new List<(float stop,float heading)>();
     bool CollectHit(float t,float a) { answers.Add((t,a)); return false; }
     ReachabilitySearch.FanAngles(span,new(-5,0),0,new(0,2),CollectHit);

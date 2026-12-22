@@ -42,6 +42,27 @@ internal sealed partial class ReachabilitySearch
         return result;
     }
 
+    // When only a tiny tail remains, the physical end is a repeatable
+    // stop. Offer it only for the final stir. A subsequent turn or pour
+    // still has to succeed in replay with the new endpoint.
+    internal static RecipeStep[]? FinishTinyTail(IReadOnlyList<RecipeStep> steps)
+    {
+        for (int i=steps.Count-1;i>=0;i--)
+        {
+            var s=steps[i];
+            if (s.Action is RecipeAction.Collect or RecipeAction.Pour or RecipeAction.Salt) continue;
+            if (s.Action is not (RecipeAction.Stir or RecipeAction.Ingredient) || s.QueueOnly ||
+                s.IsTeleportation || s.StirToEnd || s.AdaptiveStir ||
+                s.ExpectedRemainingPathLength is not (>=0 and <=.003f)) return null;
+            var result=steps.ToArray();
+            result[i]=new RecipeStep(s.IngredientId,s.Name,s.GrindFraction,"搅完剩余路径",s.ExpectedPosition,
+                s.Action,s.ExpectedAngle,s.TravelDistance,true,s.MinimumGrind,s.IsTeleportation,
+                s.Amount,s.TargetHeat,0,s.GrindInterval,s.PositionTolerance);
+            return result;
+        }
+        return null;
+    }
+
     private bool Finish(RecipeStep[] steps, Point2 from, float angle)
     {
         if (_reattach!=null)
@@ -164,6 +185,17 @@ internal sealed partial class ReachabilitySearch
         if (pieces==1) _stats.SingleReplays++;
         var result = Replay(actions);
         if (!result.Success || result.Tier != _goal) return false;
+        if (_lane.Shared.Pool!=null && FinishTinyTail(_trace) is {} toEnd)
+        {
+            var trial=Replay(toEnd);
+            if (trial.Success && trial.Tier==_goal && trial.MinimumHealth>=result.MinimumHealth-.003f)
+                result=trial;
+            else
+            {
+                result=Replay(actions);
+                if (!result.Success || result.Tier!=_goal) return false;
+            }
+        }
         if (pieces==1) _stats.SingleNominal++;
         var plan = new RecipePlan(_request.Snapshot.Sequence, _request.Target.Id, _trace, PlanSummary.Consumption(_trace),
             _goal, result.MinimumHealth, saltGrains: _trace.Where(s => s.Action == RecipeAction.Salt).Sum(s => s.Amount),

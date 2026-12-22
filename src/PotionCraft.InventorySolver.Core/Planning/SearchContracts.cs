@@ -264,6 +264,8 @@ public sealed class SearchDiagnostics
     public int FanFamilies { get; internal set; }
     public int FanHits { get; internal set; }
     public int FanWins { get; internal set; }
+    public int FanPullHits { get; internal set; }
+    public int FanPullWins { get; internal set; }
     public int BalanceTests { get; internal set; }
     public int BalanceWins { get; internal set; }
     public int RecastTests { get; internal set; }
@@ -378,6 +380,8 @@ public sealed class SearchDiagnostics
         FanFamilies+=other.FanFamilies;
         FanHits+=other.FanHits;
         FanWins+=other.FanWins;
+        FanPullHits+=other.FanPullHits;
+        FanPullWins+=other.FanPullWins;
         BalanceTests+=other.BalanceTests;
         BalanceWins+=other.BalanceWins;
         RecastTests+=other.RecastTests;
