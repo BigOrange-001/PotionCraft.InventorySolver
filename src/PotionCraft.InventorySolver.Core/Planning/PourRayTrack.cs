@@ -56,6 +56,9 @@ internal sealed partial class PourRayTrack
         _maxY = Math.Max(_left._maxY, _right._maxY);
     }
 
+    internal float Forward => _maxX;
+    internal float Rear => _minX;
+
     public bool Overlaps(PourRayTrack other, float x, float y, float margin) =>
         _maxX + other._maxX >= x - margin && _minY + other._minY <= y + margin &&
         _maxY + other._maxY >= y - margin;

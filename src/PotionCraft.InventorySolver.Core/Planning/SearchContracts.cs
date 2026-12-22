@@ -226,6 +226,8 @@ public sealed class SearchDiagnostics
     public int TripleWins { get; internal set; }
     public int TripleChains { get; internal set; }
     public int ChainWins { get; internal set; }
+    public int PullPairTests { get; internal set; }
+    public int PullPairWins { get; internal set; }
     public int BarrierStarts { get; internal set; }
     public float? BarrierGap { get; internal set; }
     public int SeparateTrials { get; internal set; }
@@ -286,6 +288,8 @@ public sealed class SearchDiagnostics
         TripleWins+=other.TripleWins;
         TripleChains+=other.TripleChains;
         ChainWins+=other.ChainWins;
+        PullPairTests+=other.PullPairTests;
+        PullPairWins+=other.PullPairWins;
         BarrierStarts+=other.BarrierStarts;
         if (other.BarrierGap is { } gapAcross) BarrierGap=Math.Min(BarrierGap ?? float.MaxValue,gapAcross);
         SeparateTrials+=other.SeparateTrials;

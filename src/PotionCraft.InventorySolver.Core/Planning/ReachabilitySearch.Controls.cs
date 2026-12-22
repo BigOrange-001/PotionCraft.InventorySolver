@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using PotionCraftInventorySolver.Core.Geometry;
 using PotionCraftInventorySolver.Core.Model;
 using PotionCraftInventorySolver.Core.Simulation;
@@ -36,6 +37,11 @@ internal sealed partial class ReachabilitySearch
             // then has a linear interval of feasible solutions, including f=0.
             int stride = thorough ? 1 : Math.Max(1, path.Points.Count / 7);
             int first = offset.Length < .01f ? 1 : 0;
+            // Several neighbouring cuts usually translate the next stroke
+            // onto the very same wall. Keep distinct translations before
+            // spending the replay budget, including late cuts on the bend.
+            var draws=thorough && node.Depth==0
+                ? new Dictionary<(int,int,int),(float cut,float arc,Point2 shift)>() : null;
             for (var k = first; k < path.Points.Count - 1; k += stride)
             {
                 if ((k & 15) == 0) Check();
@@ -58,6 +64,15 @@ internal sealed partial class ReachabilitySearch
                     var amount = Math.Clamp(f + t * df, 0, 1) * v.Length;
                     var arc = path.ArcAt(j) + t * (path.ArcAt(j-1) - path.ArcAt(j));
                     if (amount < .003f || arc < cut+.005f) continue;
+                    if (draws!=null)
+                    {
+                        var shift=v*(amount/v.Length);
+                        var cell=((int)MathF.Round(shift.X*10),(int)MathF.Round(shift.Y*10),(int)MathF.Floor(cut));
+                        if (!draws.TryGetValue(cell,out var prev) ||
+                            (end+b*t-shift-(_target-basePoint)).Length<(offset+path.AtDistance(prev.arc)-prev.shift-(_target-basePoint)).Length)
+                            draws[cell]=(cut,arc,shift);
+                        continue;
+                    }
                     var from = basePoint + v;
                     var pulled = from - v * (amount/v.Length);
                     var pull = new RecipeStep("base:" + _request.Snapshot.BaseId,"倒基底",0,"倒到标记处停手",
@@ -66,6 +81,31 @@ internal sealed partial class ReachabilitySearch
                     if (trials >= (thorough ? 12 : 2)) break;
                 }
                 if (trials >= (thorough ? 12 : 2)) break;
+            }
+            if (draws!=null && draws.Count>0)
+            {
+                var candidates=new List<(float cut,float arc,Point2 shift)>(draws.Values);
+                var separation=new float[candidates.Count];
+                for (int i=0;i<separation.Length;i++) separation[i]=float.PositiveInfinity;
+                int index=0;
+                for (int n=0;n<Math.Min(72,candidates.Count);n++)
+                {
+                    var sample=candidates[index];
+                    var pulled=p+path.AtDistance(sample.cut)-sample.shift;
+                    var pull=new RecipeStep("base:"+_request.Snapshot.BaseId,"倒基底",0,"倒到标记处停手",
+                        pulled,RecipeAction.Pour,node.Angle,sample.shift.Length);
+                    if (Submit(sample.arc,sample.cut,pull,p+path.AtDistance(sample.arc)-sample.shift)) return true;
+                    float farthest=0;
+                    for (int i=0;i<candidates.Count;i++)
+                    {
+                        var d=candidates[i];
+                        var v=d.shift-sample.shift;
+                        var dist=Point2.Dot(v,v)+.025f*Math.Abs(d.cut-sample.cut)+.01f*Math.Abs(d.arc-sample.arc);
+                        separation[i]=Math.Min(separation[i],dist);
+                        if (separation[i]>farthest) { farthest=separation[i]; index=i; }
+                    }
+                    if (farthest<.00001f) break;
+                }
             }
         }
         if (thorough && near && straight && !def.IsTeleportation && node.Depth<2 &&

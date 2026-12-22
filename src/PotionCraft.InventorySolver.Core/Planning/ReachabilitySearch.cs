@@ -60,7 +60,7 @@ internal sealed partial class ReachabilitySearch
         internal int Depth, Single, Pair;
         internal bool PortalsChecked, ControlsChecked, PairsRotated;
         internal int Steering, GuidedSteering, Round, SteeringPass, Combinations;
-        internal int OpeningPass;
+        internal int OpeningPass, WaterPairs;
         internal Frontier(Inputs shared, int index, int count)
         { Shared = shared; Index = index; Count = count; }
     }
@@ -338,6 +338,12 @@ internal sealed partial class ReachabilitySearch
                 }
             if (depth == 0)
             {
+                if (inputs.Pool!=null && _goal==3 && cap>=2 &&
+                    Math.Abs(TierRules.DeltaAngle(root.Angle,_world.BaseAngle))<.0001f)
+                {
+                    for (;_lane.WaterPairs<_openings.Length;_lane.WaterPairs++)
+                        PullPairs(root,_openings[_lane.WaterPairs]);
+                }
                 if (!_lane.PairsRotated && _goal==3 && inputs.Pool!=null && cap>=2 &&
                     _request.AllowRotationSalts && !_order.ForbidsSalts &&
                     Math.Abs(TierRules.DeltaAngle(root.Angle,_request.Target.Rotation))>=1)

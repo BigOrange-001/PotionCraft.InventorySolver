@@ -823,6 +823,24 @@ var split = new CooperativeSearchEngine().Search(midway,new SearchOptions(1,maxI
 Check(split.Candidates.Any(c=>c.Plan.Steps.Any(s=>s.Action==RecipeAction.Stir) &&
     c.Plan.Steps.Any(s=>s.Action==RecipeAction.Pour) && RecipeReplay.Run(midway,c.Plan).Success),
     "a mid-ingredient pull can reach a ray missed by every end grind");
+{
+    var back=Herb("backswing",2,0,native:new Point2[]{default,new(-2,0),new(2,0)});
+    var next=Herb("forward",3,0);
+    var pair=Make(new[]{back,next},new(6.75f,0));
+    var pulled=new CooperativeSearchEngine().Search(pair,
+        new SearchOptions(2,maxIngredients:2,workers:1,enableReachability:true,enableHybridAStar:false));
+    Check(pulled.Candidates.Any(c=>c.Plan.IngredientCount==2 &&
+        c.Plan.Steps[0].IngredientId=="backswing" && c.Plan.Steps[1].Action==RecipeAction.Pour &&
+        RecipeReplay.Run(pair,c.Plan).Success),"mid-first draw translates both paid paths through the goal");
+    var north=Herb("up",0,4,1);
+    var zig=Herb("bent",4,4,native:new Point2[]{default,new(4,0),new(4,4)});
+    var mixed=Make(new[]{north,zig},new(2,5.5f));
+    var second=new CooperativeSearchEngine().Search(mixed,
+        new SearchOptions(2,maxIngredients:2,workers:1,enableReachability:true,enableHybridAStar:false));
+    Check(second.Candidates.Any(c=>c.Plan.IngredientCount==2 &&
+        c.Plan.Steps.Any(step=>step.Action==RecipeAction.Pour) && RecipeReplay.Run(mixed,c.Plan).Success),
+        "pull after the second ingredient can reach a ray missed by the unmodified pair");
+}
 var zShape=Herb("elbows",8,4,native:Enumerable.Range(0,121).Select(i=>i<40 ? new Point2(.1f*i,0) :
     i<80 ? new Point2(4,.1f*(i-40)) : new Point2(4+.1f*(i-80),4)).ToArray());
 var twoDraws=Make(new[]{zShape},new(5.8f,3.2f),walls:new[]{
