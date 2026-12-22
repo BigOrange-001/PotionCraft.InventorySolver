@@ -112,6 +112,44 @@ internal sealed partial class ReachabilitySearch
         return new Prefix(node.Position,steps,node.Used,node.Cost+n*salt.BasePrice,node.Health,node.Angle,node.Depth);
     }
 
+    // For each stroke segment, the attainable points after a final pour
+    // fill the triangle from the base to the two endpoints. Its nearest
+    // point lies on one of the three sides, or inside when the stroke
+    // crosses the outgoing ray. Return a *stir cursor*, never a point
+    // inside the triangle that would require an unrecorded pour.
+    internal static (float arc, float gap) ClosestPour(Polyline path,Point2 shift,Point2 target,float start)
+    {
+        float best=float.PositiveInfinity,arc=-1;
+        void Test(Point2 p,float s)
+        {
+            float h=Math.Clamp(Point2.Dot(target,p)/Math.Max(1e-16f,Point2.Dot(p,p)),0,1);
+            var error=target-p*h;
+            var d=Point2.Dot(error,error);
+            if (d<best) { arc=s; best=d; }
+        }
+        if (start>=path.Length) return (-1,float.PositiveInfinity);
+        var b=path.End+shift;
+        float hi=path.Length;
+        Test(b,hi);
+        for (int i=path.Points.Count-1;i>0 && hi>start;i--)
+        {
+            float lo=Math.Max(path.ArcAt(i-1),start);
+            var a=shift+(lo==start ? path.AtDistance(start) : path.Points[i-1]);
+            Test(a,lo);
+            var v=b-a;
+            float length2=Point2.Dot(v,v);
+            void Interior(float t)
+            {
+                if (t>0 && t<1) Test(a+v*t,lo+t*(hi-lo));
+            }
+            if (length2>1e-14f) Interior(Point2.Dot(target-a,v)/length2);
+            float cross=Point2.Cross(v,target);
+            if (Math.Abs(cross)>1e-10f) Interior(-Point2.Cross(a,target)/cross);
+            b=a; hi=lo;
+        }
+        return (arc,MathF.Sqrt(best));
+    }
+
     private bool CloseTail(Prefix node, Remainder tail)
     {
         var m=tail.Material;
@@ -130,6 +168,20 @@ internal sealed partial class ReachabilitySearch
                 if (Finish(Append(node.Steps,stir),end,node.Angle)) { Publish(); found = true; return true; }
                 return ++trials > 5;
             });
+            if (!found && _goal==3 && tail.Cursor+.006f<path.Length)
+            {
+                var origin=_world.BasePosition;
+                var (arc,gap)=ClosestPour(path,offset-origin,_target-origin,start+.006f);
+                if (arc>start && _world.Tiers.RawPower(gap,0)>=1)
+                {
+                    bool full=arc>=path.Length-.0001f;
+                    if (full) arc=path.Length;
+                    var end=offset+path.AtDistance(arc);
+                    var stir=new RecipeStep(m.Id,m.Path.Definition.Name,0,"搅至药效附近",end,
+                        RecipeAction.Stir,node.Angle,arc-start,stirToEnd:full);
+                    if (Finish(Append(node.Steps,stir),end,node.Angle)) { Publish(); return true; }
+                }
+            }
             return found;
         }
         return false;

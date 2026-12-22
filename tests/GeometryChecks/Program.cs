@@ -1464,6 +1464,19 @@ if (index >= 0)
     if (args.Contains("--bench")) Bench("curves",longTrip);
 }
 
+{
+    var near=new Polyline(new Point2[]{default,new(0,2)});
+    var center=ReachabilitySearch.ClosestPour(near,new(3.97f,-1),new(4,0),0);
+    Check(Math.Abs(center.arc-1)<1e-5 && Math.Abs(center.gap-.03f)<1e-5,"portal tail stops just short of ray");
+    var crossing=ReachabilitySearch.ClosestPour(near,new(5,-1),new(4,0),0);
+    Check(Math.Abs(crossing.arc-1)<1e-5 && crossing.gap<1e-5,"interior pour triangle");
+    var clipped=ReachabilitySearch.ClosestPour(near,new(5,-1),new(4,0),1.04f);
+    Check(Math.Abs(clipped.arc-1.04f)<1e-5 && Math.Abs(clipped.gap-.032f)<1e-5,"clip consumed stroke");
+    var end=ReachabilitySearch.ClosestPour(near,new(5,-2.04f),new(4,0),0);
+    Check(end.arc==2 && Math.Abs(end.gap-.032f)<1e-5,"last point on a tangent contour");
+    Check(ReachabilitySearch.ClosestPour(near,default,new(1,1),2).arc<0,"exhausted contour");
+}
+
 Console.WriteLine($"PASS {passed} geometry and search checks.");
 
 void Bench(string label, SearchRequest request)
