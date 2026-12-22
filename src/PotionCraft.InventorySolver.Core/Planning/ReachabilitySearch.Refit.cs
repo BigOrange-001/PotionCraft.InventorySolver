@@ -190,7 +190,7 @@ internal sealed partial class ReachabilitySearch
             var before = _stats.RefitWins;
             var oldEnd = s.ExpectedPosition ?? default;
             var oldStart = ix > 0 ? original[ix-1].ExpectedPosition ?? default : _request.Snapshot.Brew!.Position;
-            void Probe(List<RecipeStep> variant)
+            void Probe(List<RecipeStep> variant,bool requeue=false)
             {
                 Check();
                 if (variant.Count == 0) return;
@@ -198,9 +198,14 @@ internal sealed partial class ReachabilitySearch
                 var count = variant.Count(a=>a.Action==RecipeAction.Ingredient);
                 if (!WorthTrying(count,price.Added,pool)) return;
                 _stats.RefitTrials++;
-                if (Fit(variant.ToArray(),materials,ix,rng,iteration>0))
+                if (requeue) _stats.RequeueTrials++;
+                if (Fit(variant.ToArray(),materials,ix,rng,iteration>0 && (!requeue || iteration%3!=1)))
                 {
-                    if (_hit != null && pool.Publish(_request,_hit)) _stats.RefitWins++;
+                    if (_hit != null && pool.Publish(_request,_hit))
+                    {
+                        _stats.RefitWins++;
+                        if (requeue) _stats.RequeueWins++;
+                    }
                     _hit = null;
                 }
             }
@@ -247,7 +252,31 @@ internal sealed partial class ReachabilitySearch
                     var length=item.Path.AtGrind(s.GrindFraction).Length;
                     int stop=ix+1;
                     while (stop<original.Count && original[stop].Action!=RecipeAction.Ingredient) stop++;
-                    if (length>.01f && (stop>ix+1 || !s.QueueOnly))
+                    int first=ix,last=ix+1;
+                    if (s.QueueOnly)
+                    {
+                        while (first>0 && original[first-1].QueueOnly && !original[first-1].IsTeleportation) first--;
+                        while (last<original.Count && original[last].QueueOnly && !original[last].IsTeleportation) last++;
+                    }
+                    if (length>.01f && last-first>1)
+                    {
+                        // Do not skip the earlier members of a batch simply
+                        // because their next instruction is another addition.
+                        float offset=0;
+                        for (int j=first;j<ix;j++)
+                            offset+=materials[original[j].IngredientId].Path.PrefixAt(original[j].GrindFraction).Length;
+                        var prior=item.Path.EndAtGrind(s.GrindFraction);
+                        var choices=_materials.Where(m=>m.Price+1e-6<item.Price && !m.Path.Definition.IsTeleportation)
+                            .OrderBy(m=>Math.Abs(length-m.Path.Full.Length)*.24f+m.Path.Full.End.DistanceTo(prior)).ToArray();
+                        for (int k=0;k<Math.Min(5,choices.Length);k++)
+                        {
+                            var m=choices[k<2 ? k : rng.Next(choices.Length)];
+                            float grind=(iteration+lane+k)%3==1 ? Project(m.Path,prior) : 1;
+                            var variant=UpdateQueue(original,ix,last,offset,length,m,grind);
+                            if (variant!=null) Probe(variant,true);
+                        }
+                    }
+                    else if (length>.01f && (stop>ix+1 || !s.QueueOnly))
                     {
                         var choices=_materials.Where(m=>m.Price<item.Price && !m.Path.Definition.IsTeleportation)
                             .OrderBy(m=>Math.Abs(length-m.Path.Full.Length)*.38f+
@@ -274,6 +303,38 @@ internal sealed partial class ReachabilitySearch
             iteration++;
             unchanged = before == _stats.RefitWins ? unchanged+1 : 0;
         }
+    }
+
+    // Preserve absolute cuts before the replacement, proportional cuts
+    // within it, and the cursor relative to the following ingredient after
+    // it. A single stir can cross either or both of those boundaries.
+    internal static List<RecipeStep>? UpdateQueue(IReadOnlyList<RecipeStep> source,int ix,int after,
+        float offset,float length,Material replacement,float grind)
+    {
+        if (length<=.0001f || replacement.Path.Definition.IsTeleportation || !source[ix].QueueOnly) return null;
+        var changed=new List<RecipeStep>(source);
+        var prior=source[ix];
+        var def=replacement.Path.Definition;
+        var size=replacement.Path.PrefixAt(grind).Length;
+        changed[ix]=new RecipeStep(def.Id,def.Name,grind,prior.Instruction,prior.ExpectedPosition,
+            expectedAngle:prior.ExpectedAngle,queueOnly:true);
+        float Relative(float u) => u+(size-length)*Math.Clamp((u-offset)/length,0,1);
+        float cursor=0;
+        for (int j=after;j<source.Count;j++)
+        {
+            var step=source[j];
+            if (step.Action is RecipeAction.Ingredient or RecipeAction.Collect or RecipeAction.Teleport) break;
+            if (step.Action!=RecipeAction.Stir) continue;
+            bool within=cursor>=offset-.0001f && cursor<offset+length-.0001f;
+            float end=cursor+step.TravelDistance;
+            float travel=Relative(end)-Relative(cursor);
+            if (!step.StirToEnd && travel<.005f) return null;
+            changed[j]=new RecipeStep(within ? def.Id : step.IngredientId,within ? def.Name : step.Name,
+                0,step.Instruction,step.ExpectedPosition,step.Action,step.ExpectedAngle,travel,step.StirToEnd);
+            if (step.StirToEnd) break;
+            cursor=end;
+        }
+        return changed;
     }
 
     // Restore a join on the old route before moving the entire suffix.

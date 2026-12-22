@@ -1172,6 +1172,17 @@ using (var session = new SearchSession())
         new RecipeStep(first.Id,"",0,"",new(0,2),RecipeAction.Stir,90,2),
         new RecipeStep("vortex:carry","",0,"",new(5,5),RecipeAction.Vortex,90,isTeleportation:true,targetHeat:.8f)
     },held.Add(first.Id),10,1,90,1);
+    RecipeStep BatchItem() => new(first.Id,"",1,"",default(Point2),queueOnly:true);
+    RecipeStep Stroke(float amount) => new(first.Id,"",0,"",default(Point2),RecipeAction.Stir,90,amount,false);
+    var testQueue=new[]{BatchItem(),BatchItem(),BatchItem(),before.Steps[1],Stroke(1),Stroke(2),Stroke(2),Stroke(.6f)};
+    var replaced=ReachabilitySearch.UpdateQueue(testQueue,1,3,2,2,item,1)!;
+    Check(replaced[1].IngredientId==item.Id && testQueue[1].IngredientId==first.Id && replaced[4].TravelDistance==1 &&
+        replaced[5].TravelDistance==3 && replaced[6].TravelDistance==3 && Math.Abs(replaced[7].TravelDistance-.6f)<.00001f,
+        "replacing the middle of three herbs retimes only the covered part of crossing stirs");
+    var early=ReachabilitySearch.UpdateQueue(testQueue,0,3,0,2,item,1)!;
+    Check(early[4].TravelDistance==2 && early[5].TravelDistance==3 && early[6].TravelDistance==2 &&
+        early[4].IngredientId==item.Id && early[3].Action==RecipeAction.Salt,
+        "the first queued herb is replaceable without repeating the salt");
     var expanded=ReachabilitySearch.EnlargeQueue(before,item,1,3,new(5,8),false);
     var heldTail=new ReachabilitySearch.Prefix(new(5,8),expanded,before.Used.Add(second.Id),12,1,90,2,new(item,1,3,90));
     var done=ReachabilitySearch.SettleTail(heldTail)!;
