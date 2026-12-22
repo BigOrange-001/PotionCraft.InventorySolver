@@ -7,6 +7,11 @@ import subprocess
 import time
 
 
+# The five-minute ceiling also applies to startup and the first
+# perturbation checks. RouteAudit runs later, without a search engine.
+MAX_WORKER_SECONDS = 300
+
+
 def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
@@ -42,14 +47,14 @@ def main():
                                           *args.maps.glob("*.json")]}
     args.output.mkdir(exist_ok=False, parents=True)
     (args.output / "run.json").write_text(json.dumps(dict(arguments=vars(args), hashes=hashes,
-        cases=cases, started=time.time()), default=str, indent=2))
+        cases=cases, started=time.time(), worker_limit=MAX_WORKER_SECONDS), default=str, indent=2))
     for m, effect in cases:
         started = time.monotonic()
         cmd = ["dotnet", str(dll), str(args.maps.resolve()), m, effect, str(args.tier),
                args.stock, str(args.seconds), str(args.workers), args.mode,
                str(not args.no_vortex), str(args.memory), str(args.segmented)]
         try:
-            job = subprocess.run(cmd, capture_output=True, cwd=dll.parent, timeout=args.seconds + 20)
+            job = subprocess.run(cmd, capture_output=True, cwd=dll.parent, timeout=min(MAX_WORKER_SECONDS, args.seconds + 20))
             if job.returncode:
                 result = dict(status="error", detail=job.stderr.decode("utf8", "replace")[-2000:])
             else:
@@ -57,6 +62,9 @@ def main():
         except subprocess.TimeoutExpired:
             result = dict(status="timeout")
         result.update(map=m, effect=effect, worker_wall=time.monotonic()-started)
+        result["wall_overrun"] = result["worker_wall"] > MAX_WORKER_SECONDS
+        if result["wall_overrun"] and "plans" in result:
+            result["overrun"] = True
         path = args.output / (m + "-" + effect + ".json")
         tmp = path.with_suffix(".tmp")
         tmp.write_text(json.dumps(result, ensure_ascii=False, indent=1), encoding="utf8")
