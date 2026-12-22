@@ -16,11 +16,15 @@ def summarize(root):
             f"{options['workers']} 个工作线程，{options['memory']} MiB 搜索预算。", ""]
     rows, stats = [], collections.Counter()
     timings, cpus, memory = [], [], []
+    screened, unscreened = 0, 0
     for base, effect in meta["cases"]:
         f = root / f"{base}-{effect}.json"
         r = json.loads(f.read_text(encoding="utf8")) if f.is_file() else {"status": "pending"}
         plans = r.get("plans", [])
         valid = [p for p in plans if p["Success"] and p["Tier"] == 3 and p["robust"] and p["salt"] == 0]
+        screened += sum("screen" in p for p in plans)
+        unscreened += sum("screen" not in p for p in plans)
+        valid = [p for p in valid if p.get("screen", True)]
         state = r["status"]
         if r.get("overrun"):
             state = "超时"
@@ -45,6 +49,12 @@ def summarize(root):
             memory.append(r["peak"] / 1048576)
         rows.append("| " + " | ".join(row) + " |")
     text.extend(["，".join(f"{state} {count} 项" for state, count in stats.items()) + "。", ""])
+    if screened and unscreened:
+        raise ValueError("cannot combine screened and unscreened plans in one run")
+    if screened:
+        text.extend([f"共 {screened} 条候选，仅计同时通过求解器筛选和独立扰动复核的路线。", ""])
+    elif unscreened:
+        text.extend(["本批未记录单独的求解器筛选结果，仅统计回放和扰动测试。", ""])
     if timings:
         text.extend([f"通过题中最长搜索 {max(timings):.3f} 秒，进程峰值 {max(memory):.0f} MiB，"
                      f"CPU 时间与搜索用时之比的中位数为 {statistics.median(cpus):.1f}。", ""])

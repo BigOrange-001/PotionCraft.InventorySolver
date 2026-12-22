@@ -1179,6 +1179,14 @@ using (var session = new SearchSession())
             (u,v)=>Math.Abs(u-3.2345f)<.00002f && Math.Abs(v-1.211f)<.00002f),
             "two variable distances remain continuous in a rotated frame");
     }
+    foreach (var g in new[] {0f,.01f,.32f,.3312345f,.99f,1f})
+    {
+        var stack=new[]{a.Path.PrefixAt(g),b.Path.PrefixAt(.6f),a.Path.PrefixAt(.5f)};
+        var shape=a.Path.AtGrind(g).Append(b.Path.AtGrind(.6f)).Append(a.Path.AtGrind(.5f));
+        foreach (var x in new[]{0f,2.5f,stack[0].Length,stack[0].Length+.001f,5.2f,8f,shape.Length})
+            Check(ReachabilitySearch.QueuePosition(stack,3,x).DistanceTo(shape.AtDistance(x))<.00005f,
+                "an earlier grind moves every later queued curve and its stir boundary");
+    }
     Check(!ReachabilitySearch.DoseIntersection(a,b,axis,new(1,1),0,0,(u,v)=>true),
         "a partial final stir does not unlock a sub-minimum initial grind");
 }

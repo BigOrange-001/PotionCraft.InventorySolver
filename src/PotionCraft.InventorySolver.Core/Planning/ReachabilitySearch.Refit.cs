@@ -286,6 +286,23 @@ internal sealed partial class ReachabilitySearch
         return true;
     }
 
+    // A grind changes both the end of that ingredient and the origin
+    // and arc-length interval of every ingredient queued after it.
+    // Evaluate the changing chain without allocating an appended polyline
+    // for each column of the finite-difference Jacobian.
+    internal static Point2 QueuePosition((Polyline Path,float Length)[] chain,int count,float distance)
+    {
+        var p=default(Point2);
+        for (int i=0;i<count;i++)
+        {
+            var (path,length)=chain[i];
+            if (distance<=length) return p+path.AtDistance(Math.Max(distance,0));
+            p+=path.AtDistance(length);
+            distance-=length;
+        }
+        return p;
+    }
+
     private bool Fit(RecipeStep[] actions, Dictionary<string,Material> materials, int edit, Random rng, bool perturb,
         Point2? preferred=null,bool local=false)
     {
@@ -295,12 +312,14 @@ internal sealed partial class ReachabilitySearch
         if (!local) while (end < actions.Length && actions[end].Action != RecipeAction.Vortex) end++;
         var reset = !local && end < actions.Length ? _world.Map.Vortexes.FirstOrDefault(v=>"vortex:"+v.Id==actions[end].IngredientId) : null;
         var aim = reset?.EntryCenter ?? preferred ?? _target;
+        var shift=default(Point2);
+        int corrections=0;
         var controls = new List<(int Index,float Min,float Max,float Scale)>();
         var values = new float[actions.Length];
         for (int i=0; i<actions.Length; i++)
         {
             var a=actions[i];
-            var changingGrind = a.Action==RecipeAction.Ingredient && !a.QueueOnly && a.StirToEnd;
+            var changingGrind = a.Action==RecipeAction.Ingredient && (a.QueueOnly ? !a.IsTeleportation : a.StirToEnd);
             values[i]=changingGrind ? a.GrindFraction : a.TravelDistance;
             if (i<first || i>=end) continue;
             if (changingGrind)
@@ -323,15 +342,11 @@ internal sealed partial class ReachabilitySearch
         var brew = _request.Snapshot.Brew!;
         // Queued non-crystals are one continuous path. A stroke can
         // therefore cross an ingredient boundary before the next turn.
-        Dictionary<int,Polyline>? queued=null;
+        var queueSize=0;
         for (int i=0;i<end;i++)
-        {
-            var a=actions[i];
-            if (!a.QueueOnly || a.IsTeleportation || a.Action!=RecipeAction.Ingredient) continue;
-            var curve=materials[a.IngredientId].Path.AtGrind(a.GrindFraction);
-            if (queued!=null && queued.TryGetValue(i-1,out var prev)) curve=prev.Append(curve);
-            (queued??=new Dictionary<int,Polyline>())[i]=curve;
-        }
+            if (actions[i].QueueOnly && !actions[i].IsTeleportation) queueSize++;
+        var chain=queueSize==0 ? null : new (Polyline Path,float Length)[queueSize];
+        if (chain!=null) _stats.QueueFits++;
         int blocked=-1,slides=0;
         Point2 anchor=default;
         var motion=new float[controls.Count];
@@ -342,7 +357,7 @@ internal sealed partial class ReachabilitySearch
             var angle=brew.Angle;
             var spin=0f;
             Material? pending=null;
-            Polyline? combined=null;
+            int parts=0;
             float limit=0;
             float cursor=0;
             for (int i=0;i<end;i++)
@@ -352,27 +367,35 @@ internal sealed partial class ReachabilitySearch
                 switch(a.Action)
                 {
                     case RecipeAction.Ingredient:
-                        if (pending!=null && !(a.QueueOnly && combined!=null && cursor==0 && spin==0 &&
-                            queued!.ContainsKey(i-1))) return false;
+                        if (pending!=null && !(a.QueueOnly && !a.IsTeleportation && parts>0 &&
+                            cursor==0 && spin==0 && actions[i-1].QueueOnly)) return false;
                         pending=materials[a.IngredientId]; cursor=0; spin=0;
-                        combined=null;
-                        queued?.TryGetValue(i,out combined);
-                        limit=combined?.Length ?? pending.Path.AtGrind(a.GrindFraction).Length;
+                        if (a.QueueOnly && !a.IsTeleportation)
+                        {
+                            var next=pending.Path.PrefixAt(values[i]);
+                            limit=(parts==0 ? 0 : limit)+next.Length;
+                            chain![parts++]=next;
+                            break;
+                        }
+                        parts=0;
+                        limit=pending.Path.AtGrind(a.GrindFraction).Length;
                         if (a.QueueOnly) break;
                         if (a.StirToEnd) { p+=pending.Path.EndAtGrind(values[i]); pending=null; break; }
                         goto case RecipeAction.Stir;
                     case RecipeAction.Stir:
                     case RecipeAction.Teleport:
                         if (pending==null) return false;
-                        var path=combined ?? pending.Path.Full;
+                        var path=pending.Path.Full;
                         var after=a.StirToEnd ? limit : cursor+values[i];
                         if (after>limit+.0001f) return false;
-                        p+=(path.AtDistance(after)-path.AtDistance(cursor)).Rotate(spin);
+                        var deltaPath=parts==0 ? path.AtDistance(after)-path.AtDistance(cursor) :
+                            QueuePosition(chain!,parts,after)-QueuePosition(chain!,parts,cursor);
+                        p+=deltaPath.Rotate(spin);
                         cursor=after;
                         if (a.StirToEnd || after>=limit-.0001f)
                         {
                             pending=null;
-                            combined=null;
+                            parts=0;
                         }
                         break;
                     case RecipeAction.Salt:
@@ -382,7 +405,7 @@ internal sealed partial class ReachabilitySearch
                             if (a.IngredientId==extra.VoidId)
                             {
                                 if (pending==null || cursor+a.Amount*extra.Erasure<limit-.00001f) return false;
-                                pending=null; combined=null;
+                                pending=null; parts=0;
                                 break;
                             }
                         }
@@ -423,18 +446,18 @@ internal sealed partial class ReachabilitySearch
         {
             Check();
             if (!Forward(out var here)) return false;
-            var residual=aim-here;
+            var residual=aim-here-shift;
             blocked=-1;
             Point2 clearance=default;
             float stepAway=0;
             if (residual.Length < (reset == null ? .0003f : reset.ColliderRadius*.86f) ||
                 iteration == 13 || controls.Count == 0)
             {
-                if (reset == null && residual.Length>.45f && (local || RayGap(here)>.08f)) return false;
+                if (reset == null && residual.Length>.45f && (local || RayGap(here+shift)>.08f)) return false;
                 foreach (var c in controls)
                 {
                     var a=actions[c.Index];
-                    var grind=a.Action==RecipeAction.Ingredient && a.StirToEnd;
+                    var grind=a.Action==RecipeAction.Ingredient;
                     actions[c.Index]=new RecipeStep(a.IngredientId,a.Name,grind?values[c.Index]:a.GrindFraction,
                         a.Instruction,a.ExpectedPosition,a.Action,a.ExpectedAngle,grind?a.TravelDistance:values[c.Index],
                         a.StirToEnd,a.MinimumGrind,a.IsTeleportation,a.Amount,a.TargetHeat,queueOnly:a.QueueOnly);
@@ -443,6 +466,23 @@ internal sealed partial class ReachabilitySearch
                 if (_trace.Count==actions.Length)
                 {
                     var found=Finish(_trace.ToArray(),moved.Position,moved.Angle);
+                    // Swamps shorten only the submerged pieces. Use measured
+                    // displacement to correct the next linear solve. A reset
+                    // or restored join has a different endpoint from replay.
+                    if (!found && _hasSwamp && !local && reset==null && iteration<13 &&
+                        controls.Count>0 && corrections<5)
+                    {
+                        var error=moved.Position-aim;
+                        var measured=moved.Position-here;
+                        if (error.Length>.002f && error.Length<5 && (measured-shift).Length>.0007f)
+                        {
+                            if (corrections++==0) _stats.OffsetFits++;
+                            shift+=(measured-shift)*(corrections<3 ? 1 : .65f);
+                            continue;
+                        }
+                    }
+                    if (found && chain!=null) _stats.QueueFinishes++;
+                    if (found && corrections>0) _stats.OffsetFinishes++;
                     if (slides>0 && found) _stats.SlideWins++;
                     return found;
                 }

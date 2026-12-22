@@ -255,6 +255,10 @@ public sealed class SearchDiagnostics
     public int PriceWins { get; internal set; }
     public int UndoDraws { get; internal set; }
     public int UndoWins { get; internal set; }
+    public int QueueFits { get; internal set; }
+    public int QueueFinishes { get; internal set; }
+    public int OffsetFits { get; internal set; }
+    public int OffsetFinishes { get; internal set; }
     public int BalanceTests { get; internal set; }
     public int BalanceWins { get; internal set; }
     public int RecastTests { get; internal set; }
@@ -360,6 +364,10 @@ public sealed class SearchDiagnostics
         PriceWins+=other.PriceWins;
         UndoDraws+=other.UndoDraws;
         UndoWins+=other.UndoWins;
+        QueueFits+=other.QueueFits;
+        QueueFinishes+=other.QueueFinishes;
+        OffsetFits+=other.OffsetFits;
+        OffsetFinishes+=other.OffsetFinishes;
         BalanceTests+=other.BalanceTests;
         BalanceWins+=other.BalanceWins;
         RecastTests+=other.RecastTests;

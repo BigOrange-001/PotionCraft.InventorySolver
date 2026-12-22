@@ -97,6 +97,11 @@ public sealed class IngredientPathProfile
         var key = (int)Math.Round(PathGeometry.GrindPrefix(Definition.UngroundFraction, grind) * 10000);
         return _cached.TryGetValue(key, out var points) ? points : _default;
     }
+    internal (Polyline Path,float Length) PrefixAt(float grind)
+    {
+        var path=Source(grind);
+        return (path,path.Length*PathGeometry.GrindPrefix(Definition.UngroundFraction,grind));
+    }
     public Point2 EndAtGrind(float grind)
     {
         var path = Source(grind);
