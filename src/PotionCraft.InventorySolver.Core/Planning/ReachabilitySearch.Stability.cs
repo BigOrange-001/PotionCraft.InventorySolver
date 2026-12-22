@@ -7,15 +7,20 @@ namespace PotionCraftInventorySolver.Core.Planning;
 
 internal sealed partial class ReachabilitySearch
 {
+    // A slow-regeneration base carries contact phase errors into the next
+    // stroke. Allow a second native tick for a shifted crossing or exit.
+    internal static float HealthReserve(PhysicsSettings p) =>
+        p.ColdStirArc*Math.Abs(p.Strong)*(p.InstantRegeneration ? 1 : 2);
+
     // A finite stress screen, independent of the interval certificate. Use
     // fixed-distance pours even when replay could automatically re-aim one.
     internal static bool ToleratesDrift(SearchRequest request, RecipePlan plan, Func<bool> expired,
         BrewingSimulator? simulator = null, Action? checkpoint = null,
         Action<RecipeReplayResult>? rejected = null)
     {
-        // Reserve one native cold movement tick against contact-order drift.
+        // Reserve health against contact-order drift.
         // This is a candidate filter; an in-progress brew is never stopped here.
-        var reserve = request.World.Physics.ColdStirArc * Math.Abs(request.World.Physics.Strong);
+        var reserve = HealthReserve(request.World.Physics);
         if (plan.MinimumHealth <= reserve)
         {
             rejected?.Invoke(new RecipeReplayResult(false,default,0,plan.MinimumHealth,0,"Reserve"));

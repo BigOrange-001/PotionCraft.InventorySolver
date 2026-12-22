@@ -111,6 +111,40 @@ internal sealed partial class ReachabilitySearch
             foreach (var part in chain) usage=usage.Add(part.Id);
             var search = new Joint(root.Position,0,0,root.Health,cost,Append(root.Steps,opening));
             bool heal=vitality!=null && (retrySingle ? (retry+_lane.Index/6)%2==1 : index%3!=1);
+            // In a narrow crossing one overly optimistic contact sample can
+            // close every cell beyond the wall. For selected searches propagate
+            // the lowest surviving health, before inserting into visited.
+            // Keep the other lanes independent: the worst phases of successive
+            // strokes need not coincide. Finish still replays every schedule.
+            bool conservative=_world.Physics.UseTriggerUpdates && _world.Physics.FixedDeltaTime>0 &&
+                (retry>0 ? (index+_lane.Index/6)%4!=0 : index%4!=1);
+            var probes=conservative ? new[]
+            {
+                _sim.WithRenderCadence(30,0),_sim.WithRenderCadence(30,.54f),
+                _sim.WithSpoonFrames(30,.35f)
+            } : Array.Empty<BrewingSimulator>();
+            float reserve=HealthReserve(_world.Physics);
+            StirResult Cross(Point2 at,Polyline curve,float angle,float health)
+            {
+                var main=conservative ? _sim : _routing;
+                int contacts=main.StrongIntervals,swamp=main.SwampFrames;
+                var movement=RecipeReplay.Stir(_world.Physics,main,at,curve,angle,health,Check);
+                if (!conservative || !movement.Success || main.SwampFrames!=swamp) return movement;
+                var remaining=movement.Health;
+                var minimum=movement.Minimum;
+                if (contacts!=main.StrongIntervals || !_world.Physics.InstantRegeneration && minimum<.5f)
+                {
+                    foreach (var probe in probes)
+                    {
+                        if (minimum<=reserve) break;
+                        var trial=RecipeReplay.Stir(_world.Physics,probe,at,curve,angle,health,Check);
+                        if (!trial.Success) return trial;
+                        remaining=Math.Min(remaining,trial.Health);
+                        minimum=Math.Min(minimum,trial.Minimum);
+                    }
+                }
+                return new StirResult(minimum>reserve,movement.EndPosition,remaining,minimum);
+            }
             bool guided = heal || pair || replacing && index%2==0 || index%4==0;
             var weight = guided ? .00015f : (index % 3) switch { 0 => .002f, 1 => .015f, _ => .045f };
             var factor = retry>0 ? .03f+retry%4*.075f : guided ? .115f : index % 4 == 1 ? .64f : index % 4 == 2 ? .86f : .28f;
@@ -240,7 +274,7 @@ internal sealed partial class ReachabilitySearch
                 var from = s.From;
                 var before = Cell(s.End,s.Arc,1f);
                 var spent = Spent(s.Arc,s.Cost);
-                if (!_hasSwamp && !heal && visited.TryGetValue(before,out var old) && old <= spent) continue;
+                if (!conservative && !_hasSwamp && !heal && visited.TryGetValue(before,out var old) && old <= spent) continue;
                 // Rebuild just this chord. Final verification reconstructs the
                 // entire rotated tail and rechecks salt inventory and grade.
                 segment.Clear();
@@ -253,13 +287,13 @@ internal sealed partial class ReachabilitySearch
                 var turn = _sim.RotateInPlace(from.P,root.Angle+from.Spin,s.Spin-from.Spin,from.Health);
                 if (!turn.Success) continue;
                 var contour=new Polyline(segment);
-                var moved = RecipeReplay.Stir(_world.Physics,_routing,from.P,contour,angle,turn.Health,Check);
+                var moved = Cross(from.P,contour,angle,turn.Health);
                 RecipeStep? recovery=null;
                 double total=s.Cost;
                 if (life!=null && extra!=null && turn.Health<.99f &&
                     (!moved.Success || moved.Minimum<.045f))
                 {
-                    var full=RecipeReplay.Stir(_world.Physics,_routing,from.P,contour,angle,1,Check);
+                    var full=Cross(from.P,contour,angle,1);
                     if (full.Success && full.Minimum>.015f)
                     {
                         var target=Math.Min(1,1-full.Minimum+.065f);
@@ -268,7 +302,7 @@ internal sealed partial class ReachabilitySearch
                         if (grains>0 && grains<=life.Count && WorthTrying(count,bill,pool))
                         {
                             var hp=extra.Refill(turn.Health,grains);
-                            var trial=RecipeReplay.Stir(_world.Physics,_routing,from.P,contour,angle,hp,Check);
+                            var trial=Cross(from.P,contour,angle,hp);
                             if (trial.Success && (!moved.Success || trial.Minimum>moved.Minimum))
                             {
                                 moved=trial;
@@ -313,7 +347,7 @@ internal sealed partial class ReachabilitySearch
             }
 
             (int,int,int,int) Cell(Point2 p, float arc, float health) =>
-                ((int)MathF.Floor(p.X*resolution),(int)MathF.Floor(p.Y*resolution),(int)arc,(int)(health*4));
+                ((int)MathF.Floor(p.X*resolution),(int)MathF.Floor(p.Y*resolution),(int)arc,(int)(health*(conservative ? 10 : 4)));
         }
     }
 }

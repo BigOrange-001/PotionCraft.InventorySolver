@@ -14,6 +14,8 @@ internal static class Stress
         var errors = new Dictionary<string,int>();
         var reserve = request.World.Physics.ColdStirArc * Math.Abs(request.World.Physics.Strong);
         var minHealth = nominal.MinimumHealth;
+        string lowestAt="nominal";
+        int lowestAttempt=0;
         var maxShift = 0f;
         var residuals=new float[steps.Count];
         var firstFailure=new Dictionary<string,object>();
@@ -40,7 +42,12 @@ internal static class Stress
                 return;
             }
             totals[0]++;
-            minHealth = Math.Min(minHealth, replay.MinimumHealth);
+            if (replay.MinimumHealth<minHealth)
+            {
+                minHealth=replay.MinimumHealth;
+                lowestAt=name;
+                lowestAttempt=totals[1];
+            }
             maxShift = Math.Max(maxShift, replay.Position.DistanceTo(nominal.Position));
         }
         foreach (int i in active)
@@ -110,7 +117,7 @@ internal static class Stress
         }
         return new {
             cost = plan.MaterialCost?.Added, count = plan.IngredientCount, salt = plan.SaltGrains,
-            nominal.Success, nominal.Tier, nominal.Failure, minHealth, maxShift, failedShift, firstFailure,
+            nominal.Success, nominal.Tier, nominal.Failure, minHealth, reserve, lowestAt, lowestAttempt, maxShift, failedShift, firstFailure,
             robust = nominal.Success && nominal.Tier == tier && errors.Count == 0 && minHealth > reserve, checks, errors,
             steps = steps.Select(s => new { action = s.Action.ToString(), id = s.IngredientId,
                 grind = s.GrindFraction, travel = s.TravelDistance, s.Amount, s.StirToEnd, s.QueueOnly,

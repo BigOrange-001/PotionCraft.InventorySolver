@@ -147,6 +147,12 @@ static SearchRequest Make(IngredientDefinition[] items, Point2 goal, int stock =
         ZoneShape.Box(ZoneKind.Weak,default,new(1,0),new(0,1),new(40,40)),
         ZoneShape.Circle(ZoneKind.Heal,new(2,2),.82f)
     },settings:new PhysicsSettings(.04f,default,instantRegeneration:false));
+    var fast=new PhysicsSettings(.74f,default,coldStirArc:.02f);
+    var slow=new PhysicsSettings(.74f,default,coldStirArc:.02f,instantRegeneration:false);
+    Check(Math.Abs(ReachabilitySearch.HealthReserve(fast)-.008f)<.000001f &&
+        Math.Abs(ReachabilitySearch.HealthReserve(slow)-.016f)<.000001f &&
+        ReachabilitySearch.HealthReserve(q.World.Physics)==0,
+        "protect both sides of a crossing when contact errors accumulate");
     var guide=new ReachabilitySearch.HealthField(q.World,default,q.Target.Position,()=>{});
     var straight=guide.Distance(default,1);
     var safer=guide.Distance(default,.41f);

@@ -127,7 +127,7 @@ internal sealed partial class ReachabilitySearch
         void Reject(RecipeReplayResult failure)
         {
             var physics=_world.Physics;
-            bool hp=failure.MinimumHealth<=physics.ColdStirArc*Math.Abs(physics.Strong);
+            bool hp=failure.MinimumHealth<=HealthReserve(physics);
             var error=failure.Position.DistanceTo(_target);
             bool grade=!hp && failure.Failure=="Collect";
             if (pieces==1)
