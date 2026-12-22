@@ -883,6 +883,20 @@ Check(!bendSim.FollowArc(bend,default,0,1,1).Success,"arc must start inside the 
     Check(Start(throwIn,Portal(.25f),throwIn)==0,"a portal retains earlier grind error in the paid tail");
     Check(Start(dose,Portal(0),throwIn)==0,"teleportation cannot clear a prior rotation");
 }
+{
+    var run=Make(new[]{Herb("run",10,0)},new(10,0),walls:new[]{
+        ZoneShape.Circle(ZoneKind.Strong,new(3,0),2)
+    },settings:new PhysicsSettings(.04f,default,instantRegeneration:false,regeneration:.075f));
+    var damage=new ReachabilitySearch.Exposure(run.World);
+    float hp=1,low=1;
+    damage.Accumulate(default,new Polyline(new Point2[]{default,new(10,0)}),10,ref hp,ref low);
+    Check(low<-.5f && hp>low && hp<0,"negative survival margin ranks failing proposals without declaring success");
+    Check(damage.At(new(3,0))<-.39f && Math.Abs(damage.At(new(8,0))-.075f)<.0001f,
+        "strong zone and natural regeneration use the world rates");
+    hp=low=1;
+    damage.Accumulate(new(0,4),new Polyline(new Point2[]{default,new(10,0)}),10,ref hp,ref low);
+    Check(hp==1 && low==1,"translated safe stroke never exceeds full health");
+}
 var hooked = Herb("hook",4,2,native:new Point2[]{default,new(4,0),new(4,2)});
 var midway = Make(new[]{hooked},new(2,2));
 var split = new CooperativeSearchEngine().Search(midway,new SearchOptions(1,maxIngredients:1,workers:1));

@@ -96,6 +96,10 @@ internal sealed partial class ReachabilitySearch
             }
             if (Slack(0,root.Position)<-.005f) return false;
             _stats.RecastTests++;
+            if (!_world.Physics.InstantRegeneration && _options.MemoryMiB>=256 &&
+                _world.Physics.Offset.Length<1e-5f && chain.All(z=>!z.Path.Definition.IsTeleportation) &&
+                (_lane.Index/4+_lane.Round)%3!=0)
+                return BalanceHealth(root,chain,entries,rng,Stop);
             var active=new List<Prefix>{root};
             int width=_lane.Index%3==0 ? 32 : 14;
             float health=.8f+2f*(float)rng.NextDouble();
