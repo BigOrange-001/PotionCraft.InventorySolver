@@ -24,6 +24,23 @@ internal sealed partial class ReachabilitySearch
         internal static Point2 Normal(Point2 axis,int j) =>
             j==0 ? new Point2(axis.Y,-axis.X) : j==Last ? new Point2(-axis.Y,axis.X) :
             axis.Rotate(180f*j/Last-90);
+        private static readonly Point2[] Directions=Enumerable.Range(0,Last+1)
+            .Select(j=>Normal(new Point2(1,0),j)).ToArray();
+
+        // In ray coordinates each oblique projection of a valid endpoint
+        // must reach the corresponding projection of (x,y). Include a
+        // partially stirred last stroke and the full contact tolerance.
+        internal bool Separated(Support last,float x,float y,float margin)
+        {
+            for (int k=2;k<Last;k+=2)
+            {
+                if (k==Last/2) continue;
+                var d=Directions[k];
+                if (d.X*x+d.Y*y>Max[k]+last.Max[k]+last.Extra[k]+1.415f*margin+.001f)
+                    return true;
+            }
+            return false;
+        }
         internal Support(Polyline path,Point2 axis,float min,bool allowPartial)
         {
             var first=path.AtDistance(min);

@@ -102,7 +102,7 @@ internal sealed partial class ReachabilitySearch
     }
 
     private bool TryStop(RecipeStep[] prefix, Point2 from, float angle, Point2 stop, int retry=0,
-        RecipeStep? previousDose=null,float observedDistance=0)
+        RecipeStep? previousDose=null,float observedDistance=0,bool preferCenter=false)
     {
         Check();
         var initial=angle;
@@ -155,7 +155,7 @@ internal sealed partial class ReachabilitySearch
                 // If the estimated error exceeds the entire tier radius,
                 // a retry must try the closest attainable angle. Falling
                 // back to the nominal minimum would repeat the failed dose.
-                while ((room || retry==0) && grains > lo + 1)
+                while (!preferCenter && (room || retry==0) && grains > lo + 1)
                 {
                     var mid = (grains + lo) / 2;
                     if (room ? Stable(angle + mid * unit) : Fits(angle + mid * unit)) grains = mid; else lo = mid;

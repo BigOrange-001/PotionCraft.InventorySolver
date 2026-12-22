@@ -437,6 +437,132 @@ SearchCandidate? Probe(SearchRequest r, int max = 15, double gold = double.Posit
     }
 }
 
+{
+    var state=Make(new[]{Herb("leaf",1,0)},new(3,0),salt:30).Snapshot;
+    var supply=state.Inventory.Concat(new[]{
+        new InventoryEntry("jump","jump","Crystal",1,true),
+        new InventoryEntry("ore","ore","Mineral",1,true)});
+    var original=new GameSnapshot(1,state.Availability,"","Water","Water",null,state.Brew,supply,state.Targets);
+    var filtered=SearchPolicy.ForSearch(original,SearchPolicy.AllowMineralsByDefault);
+    Check(filtered.Inventory.Select(i=>i.Id).SequenceEqual(new[]{"leaf","Moon"}) &&
+        filtered.Brew==original.Brew && original.Inventory.Count==4,
+        "default policy filters only new minerals and leaves the cauldron and salt intact");
+    Check(SearchPolicy.ForSearch(original,true)==original,"mineral opt-in preserves full inventory");
+}
+{
+    static VortexDefinition Portal(string id,float x,float y) =>
+        new(id,new(x,0),new(x,0),.3f,new(y,0),new Polyline(new Point2[]{default,new(y-x,0)}));
+    var lowerBoundGates=new[]{Portal("first",3,12),Portal("second",14,28)};
+    var req=Make(new[]{Herb("short",2,0)},new(30,0),portals:lowerBoundGates);
+    var offers=new[]{(1d,2f)};
+    var floor=new ReachabilityFloor(req,offers);
+    Check(floor.From(default)==(3,3d) && floor.From(default,6).Pieces==0,
+        "charge the full gate chain only once, net of paid arc length");
+    Check(floor.From(new(35,0)).Pieces==0 && floor.From(new(12,0)).Pieces==2,
+        "free pour from beyond goal and continuation after a teleport");
+    var plain=Make(new[]{Herb("short",2,0)},new(30,0),portals:lowerBoundGates,allowVortex:false);
+    Check(new ReachabilityFloor(plain,offers).From(default).Pieces==15 &&
+        new ReachabilityFloor(req,new[]{(0d,2f)}).From(default).Pieces==0,
+        "no phantom portal or invalid price pruning");
+}
+{
+    var stroke=new Polyline(new Point2[]{default,new(10,0)});
+    var windows=new List<(float lo,float cut,float hi)>();
+    ReachabilitySearch.DepartureWindows(stroke,2,new(5,0),1,new(4.25f,1),
+        (lo,cut,hi)=>windows.Add((lo,cut,hi)));
+    Check(windows.Count==1 && Math.Abs(windows[0].lo-4)<.001f &&
+        Math.Abs(windows[0].cut-4.25f)<.001f && Math.Abs(windows[0].hi-6)<.001f,
+        "an interior vortex exit cursor need not be a sampled vertex");
+    ReachabilitySearch.DepartureWindows(stroke,6.01f,new(5,0),1,default,(_,_,_)=>windows.Clear());
+    Check(windows.Count==1,"already consumed intervals are excluded");
+    var bent=new Polyline(new Point2[]{default,new(1,0),new(1,2)});
+    var tight=ReachabilitySearch.TangentCut(bent,0,3);
+    var slack=ReachabilitySearch.TangentCut(bent,0,1);
+    Check(tight>=1 && tight<slack && slack<1.1f && ReachabilitySearch.TangentCut(bent,1,2)==3,
+        "steering turns earlier with less spare arc length and finishes straight segments");
+}
+{
+    var gate=new VortexDefinition("turn",new(9,0),new(9,0),1.9f,new(19,0),
+        new Polyline(new Point2[]{default,new(10,0)}));
+    var start=new Point2(10,0);
+    var items=new[]{Herb("a",1,0),Herb("b",6,0)};
+    SearchRequest Setup(Point2 goal)=>Make(items,goal,rotation:60,salt:90,start:start,portals:new[]{gate});
+    var req=Setup(new(25,0));
+    var probe=new ReachabilitySearch(req,new SearchOptions(3),new SearchDiagnostics(),3,
+        new OrderConstraints(null,false),()=>false,default,
+        new ReachabilitySearch.Frontier(new ReachabilitySearch.Inputs(),0,1));
+    var used=new IngredientUsage(new Dictionary<string,int>(),new[]{"a","b"});
+    var mat=new ReachabilitySearch.Material(items[1],req.Snapshot.Inventory[1],used,new(1,0));
+    var queue=new[]{
+        new RecipeStep("a","",1,"",start,queueOnly:true),
+        new RecipeStep("Moon","",0,"",start,RecipeAction.Salt,90,amount:90),
+        new RecipeStep("b","",1,"",start,expectedAngle:90,queueOnly:true)};
+    var root=new ReachabilitySearch.Prefix(start,queue,used.Add("a").Add("b"),12,1,90,2,
+        new ReachabilitySearch.Remainder(mat,2,0));
+    var moved=probe.DrawInGate(root,gate,-30);
+    Check(moved!=null && Math.Abs(moved.Angle-60)<.1f && moved.Tail!=null &&
+        Math.Abs(moved.Tail.Rotation+30)<.1f && moved.Steps.Count(s=>s.Action==RecipeAction.Pour)>1 &&
+        moved.Steps.Any(s=>s.Action==RecipeAction.VortexArc),
+        $"repeated draws replenish travel and rotate the tail by the actual turn {moved?.Angle}");
+    var end=moved!.Position+new Point2(1,0).Rotate(60)+new Point2(6,0).Rotate(-30);
+    var steps=moved.Steps.Concat(new[]{
+        new RecipeStep("b","",0,"",end,RecipeAction.Stir,60,travelDistance:7,stirToEnd:true),
+        new RecipeStep("effect:Test","",0,"",end,RecipeAction.Collect,60,amount:3)}).ToArray();
+    var replay=RecipeReplay.Run(Setup(end),new RecipePlan(1,"Water/Test",steps,"",saltGrains:90),correctFinalPour:false);
+    Check(replay.Success,"one salt rotation and repeated draws turn both queued ingredients: "+replay.Failure);
+}
+
+{
+    var longOne=Make(new[]{Herb("one",16,0)},new(8,6),rotation:90,salt:90);
+    var steer=new SearchRequest(longOne.World,longOne.Snapshot,longOne.Target,longOne.ContactRadius,
+        Polyline.Empty,true,false,"headings",optimization:OptimizationMode.CountFirst);
+    var options=new SearchOptions(1,maxIngredients:1,workers:3,enableReachability:true,enableHybridAStar:false);
+    var outcomeByCount=new CooperativeSearchEngine().Search(steer,options);
+    Check(outcomeByCount.Diagnostics!.GeometryLanes==options.Workers &&
+        outcomeByCount.Candidates.Any(c=>c.Plan.IngredientCount==1 && RecipeReplay.Run(steer,c.Plan).Success),
+        "one ingredient can share the heading search across workers");
+}
+{
+    var axis=new Point2(1,0);
+    var segment=new Polyline(new Point2[]{default,new(5,5)});
+    var a=new ReachabilitySearch.Support(segment,axis,0,true);
+    var b=new ReachabilitySearch.Support(new Polyline(new Point2[]{default,new(-4,4)}),axis,5,true);
+    Check(a.Separated(a,8,1,.1f),"diagonal separation even with overlapping x and y bounds");
+    Check(!a.Separated(b,4.5f,5.5f,.01f),"a partly stirred terminal stroke remains admissible");
+    for (int k=0;k<48;k++)
+    {
+        var left=segment.AtDistance(k*segment.Length/48);
+        var right=new Point2(-4,4)*(k%7/7f);
+        var at=left+right;
+        Check(!a.Separated(b,at.X-.5f,at.Y,0),"a reachable point beyond the contact on a pouring ray");
+    }
+    var reverse=new Polyline(new Point2[]{default,new(-1,0),new(8,0)});
+    var longest=0f;
+    ReachabilitySearch.DepartureWindows(reverse,0,default,1.1f,new(-1,0),(_,s,_)=>
+        longest=Math.Max(longest,reverse.End.DistanceTo(reverse.AtDistance(s))));
+    Check(Math.Abs(longest-9)<.001f,"use up reverse travel in the gate and retain the whole forward stroke");
+    foreach (float diff in new[]{-85f,15f,70f})
+    {
+        float wanted=diff*.4f;
+        float draw=ReachabilitySearch.DrawForTurn(10,diff,wanted,5);
+        Check(Math.Abs(BrewingSimulator.PourRotation(new(10,0),new(10-draw,0),default,-diff,0,5)-wanted)<.001f,
+            "invert both capped and proportional pour laws");
+    }
+}
+
+{
+    // Two identical clockwise curves flatten to six units east. Each
+    // new ingredient needs its own two turns and resets the path heading.
+    var curve=Herb("curl",0,-1,native:new Point2[]{default,new(1,0),new(1,-1),new(0,-1)});
+    var setup=Make(new[]{curve},new(6,0),stock:2,salt:360);
+    var req=new SearchRequest(setup.World,setup.Snapshot,setup.Target,setup.ContactRadius,
+        Polyline.Empty,true,false,"tangent-chain",optimization:OptimizationMode.CountFirst);
+    var answer=new CooperativeSearchEngine().Search(req,new SearchOptions(1,maxIngredients:2,workers:1,
+        enableReachability:true,enableHybridAStar:false));
+    Check(answer.Diagnostics!.TangentPlans>0 && answer.Candidates.Any(c=>c.Plan.IngredientCount==2 &&
+        RecipeReplay.Run(req,c.Plan,correctFinalPour:false).Success),"tangent control continues through a second ingredient");
+}
+
 // Many distinct ingredients can all reach the same gate. The exit must
 // remain available, but a full queue of identical landings cannot replace
 // all walks. This target requires three more strokes after the teleport.

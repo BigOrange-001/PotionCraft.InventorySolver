@@ -198,6 +198,11 @@ public sealed class SearchDiagnostics
     public int GeometryDepth { get; internal set; }
     public float? BestRayGap { get; internal set; }
     public int StagnantLayers { get; internal set; }
+    public int BoundPrunes { get; internal set; }
+    public int EnvelopePrunes { get; internal set; }
+    public int VortexTargets { get; internal set; }
+    public int VortexArrivals { get; internal set; }
+    public int TangentPlans { get; internal set; }
     public int BeamLandings { get; internal set; }
     public int RepeatedLandings { get; internal set; }
     public int SkippedLandings { get; internal set; }
@@ -354,6 +359,11 @@ public sealed class SearchDiagnostics
         GeometryDepth = Math.Max(GeometryDepth, other.GeometryDepth);
         if (other.BestRayGap is { } gap && (!BestRayGap.HasValue || gap < BestRayGap.Value)) BestRayGap = gap;
         StagnantLayers = Math.Max(StagnantLayers, other.StagnantLayers);
+        BoundPrunes += other.BoundPrunes;
+        EnvelopePrunes += other.EnvelopePrunes;
+        VortexTargets += other.VortexTargets;
+        VortexArrivals += other.VortexArrivals;
+        TangentPlans += other.TangentPlans;
         BeamLandings += other.BeamLandings;
         RepeatedLandings += other.RepeatedLandings;
         SkippedLandings += other.SkippedLandings;

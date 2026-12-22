@@ -17,7 +17,8 @@ internal sealed class PanelLayoutSettings
     private readonly ConfigEntry<bool> _exactGrind, _fastCooling;
     private readonly ConfigEntry<int> _seconds, _memoryMiB;
     private readonly ConfigEntry<bool> _segmented, _hybrid, _safeOnly, _allowVortex;
-    private readonly ConfigEntry<bool> _adaptiveStop;
+    private readonly ConfigEntry<bool> _adaptiveStop, _allowMinerals;
+    private readonly ConfigEntry<int> _transparency;
     private readonly ConfigEntry<int> _gapPercent;
 
     public SearchBudget Budget => new SearchBudget(_seconds.Value, _segmented.Value, _memoryMiB.Value, _hybrid.Value,
@@ -39,6 +40,8 @@ internal sealed class PanelLayoutSettings
         _hybrid = config.Bind("Search", "EnableHybridAStar", false, "Also run the original Hybrid A* solver alongside geometric search.");
         _safeOnly = config.Bind("Search", "SafeOnly", SearchPolicy.SafeOnlyByDefault, "只选保留生命余量且通过操作误差检查的路线。");
         _allowVortex = config.Bind("Search", "AllowVortex", SearchPolicy.AllowVortexByDefault, "允许利用漩涡。");
+        _allowMinerals = config.Bind("Search", "AllowMinerals", SearchPolicy.AllowMineralsByDefault, "允许新加入矿物（晶体），不影响盐和漩涡。");
+        _transparency = config.Bind("Solver", "PanelTransparency", 0, "求解器面板透明度（0 到 80%）。");
         _fastCooling = config.Bind("AutoBrew", "FastCooling", true, "Clear residual heat after collection or leaving a vortex during automatic brewing.");
         _optimization = config.Bind("Solver", "OptimizationMode", OptimizationMode.CostFirst, "CostFirst uses standard material prices; CountFirst prefers fewer ingredients. Ingredient-limit orders select CountFirst automatically.");
         _pourRay = config.Bind("MapAids", "PourRay", true, "Show a live ink line from the bottle to the base origin.");
@@ -95,6 +98,8 @@ internal sealed class PanelLayoutSettings
     public bool MapMarkers { get => _mapMarkers.Value; set => _mapMarkers.Value = value; }
     public bool SafeOnly { get => _safeOnly.Value; set => _safeOnly.Value = value; }
     public bool AllowVortex { get => _allowVortex.Value; set => _allowVortex.Value = value; }
+    public bool AllowMinerals { get => _allowMinerals.Value; set => _allowMinerals.Value = value; }
+    public int Transparency { get => Mathf.Clamp(_transparency.Value, 0, 80); set => _transparency.Value = Mathf.Clamp(value, 0, 80); }
     public bool TraderStock { get => _traderStock.Value; set => _traderStock.Value = value; }
     public bool AutoHaggle { get => _autoHaggle.Value; set => _autoHaggle.Value = value; }
     public bool AutoHaggleStart { get => _autoHaggleStart.Value; set => _autoHaggleStart.Value = value; }

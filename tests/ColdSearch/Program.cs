@@ -55,7 +55,7 @@ while (true)
     var choice = PlanAlternative.Select(result.Candidates,request.SafeOnly).FirstOrDefault()?.Plan;
     var stop = more && progress.Observe(budget,request,choice);
     slices.Add(new { start, now, reason=stop ? progress.Reason : null, d?.GeometryWorkerSeconds, opts.MaxIngredients, d?.CheckpointStates,d?.GeometryPrefixes,
-        d?.GeometryDepth,d?.BestRayGap,d?.StagnantLayers,d?.BeamLandings,d?.RepeatedLandings,d?.SkippedLandings,
+        d?.GeometryDepth,d?.BoundPrunes,d?.EnvelopePrunes,d?.VortexTargets,d?.VortexArrivals,d?.TangentPlans,d?.BestRayGap,d?.StagnantLayers,d?.BeamLandings,d?.RepeatedLandings,d?.SkippedLandings,
         d?.VortexSimulations,d?.GeometryReplays,d?.JoinOffers,d?.JoinHits,d?.RefitTrials,d?.RefitWins,d?.DeferredEdges,d?.MemoryLimited,
         d?.ReverseWindows,d?.ReverseAttempts,d?.ReverseWins,d?.BridgeAttempts,d?.BridgeWins,d?.SlideAttempts,d?.SlideWins,d?.HullFamilies,d?.HullWins,d?.RotatedPairWins,
         d?.SweepPairs,d?.SweepWins,

@@ -48,6 +48,15 @@ public sealed class CooperativeSearchEngine
         // With a tiny inventory give each opening several different heuristics.
         // Keep the original one-group-per-opening partition for small proof cases.
         var partitions = kinds >= 3 && options.MaxIngredients > 2 ? Math.Min(cpu, kinds * 5) : kinds;
+        // A single long contour with rotation salts can have more useful
+        // headings than an entire ordinary backpack. Partition the steering
+        // policies, even if there is only one possible first ingredient.
+        if (kinds is 1 or 2 && request.Optimization==OptimizationMode.CountFirst &&
+            request.AllowRotationSalts && request.Compound==null && options.BudgetSeconds>=1 &&
+            request.Target.Position.DistanceTo(request.World.BasePosition)>=9 &&
+            request.Snapshot.Inventory.Any(i=>i.Count>0 &&
+                (i.Id==request.World.Salts.SunId || i.Id==request.World.Salts.MoonId)))
+            partitions=Math.Max(partitions,6);
         var groups = options.EnableReachability && request.PendingSegments.Count == 0
             ? Math.Max(1, Math.Min(Math.Min(cpu, partitions), options.MemoryMiB / 8)) : 0;
         var inputs = new ReachabilitySearch.Inputs { Pool = _pool };

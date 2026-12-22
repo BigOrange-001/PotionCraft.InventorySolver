@@ -180,10 +180,24 @@ internal sealed partial class ReachabilitySearch
                 }
                 return new StirResult(minimum>reserve,movement.EndPosition,remaining,minimum);
             }
+            bool byCount=_request.Optimization==OptimizationMode.CountFirst || _order.PrefersCount;
+            // An already-paid contour has a fixed amount of arc left. Even
+            // unlimited rotation cannot exceed that length between free moves.
+            var reach=byCount && chain.Count==1 && !replacing && !relay && _reattach==null &&
+                !chain[0].Path.HasCacheDifference ? _lane.Shared.Floor : null;
+            bool preserveArc=byCount && !discount && index%3==0;
             bool guided = heal || pair || replacing && index%2==0 || index%4==0;
             var weight = guided ? .00015f : (index % 3) switch { 0 => .002f, 1 => .015f, _ => .045f };
             var factor = retry>0 ? .03f+retry%4*.075f : guided ? .115f : index % 4 == 1 ? .64f : index % 4 == 2 ? .86f : .28f;
             var resolution = retry>0 ? 1.2f+(retry+index%2)%4*.6f : index % 3 == 2 ? 1.5f : 2.5f;
+            if (preserveArc)
+            {
+                // Most greedy searches reach the right side of the map
+                // with too little paid motion left to finish. Keep one
+                // search sensitive to arc lost on tight bends and detours.
+                factor=index%2==0 ? .68f : .86f;
+                weight=.0002f;
+            }
             if (discount)
             {
                 weight=(retry+index)%3==0 ? .09f : (retry+index)%3==1 ? .22f : .42f;
@@ -207,9 +221,66 @@ internal sealed partial class ReachabilitySearch
                 var remaining = path.Length - from.Cursor;
                 var straight = _target - from.P;
                 if (straight.Length > remaining+.04f && !portals) return;
+                if (reach!=null && straight.Length>remaining+_request.ContactRadius &&
+                    reach.From(from.P,remaining).Pieces>0)
+                {
+                    _stats.BoundPrunes++;
+                    return;
+                }
                 if (portals && allowJump && _sim.TouchingVortex(from.P,root.Angle+from.Spin,-.018f) is { } v)
                 {
                     var parent=new Prefix(from.P,from.Steps,usage,from.Cost,from.Health,root.Angle+from.Spin,count);
+                    // A pre-rotated queue can turn back repeatedly in the
+                    // same gate. Every stir still starts at the paid cursor.
+                    if (_request.RotatePathOnPour && remaining>.3f && Math.Abs(from.Spin)>.5f &&
+                        byCount)
+                    {
+                        var at = path.AtDistance(from.Cursor);
+                        var tangent = (path.AtDistance(TangentCut(path,from.Cursor,straight.Length))-at).Rotate(from.Spin);
+                        var turn = MathF.Atan2(Point2.Cross(tangent,straight),Point2.Dot(tangent,straight))*180f/MathF.PI;
+                        var back = TierRules.DeltaAngle(parent.Angle,_world.BaseAngle);
+                        if (turn*back>0 && Math.Abs(turn)>.3f)
+                        {
+                            var desired=Math.Sign(turn)*Math.Min(Math.Abs(turn),Math.Abs(back));
+                            if (DrawInGate(parent,v,desired) is { } draw)
+                            {
+                                var realTurn=TierRules.DeltaAngle(parent.Angle,draw.Angle);
+                                var landing=Cell(draw.Position,from.Cursor,draw.Health,from.Spin+realTurn);
+                                var paid=Spent(from.Cursor,draw.Cost);
+                                if (!visited.TryGetValue(landing,out var oldScore) || paid<oldScore)
+                                {
+                                    visited[landing]=paid;
+                                    Expand(new Joint(draw.Position,from.Cursor,from.Spin+realTurn,draw.Health,draw.Cost,draw.Steps),false);
+                                }
+                            }
+                        }
+                    }
+                    // Turning on the rim can save paid length without
+                    // teleporting. Aim the radial at the outgoing tangent.
+                    // Keep the unspent contour, spin and inventory intact.
+                    if (preserveArc && remaining>.12f)
+                    {
+                        var radial=from.P-v.EntryCenter;
+                        var toward=_target-v.EntryCenter;
+                        var theta=MathF.Atan2(Point2.Cross(toward,radial),Point2.Dot(toward,radial));
+                        if (theta<0) theta+=2*MathF.PI;
+                        if (PredictArc(from.P,v,theta,out var aligned,out var distance) &&
+                            aligned.DistanceTo(_target)+.25f<straight.Length)
+                        {
+                            var key=Cell(aligned,from.Cursor,from.Health,from.Spin);
+                            float paid=Spent(from.Cursor,from.Cost);
+                            if ((!visited.TryGetValue(key,out var best) || paid<best) &&
+                                Bend(new Edge(parent,null,0,aligned,v,0,distance,false),v) is { } bent)
+                            {
+                                var stop=Cell(bent.Position,from.Cursor,bent.Health,from.Spin);
+                                if (!visited.TryGetValue(stop,out best) || paid<best)
+                                {
+                                    visited[stop]=paid;
+                                    Expand(new Joint(bent.Position,from.Cursor,from.Spin,bent.Health,bent.Cost,bent.Steps),false);
+                                }
+                            }
+                        }
+                    }
                     var exit=ThroughPortal(parent,v);
                     if (exit!=null)
                     {
@@ -298,8 +369,23 @@ internal sealed partial class ReachabilitySearch
                         var desired=aim.Length-near.ColliderRadius-_world.Physics.Radius+.11f;
                         if (desired<.06f || desired>Math.Min(remaining,6.5f) ||
                             _field.DistanceAt(near.ExitCenter)>_field.DistanceAt(from.P)+2) continue;
-                        var reach=CircleCrossing(path,from.Cursor,start,desired);
-                        if (reach>from.Cursor+.02f) Suggest(path.AtDistance(reach)-start,reach,aim);
+                        var crossing=CircleCrossing(path,from.Cursor,start,desired);
+                        if (crossing>from.Cursor+.02f) Suggest(path.AtDistance(crossing)-start,crossing,aim);
+                    }
+                }
+                if (byCount)
+                {
+                    var next = TangentCut(path,from.Cursor,straight.Length);
+                    if (next > from.Cursor+.02f && next < path.Length-.002f)
+                    {
+                        var chord = path.AtDistance(next)-start;
+                        Suggest(chord,next,straight);
+                        Suggest(chord,next,unitGuide);
+                        if (preserveArc)
+                        {
+                            Suggest(chord,next,unitGuide.Rotate(22));
+                            Suggest(chord,next,unitGuide.Rotate(-22));
+                        }
                     }
                 }
                 foreach (var size in widths)

@@ -92,7 +92,7 @@ static class WorldData
         var target = targets.Single(t => t.EffectId == effect);
         var radius = physics.Radius + points.Single(e => Id(e) == effect).GetProperty("radius").GetSingle();
         Dictionary<string,int>? limited = stock switch {
-            "full" or "extended" or "nosalt" or "organic" => null,
+            "full" or "extended" or "nosalt" or "organic" or "nominerals" or "rainbow" or "caps" => null,
             // Water/Fear field report. Only the 39 ingredients, no salts or recipes.
             "fear" => new() { ["CloudCrystal"]=4, ["FireCitrine"]=2, ["FrostSapphire"]=2, ["LifeCrystal"]=6,
                 ["Coldleaf"]=7, ["DruidsRosemary"]=21, ["Firebell"]=1136, ["Fluffbloom"]=16,
@@ -125,14 +125,16 @@ static class WorldData
         var inventory = definitions.Concat(salts.EnumerateArray()).Concat(auxiliary).Select(i => {
             var ingredient = i.TryGetProperty("kind",out var kind);
             var category = !ingredient ? "Salt" : kind.GetInt32() switch { 2=>"Crystal",3=>"Herb",4=>"Mushroom",_=>throw new InvalidDataException() };
-            var n = limited?.GetValueOrDefault(Id(i)) ?? (stock == "organic" && category == "Crystal" ||
-                !ingredient && stock is not ("full" or "extended") ? 0 : 100000);
+            var n = (stock is "rainbow" or "caps") && ingredient ? (Id(i) == "RainbowCap" ? (stock=="caps" ? 100 : 1) : 0) :
+                limited?.GetValueOrDefault(Id(i)) ?? (stock == "organic" && category == "Crystal" ||
+                !ingredient && stock is not ("full" or "extended" or "nominerals" or "rainbow" or "caps") ? 0 : 100000);
             return new InventoryEntry(Id(i),Id(i),category,n,ingredient,i.GetProperty("price").GetDouble(), priceKnown:true);
         }).Where(i => i.Count>0).ToArray();
         if (limited != null && inventory.Length != limited.Count) throw new InvalidDataException("missing stock ids");
         var brew = new BrewSnapshot(world.BasePosition,world.BaseAngle,1,0,0,"",0,"",0,[],[],new BrewMotion(0));
         var snapshot = new GameSnapshot(1,SnapshotAvailability.Ready,"",mapId,mapId,null,brew,inventory,targets);
+        if (stock == "nominerals") snapshot = SearchPolicy.ForSearch(snapshot, false);
         return new SearchRequest(world,snapshot,target,radius,Polyline.Empty,true,false,$"{target.Id}/{tier}/{stock}/{mode}",
-            allowRotationSalts:stock is "full" or "extended",allowVortex:allowVortex,optimization:mode,maxTargetTier:tier,safeOnly:safeOnly);
+            allowRotationSalts:stock is "full" or "extended" or "nominerals" or "rainbow" or "caps",allowVortex:allowVortex,optimization:mode,maxTargetTier:tier,safeOnly:safeOnly);
     }
 }
