@@ -5,13 +5,14 @@
 ## 功能
 
 - 选择药效或采用顾客订单。支持水、油、酒和多效配方。
+- 装有 More Ingredients（香药与奇果）时，背包里的 40 种新增材料也能参与求解。无需额外设置。
 - 比较路线的用料、成本和步骤。默认不用矿物，勾选设置里的「允许使用矿物（晶体）」后可用晶体传送。
 - 默认允许漩涡，只选安全路线。取消勾选「只选安全路线」后，也会考虑生命余量很低或操作稍有偏差就可能失败的路线。
 - 默认使用几何搜索。需要旧算法时，在设置里勾选「同时启用原版 Hybrid A*」。
 - 首个方案通过游戏复核后就能执行，也可以继续等更省的方案。
 - 设置里可调面板透明度（0–80%）。
 - 拖动滑条设置求解时间和搜索状态的估算内存预算。单次最多 5 分钟，分段搜索共用这段时间。
-- 分段搜索有合格方案后，达到成本下界或连续几段没有改善就会提前停。点「继续」可以接着找，也可在设置里关闭提前停止。
+- 开启提前停止后，内圈简单目标会更快结束。外圈复杂路线会多搜一会儿，达到成本下界仍会立即停。点「继续」可接着搜。
 
 ## 安装和使用
 
@@ -53,6 +54,7 @@
 dotnet build src/PotionCraft.InventorySolver/PotionCraft.InventorySolver.csproj -c Release -p:DeployToGame=false
 dotnet run --project tests/AutoBrewChecks -c Release
 dotnet run --project tests/GeometryChecks -c Release
+dotnet run --project tests/NativePathChecks -c Release
 ```
 
 ## 原作与许可

@@ -180,8 +180,7 @@ internal sealed class ExactGrindAssist
         prefix = default;
         var path = item.path;
         var fraction = path.grindedPathStartsFrom + Mathf.Clamp01(grind) * (1 - path.grindedPathStartsFrom);
-        path.CalculateEvenlySpacedPoints(fraction, definition.Spacing, true, false);
-        var points = path.EvenlySpacedPointsMain;
+        var points = NativeIngredientPath.Sample(path, fraction, definition.Spacing, fullPath: false);
         if (points?.points == null || points.points.Length == 0) return false;
         var last = points.points[points.points.Length - 1];
         prefix = new NativePrefix(definition.AxisX * last.x + definition.AxisY * last.y,

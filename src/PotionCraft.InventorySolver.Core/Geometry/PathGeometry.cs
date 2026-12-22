@@ -78,7 +78,7 @@ public sealed class Polyline
         var span = _arc[lo] - _arc[lo - 1];
         return span > 0 ? _points[lo - 1] + (_points[lo] - _points[lo - 1]) * ((distance - _arc[lo - 1]) / span) : _points[lo];
     }
-    private int FirstAfter(float distance,bool strict)
+    internal int FirstAfter(float distance,bool strict)
     {
         int lo=1,hi=_arc.Length;
         while (lo<hi)
@@ -131,6 +131,53 @@ public sealed class Polyline
     public static Polyline Empty { get; } = new Polyline(new[] { new Point2(0, 0) });
 }
 
+// The game sums each segment's share in single precision, before mapping to world space.
+// A single totalLength * fraction can miss the native stop on long, winding ingredients.
+internal sealed class GrindPath
+{
+    public readonly Polyline Path;
+    private readonly float[] _fractions;
+    private readonly float[] _shares;
+    public GrindPath(Polyline local, Polyline mapped)
+    {
+        Path = mapped;
+        _fractions = new float[local.Points.Count];
+        _shares = new float[local.Points.Count];
+        if (local.Length <= 0) return;
+        for (var i = 1; i < _fractions.Length; ++i)
+        {
+            _shares[i] = local.Points[i].DistanceTo(local.Points[i - 1]) / local.Length;
+            _fractions[i] = Math.Min(1f, _fractions[i - 1] + _shares[i]);
+        }
+    }
+
+    public float Arc(float fraction)
+    {
+        if (fraction <= 0) return 0;
+        if (fraction >= _fractions[_fractions.Length - 1]) return Path.Length;
+        int i = 1, hi = _fractions.Length - 1;
+        while (i < hi)
+        {
+            var mid = (i + hi) / 2;
+            if (_fractions[mid] <= fraction) i = mid + 1;
+            else hi = mid;
+        }
+        // Only the cumulative fraction is clamped. On the final segment the
+        // game still interpolates backwards using the original, unclamped share.
+        var t = Math.Clamp(1f - (_fractions[i] - fraction) / _shares[i], 0f, 1f);
+        return Path.ArcAt(i - 1) + t * (Path.ArcAt(i) - Path.ArcAt(i - 1));
+    }
+
+    public float Fraction(float arc)
+    {
+        if (arc <= 0) return 0;
+        if (arc >= Path.Length) return 1;
+        var i = Path.FirstAfter(arc, false);
+        var t = (arc - Path.ArcAt(i - 1)) / (Path.ArcAt(i) - Path.ArcAt(i - 1));
+        return Math.Max(_fractions[i - 1], _fractions[i] - (1f - t) * _shares[i]);
+    }
+}
+
 public static class PathGeometry
 {
     // Independently implemented sampling contract: 200 subdivisions for each curve's length,
@@ -160,5 +207,6 @@ public static class PathGeometry
     }
 
     public static float GrindPrefix(float start, float grind) => Math.Max(0, Math.Min(1, start + Math.Max(0, Math.Min(1, grind)) * (1 - start)));
-    public static Polyline Grind(Polyline complete, float start, float grind) => complete.Prefix(complete.Length * GrindPrefix(start, grind));
+    public static Polyline Grind(Polyline complete, float start, float grind) =>
+        complete.Prefix(new GrindPath(complete, complete).Arc(GrindPrefix(start, grind)));
 }

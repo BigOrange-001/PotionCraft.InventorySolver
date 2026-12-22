@@ -47,20 +47,20 @@ using var process = Process.GetCurrentProcess();
 var cpuStart = process.TotalProcessorTime;
 watch.Start();
 var slices = new List<object>();
-var outcome = engine.Search(request, budget.Options(0, 0));
+var outcome = engine.Search(request, budget.Options(0, 0, request));
 for (int n=1;;n++)
 {
     var d = outcome.Diagnostics;
     var elapsed = watch.Elapsed.TotalSeconds;
     var best = PlanAlternative.Select(outcome.Candidates,request.SafeOnly).FirstOrDefault()?.Plan;
     var more = budget.ShouldAdvance(elapsed, outcome.Status, false, d?.DeferredEdges ?? 0, d?.GeometryTimedOut == true);
-    var stop = more && progress.Observe(budget,request,best);
+    var stop = more && progress.Observe(budget,request,best,elapsed);
     slices.Add(new { elapsed, reason=stop ? progress.Reason : null, outcome.Detail, d?.PeakWorkers, d?.GeometryLanes, d?.GeometryPrefixes, d?.FrontierBytes,
         d?.FirstGoalSeconds, d?.DeferredEdges, d?.GeometryReplays, d?.RejectedIntervals, d?.TourDepths, d?.RefitTrials, d?.RefitWins, d?.GateRefitWins, d?.GateRefitSavings,
         d?.OrdinaryTours, d?.FreeMoves, d?.RebuildTrials, d?.RebuildWins, d?.StitchWins, d?.ExitOptions, d?.DrawTransfers, d?.SlideTransfers, d?.StirTransfers,
         count=outcome.Candidates.Count, cost=best?.MaterialCost?.Added, best?.IngredientCount });
     if (!more || stop) break;
-    outcome = engine.Continue(budget.Options(n, elapsed));
+    outcome = engine.Continue(budget.Options(n, elapsed, request));
 }
 watch.Stop();
 var cpu = (process.TotalProcessorTime - cpuStart).TotalSeconds;

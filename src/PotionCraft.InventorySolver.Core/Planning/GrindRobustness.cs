@@ -247,8 +247,8 @@ public static partial class GrindRobustness
 
     private static Box EndpointBounds(IngredientPathProfile profile, float lo, float hi)
     {
-        var path = profile.Full; var s0 = profile.Definition.UngroundFraction;
-        var from = path.Length * PathGeometry.GrindPrefix(s0, lo); var to = path.Length * PathGeometry.GrindPrefix(s0, hi);
+        var path = profile.Full;
+        var from = profile.PrefixAt(lo).Length; var to = profile.PrefixAt(hi).Length;
         var a = path.AtDistance(from); var b = path.AtDistance(to);
         var lx = Math.Min(a.X, b.X); var hx = Math.Max(a.X, b.X); var ly = Math.Min(a.Y, b.Y); var hy = Math.Max(a.Y, b.Y);
         for (var i = 1; i < path.Points.Count; i++)

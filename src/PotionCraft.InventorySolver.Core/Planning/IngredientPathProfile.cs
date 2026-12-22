@@ -20,8 +20,8 @@ public sealed class GrindTemplate
 // Reconstruct once at initialization. Hot-loop templates and polish both reuse sampled arcs.
 public sealed class IngredientPathProfile
 {
-    private readonly Polyline _default;
-    private readonly Dictionary<int, Polyline> _cached;
+    private readonly GrindPath _default, _full;
+    private readonly Dictionary<int, GrindPath> _cached;
     // Avoid enumerating every lock of a full ConcurrentDictionary on
     // each off-template grind. All stock views share one admission count.
     private sealed class Prefixes
@@ -39,7 +39,7 @@ public sealed class IngredientPathProfile
     private static readonly ConditionalWeakTable<IngredientDefinition, IngredientPathProfile> GeometryCache = new();
     public static IngredientPathProfile For(IngredientDefinition definition,int stock) => new IngredientPathProfile(GeometryCache.GetValue(definition,d=>new IngredientPathProfile(d,0)),stock);
     private IngredientPathProfile(IngredientPathProfile source,int stock)
-    { Definition=source.Definition;Stock=stock;_default=source._default;_cached=source._cached;_prefixes=source._prefixes;Full=source.Full;HasCacheDifference=source.HasCacheDifference;Templates=source.Templates; }
+    { Definition=source.Definition;Stock=stock;_default=source._default;_cached=source._cached;_prefixes=source._prefixes;_full=source._full;HasCacheDifference=source.HasCacheDifference;Templates=source.Templates; }
     public IngredientPathProfile(IngredientDefinition definition, int stock)
     {
         Definition = definition; Stock = stock; _prefixes=new Prefixes();
@@ -47,9 +47,11 @@ public sealed class IngredientPathProfile
         bool Differs(Polyline native) => native.Points.Count != reconstructed.Points.Count ||
             native.Points.Where((p, i) => i < reconstructed.Points.Count && p.DistanceTo(reconstructed.Points[i]) > 0.00001f).Any();
         HasCacheDifference = definition.NativePoints != null && Differs(definition.NativePoints) || definition.Caches.Any(c => Differs(c.Path));
-        Polyline Map(Polyline path) => new Polyline(path.Points.Select(p => definition.AxisX * p.X + definition.AxisY * p.Y));
+        GrindPath Map(Polyline local) => new GrindPath(local,
+            new Polyline(local.Points.Select(p => definition.AxisX * p.X + definition.AxisY * p.Y)));
         _default = Map(definition.NativePoints ?? reconstructed);
-        _cached = definition.Caches.ToDictionary(c => c.PrefixKey, c => Map(c.Path)); Full = Source(1);
+        _cached = definition.Caches.ToDictionary(c => c.PrefixKey, c => Map(c.Path));
+        _full = Source(1);
         var grinds = new List<float> { 0, 0.25f, 0.5f, 0.75f, 1 };
         var features = new List<(float Grind, float Importance)>();
         var farthest = 0; var radius = 0f;
@@ -87,33 +89,36 @@ public sealed class IngredientPathProfile
     }
     public IngredientDefinition Definition { get; }
     public int Stock { get; }
-    public Polyline Full { get; }
-    internal float MaxTravel => _cached.Values.Aggregate(_default.Length, (longest, path) => Math.Max(longest, path.Length));
+    public Polyline Full => _full.Path;
+    internal float MaxTravel => _cached.Values.Aggregate(_default.Path.Length, (longest, path) => Math.Max(longest, path.Path.Length));
     public bool HasCacheDifference { get; }
     public IReadOnlyList<GrindTemplate> Templates { get; }
-    public float GrindAtArc(float arc) => Math.Max(0, Math.Min(1, (arc / Math.Max(0.00001f, Full.Length) - Definition.UngroundFraction) /
+    public float GrindAtArc(float arc) => Math.Max(0, Math.Min(1, (_full.Fraction(arc) - Definition.UngroundFraction) /
         Math.Max(0.00001f, 1 - Definition.UngroundFraction)));
-    private Polyline Source(float grind)
+    private GrindPath Source(float fraction)
     {
-        var key = (int)Math.Round(PathGeometry.GrindPrefix(Definition.UngroundFraction, grind) * 10000);
+        if (_cached.Count == 0) return _default;
+        var key = (int)Math.Round(fraction * 10000);
         return _cached.TryGetValue(key, out var points) ? points : _default;
     }
     internal (Polyline Path,float Length) PrefixAt(float grind)
     {
-        var path=Source(grind);
-        return (path,path.Length*PathGeometry.GrindPrefix(Definition.UngroundFraction,grind));
+        var fraction = PathGeometry.GrindPrefix(Definition.UngroundFraction, grind);
+        var source = Source(fraction);
+        return (source.Path, source.Arc(fraction));
     }
     public Point2 EndAtGrind(float grind)
     {
-        var path = Source(grind);
-        return path.AtDistance(path.Length * PathGeometry.GrindPrefix(Definition.UngroundFraction, grind));
+        var (path, length) = PrefixAt(grind);
+        return path.AtDistance(length);
     }
     public Polyline AtGrind(float grind)
     {
         // Distinct manual stops must not inherit an earlier, rounded prefix.
         var key = BitConverter.SingleToInt32Bits(grind);
         if (_prefixes.Items.TryGetValue(key, out var path)) return path;
-        path = PathGeometry.Grind(Source(grind), Definition.UngroundFraction, grind);
+        var (source, length) = PrefixAt(grind);
+        path = source.Prefix(length);
         _prefixes.Admit(key,path);
         return path;
     }

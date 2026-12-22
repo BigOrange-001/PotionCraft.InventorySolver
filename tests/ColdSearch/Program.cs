@@ -32,7 +32,7 @@ SearchCandidate? firstCandidate = null;
 engine.FirstSolution = (_, candidate) => firstCandidate ??= candidate;
 var budget = new SearchBudget((int)seconds,segmented,memory,adaptiveStop:args.ElementAtOrDefault(11) != "fixed");
 var progress = new SearchConvergence();
-var opts = segmented ? budget.Options(0,0) : new SearchOptions(seconds, beamWidth:192, maxIngredients:budget.Options(0,0).MaxIngredients, workers:workers,
+var opts = segmented ? budget.Options(0,0,request) : new SearchOptions(seconds, beamWidth:192, maxIngredients:budget.Options(0,0).MaxIngredients, workers:workers,
     memoryMiB:memory, enableReachability:true, enableHybridAStar:false);
 var watch = Stopwatch.StartNew();
 var result = engine.Search(request, opts);
@@ -53,7 +53,7 @@ while (true)
     lastExpanded = result.Expanded;
     var more = stalled < 3 && budget.ShouldAdvance(now,result.Status,false,d?.DeferredEdges ?? 0,d?.GeometryTimedOut==true);
     var choice = PlanAlternative.Select(result.Candidates,request.SafeOnly).FirstOrDefault()?.Plan;
-    var stop = more && progress.Observe(budget,request,choice);
+    var stop = more && progress.Observe(budget,request,choice,now);
     slices.Add(new { start, now, reason=stop ? progress.Reason : null, d?.GeometryWorkerSeconds, opts.MaxIngredients, d?.CheckpointStates,d?.GeometryPrefixes,
         d?.GeometryDepth,d?.BoundPrunes,d?.EnvelopePrunes,d?.VortexTargets,d?.VortexArrivals,d?.TangentPlans,d?.BestRayGap,d?.StagnantLayers,d?.BeamLandings,d?.RepeatedLandings,d?.SkippedLandings,
         d?.VortexSimulations,d?.GeometryReplays,d?.JoinOffers,d?.JoinHits,d?.RefitTrials,d?.RefitWins,d?.DeferredEdges,d?.MemoryLimited,
@@ -72,7 +72,7 @@ while (true)
         cost=goals.Min(p=>p.MaterialCost?.Added), count=goals.Min(p=>(int?)p.IngredientCount) });
     if (!more || stop) break;
     start = now;
-    opts = budget.Options(++round,now);
+    opts = budget.Options(++round,now,request);
     result = engine.Continue(opts);
 }
 watch.Stop();
