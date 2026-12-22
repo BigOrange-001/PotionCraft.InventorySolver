@@ -642,9 +642,12 @@ Check(Probe(Make(new[]{east}, new(10,0), portals:new[]{portal}), 1)?.Plan.UsesVo
         coldStirArc:.02f,fixedDeltaTime:.005f,useTriggerUpdates:true);
     var sim=new BrewingSimulator(patch,settings,useAtlas:false);
     Check(sim.SpoonScale(new(4,0),0,1f/30)==1 && sim.SpoonScale(default,0,1f/30)==1 &&
-        sim.SpoonScale(new(2.7f,0),0,1f/240)==1 &&
-        Math.Abs(sim.SpoonScale(new(2.7f,0),0,1f/30)-.15f)<.000001f,
-        "only throttle low-frame input near swamp boundaries");
+        Math.Abs(sim.SpoonScale(new(3.1f,0),0,1f/30)-.15f)<.000001f,
+        "brake by one tick on approach only");
+    foreach (int hz in new[]{30,60,90,120,144,165,200,240})
+        Check(Math.Abs(sim.SpoonScale(new(2.7f,0),0,1f/hz)*4/hz-.0064f)<.000001f &&
+            Math.Abs(sim.SpoonScale(new(2.85f,0),0,1f/hz)*4/hz-.0064f)<.000001f,
+            "same short input on both sides of a swamp at "+hz);
     var stroke=new Polyline(new Point2[]{default,new(7,0)});
     var nominal=sim.StirPhysical(new(-4,0),stroke,0,1);
     foreach (int hz in new[]{30,60,90,120,144,165})

@@ -34,19 +34,26 @@ public sealed partial class BrewingSimulator
     // Keep the frame input close to one native cold tick while crossing
     // a swamp or bone boundary. Elsewhere the normal spoon speed is unchanged.
     private const float Approach=.51f;
+    private const float SwampApproach=.24f;
+    private const float SwampTicks=.32f;
     public float SpoonScale(Point2 position,float angle,float dt)
     {
-        if (dt<=_settings.FixedDeltaTime || _settings.FixedDeltaTime<=0)
+        if (dt<=0 || _settings.FixedDeltaTime<=0 || dt<=_settings.FixedDeltaTime*SwampTicks)
             return 1;
         var center=position+_settings.Offset.Rotate(angle);
         _index.Query(Bounds2.Segment(center,center).Expand(_settings.Radius+Approach+_settings.BoxSkin),
             _nearby,_seen);
-        return NearEdge(center,true) ? _settings.FixedDeltaTime/dt : 1;
+        var cap=EdgeTicks(center,true);
+        return Math.Min(1,cap*_settings.FixedDeltaTime/dt);
     }
 
-    private bool NearEdge(Point2 center,bool walls)
+    // A frame at either side of a mud boundary can erase a different
+    // part of the path. Limit the queued distance a second time only
+    // while the circle actually straddles a narrow band at the edge.
+    private float EdgeTicks(Point2 center,bool walls)
     {
         bool nearSwamp=false,deepSwamp=false,nearWall=false,deepWall=false;
+        bool close=false,inside=false;
         foreach (var zone in _nearby)
         {
             bool swamp=zone.Kind==ZoneKind.Swamp && _settings.SwampPathDeletion>0;
@@ -55,10 +62,17 @@ public sealed partial class BrewingSimulator
             var radius=ContactRadius(zone);
             if (!zone.IntersectsCircle(center,radius+Approach)) continue;
             var deep=radius>Approach && zone.IntersectsCircle(center,radius-Approach);
-            if (swamp) { nearSwamp=true; deepSwamp=deep; }
+            if (swamp)
+            {
+                nearSwamp=true;
+                deepSwamp=deep;
+                close|=zone.IntersectsCircle(center,radius+SwampApproach);
+                inside|=radius>SwampApproach && zone.IntersectsCircle(center,radius-SwampApproach);
+            }
             else { nearWall=true; deepWall=deep; }
         }
-        return nearSwamp && !deepSwamp || nearWall && !deepWall;
+        if (close && !inside) return SwampTicks;
+        return nearSwamp && !deepSwamp || nearWall && !deepWall ? 1 : float.PositiveInfinity;
     }
 
     // One cold stroke. Carry each collider's previous contact geometrically, not
@@ -128,7 +142,7 @@ public sealed partial class BrewingSimulator
                     break;
                 }
             var left = path.Length - cursor;
-            var inputTicks=_spoonFrames && ticksPerFrame>1 && NearEdge(center,_brakeAtWalls) ? 1 : ticksPerFrame;
+            var inputTicks=_spoonFrames ? Math.Min(ticksPerFrame,EdgeTicks(center,_brakeAtWalls)) : 1;
             queued = Math.Min(left, queued + tick*inputTicks * (swamp ? ratio : 1));
             var consumed=0f;
             for (int k=0;k<ticks && queued>.001f;k++)

@@ -633,7 +633,7 @@ internal sealed class NativeProbeDriver
                 _log(FormattableString.Invariant($"[PhysicsSwamp] active={swamp} frame={Time.frameCount} speed={speed:R} left={left:R} queued={queued:R} arc={_stirStart-tail.Value:R} xy={pos.x:R},{pos.y:R} target={target.x:R},{target.y:R} dt={Time.deltaTime:R} fixedDt={Time.fixedDeltaTime:R}"));
             }
             if (tail.HasValue && _beforeAction!=null &&
-                Time.deltaTime>_request.World.Physics.FixedDeltaTime)
+                Time.deltaTime>0)
             {
                 _spoonMap??=new BrewingSimulator(_request.World.Map,_request.World.Physics,useAtlas:false);
                 var p=_map.recipeMapObject.indicatorContainer.localPosition;
