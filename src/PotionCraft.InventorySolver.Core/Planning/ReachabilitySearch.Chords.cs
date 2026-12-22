@@ -339,6 +339,7 @@ internal sealed partial class ReachabilitySearch
                 {
                     _stats.ChordFinishes++;
                     if (Finish(steps,pos,angle)) Publish();
+                    else if (chain.Count>1) TryIndependent(root,chain,steps);
                 }
                 if (visited.Count > capacity/2) break;
                 if (strokeCost.Count > capacity*3) strokeCost.Clear();

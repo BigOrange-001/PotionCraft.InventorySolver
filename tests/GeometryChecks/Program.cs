@@ -670,6 +670,32 @@ Check(Probe(Make(new[]{east}, new(10,0), portals:new[]{portal}), 1)?.Plan.UsesVo
             "swamp inlet in replay "+hz);
     }
 }
+{
+    var herbs=new[]{Herb("one",2,0),Herb("two",2,0)};
+    var profiles=herbs.Select(d=>IngredientPathProfile.For(d,1)).ToArray();
+    var q=Make(herbs,new(0,3),rotation:180,salt:180);
+    var joinedStrokes=new RecipeStep[]{
+        new("one","",1,"",default,queueOnly:true),
+        new("two","",1,"",default,queueOnly:true),
+        new("Moon","",0,"",default,RecipeAction.Salt,90,amount:90),
+        new("one","",0,"",new(0,1),RecipeAction.Stir,90,1,false),
+        new("one","",0,"",new(0,3),RecipeAction.Stir,90,2,false)
+    };
+    var separate=ReachabilitySearch.SeparateStrokes(q,joinedStrokes,0,0,profiles)!;
+    Check(separate.Length==7 && separate[3].StirToEnd && separate[4].IngredientId=="two" &&
+        separate[5].Amount==90 && separate[6].TravelDistance==1,
+        "split an interior stir across two paid materials and rebuy the second turn");
+    var steps=separate.Append(new RecipeStep("effect:Test","",0,"",new(0,3),RecipeAction.Collect,180)).ToArray();
+    var plan=new RecipePlan(1,"Water/Test",steps,"");
+    var actual=RecipeReplay.Run(q,plan);
+    var shifts=steps.Select(s=>s.GrindFraction).ToArray();
+    shifts[0]=.9999f;
+    var shifted=RecipeReplay.Run(q,plan,shifts);
+    Check(actual.Success && shifted.Success && shifted.Position.DistanceTo(actual.Position)<.00021f &&
+        Math.Abs(actual.Angle-180)<.0001f,"fresh stroke does not inherit the first grind error");
+    var shortSalt=Make(herbs,new(0,3),rotation:180,salt:179);
+    Check(!RecipeReplay.Run(shortSalt,plan).Success,"the second material needs a separate paid turn");
+}
 var portalRequest = Make(new[]{east}, new(10,0), portals:new[]{portal});
 var bend = new VortexDefinition("bend", new(-10,-15), new(-10,-15), 2, new(-18,-19),
     new Polyline(new Point2[] { default, new(-8,-4) }));
