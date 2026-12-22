@@ -239,6 +239,15 @@ SearchCandidate? Probe(SearchRequest r, int max = 15, double gold = double.Posit
         Point2 Split(float s,float t) => start+(path.AtDistance(s)-start).Rotate(firstAngle)
             +(path.AtDistance(t)-path.AtDistance(s)).Rotate(angle);
         var splitGoal=Split(a,b);
+        var o=new Point2(-1.25f,1.75f);
+        var z=new Point2(2.14f,3.5f);
+        var initial=i%2==0 ? firstAngle : 0;
+        var h=initial==0 ? keep : 1f;
+        Point2 Batch(float s,float t)=>o+(z-o)*h+path.AtDistance(s).Rotate(initial)*h+
+            (path.AtDistance(t)-path.AtDistance(s)).Rotate(initial+angle);
+        var goal=Batch(a,b);
+        Check(ReachabilitySearch.BatchHinges(path,z,o,goal,initial,angle,h,a+.1f,(s,t)=>
+            t>a+.1f && Batch(s,t).DistanceTo(goal)<.0001f),"queued turn or draw after offset "+i);
         Check(ReachabilitySearch.SplitHinges(path,splitGoal,r,firstAngle,angle-firstAngle,(s,t)=>
             s>r && t>s && Split(s,t).DistanceTo(splitGoal)<.0001f),"split turn intersection "+i);
         Check(ReachabilitySearch.Hinges(path,target,angle,(s,t)=>

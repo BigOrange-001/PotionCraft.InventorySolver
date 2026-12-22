@@ -48,7 +48,7 @@ while (true)
         d?.SweepPairs,d?.SweepWins,
         d?.SingleReplays,d?.SingleNominal,d?.SingleFragile,
         d?.SingleMotion,d?.SingleHealth,d?.SingleDistance,d?.SingleAngle,
-        d?.ExchangeTrials,d?.ExchangeWins,d?.LinkPairs,d?.LinkFinishes,
+        d?.ExchangeTrials,d?.ExchangeWins,d?.LinkPairs,d?.LinkFinishes,d?.BatchTrials,d?.BatchWins,
         d?.LocalTrials,d?.LocalFinishes,
         d?.DetourTrials,d?.DetourWins,
         d?.WindowSearches,d?.WindowStates,d?.WindowTrials,d?.WindowFinishes,
