@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net9.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../src/PotionCraft.InventorySolver.Core/PotionCraft.InventorySolver.Core.csproj" />
+    <Compile Include="../ColdSearch/WorldData.cs" Link="WorldData.cs" />
+    <Compile Include="../ColdSearch/Stress.cs" Link="Stress.cs" />
+  </ItemGroup>
+</Project>

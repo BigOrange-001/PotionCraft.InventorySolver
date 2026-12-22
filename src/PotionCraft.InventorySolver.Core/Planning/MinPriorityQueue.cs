@@ -53,6 +53,39 @@ internal sealed class MinPriorityQueue<T>
             if (keep == null || keep(item.Value)) _heap[count++] = (item.Value, priority(item.Value), item.Currency, item.Sequence);
         }
         if (count < _heap.Count) _heap.RemoveRange(count, _heap.Count - count);
+        Heapify(count);
+    }
+
+    // Use the original edge scores. Re-running the geometry heuristic would
+    // lose tail and vortex discounts and could overrun a short search slice.
+    public void KeepBest(int count)
+    {
+        if (count<0) throw new ArgumentOutOfRangeException(nameof(count));
+        if (count>=_heap.Count) return;
+        if (count==0) { _heap.Clear(); return; }
+        int lo=0, hi=_heap.Count-1;
+        while (lo<hi)
+        {
+            var pivot=_heap[lo+(hi-lo)/2];
+            int a=lo,b=hi;
+            while (a<=b)
+            {
+                while (a<=hi && Before(_heap[a],pivot)) a++;
+                while (b>=lo && Before(pivot,_heap[b])) b--;
+                if (a>b) break;
+                var swap=_heap[a]; _heap[a]=_heap[b]; _heap[b]=swap;
+                a++; b--;
+            }
+            if (count<=b+1) hi=b;
+            else if (count>=a) lo=a;
+            else break;
+        }
+        _heap.RemoveRange(count,_heap.Count-count);
+        Heapify(count);
+    }
+
+    private void Heapify(int count)
+    {
         for (var i = count / 2 - 1; i >= 0; i--)
         {
             var item = _heap[i]; var parent = i;

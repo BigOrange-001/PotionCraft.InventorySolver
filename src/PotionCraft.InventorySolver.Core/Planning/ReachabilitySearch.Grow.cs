@@ -68,10 +68,9 @@ internal sealed partial class ReachabilitySearch
                 var angle = _request.Snapshot.Brew!.Angle;
                 var end = prefix.Position + m.Path.EndAtGrind(g);
                 if (_sim.TouchingVortex(end, angle, -.0001f) != vortex) continue;
-                var proposed = new List<RecipeStep>(prefix.Steps) { m.Step(g), PortalStep(vortex, angle) };
-                _stats.VortexSimulations++;
-                var arrival = Replay(proposed);
-                if (_trace.Count == proposed.Count && Finish(_trace.ToArray(), arrival.Position, arrival.Angle)) return true;
+                var added = Advance(prefix, m, g);
+                var exit = added == null ? null : ThroughPortal(added, vortex);
+                if (exit != null && Finish(exit.Steps, exit.Position, exit.Angle)) return true;
             }
         }
         return false;
@@ -148,26 +147,14 @@ internal sealed partial class ReachabilitySearch
         {
             var cell = ((int)Math.Floor(move.End.X * 3), (int)Math.Floor(move.End.Y * 3), move.Material.Id);
             if (seen.Contains(cell)) return false;
-            var proposed = new List<RecipeStep>(move.Parent.Steps) { move.Material.Step(move.Grind) };
-            var result = Replay(proposed);
-            // RecipeReplay only reports Success for a terminal collect. For
-            // prefixes the completed action count is the replay witness.
-            if (_trace.Count != proposed.Count || !_sim.InitialPositionAllowed(result.Position)) return false;
-            var used = move.Parent.Used.Add(move.Material.Id);
-            var cost = move.Parent.Cost + move.Material.Price;
-            var steps = _trace.ToArray();
-            next.Add(new Prefix(result.Position, steps, used, cost));
+            var result = Advance(move.Parent, move.Material, move.Grind);
+            if (result == null) return false;
+            next.Add(result);
             seen.Add(cell);
             if (_request.AllowVortex && next.Count < _width &&
                 _sim.TouchingVortex(result.Position, result.Angle, -.0001f) is { } vortex &&
-                _sim.InitialPositionAllowed(vortex.ExitCenter))
-            {
-                proposed = new List<RecipeStep>(steps) { PortalStep(vortex, result.Angle) };
-                _stats.VortexSimulations++;
-                var portal = Replay(proposed);
-                if (_trace.Count == proposed.Count)
-                    next.Add(new Prefix(portal.Position, _trace.ToArray(), used, cost));
-            }
+                ThroughPortal(result, vortex) is { } exit)
+                next.Add(exit);
             return true;
         }
     }

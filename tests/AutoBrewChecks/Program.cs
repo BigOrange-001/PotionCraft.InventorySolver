@@ -151,6 +151,12 @@ foreach (var swamp in new[] { .15f, 1f })
     var result = PourTrial(distance, swamp, true, 1f / 144, 1f / 30, 1f / 60, 1f / 15);
     Check(Math.Abs(result.Error) <= .0015f, "precise partial pour with varying frame times and swamp slowdown");
 }
+foreach (var hz in new[] { 30,60,90,144,240,360 })
+{
+    var small=PourTrial(.001f,1,true,1f/hz);
+    Check(Math.Abs(small.Error)<(hz==30 ? .00035f : .000025f),
+        "short pour terminates within the nearest native movement tick");
+}
 Check(PourTrial(20.97609f, .15f, true, 1f / 60).Seconds > 18, "a slow but valid pour can exceed the old timeout");
 Check(!ProbeInput.NeedsSalt(2,2,2,2), "stop after last grain");
 Reject(() => ProbeInput.NeedsSalt(2,1,2,1), "salt stock mismatch");
@@ -272,9 +278,23 @@ var maximum = new SearchBudget(999, true, 9999);
 Check(maximum.Seconds == 300 && maximum.MemoryMiB == 4096, "five minute ceiling");
 var minimum = new SearchBudget(-1, false, 0);
 Check(minimum.Seconds == 1 && minimum.MemoryMiB == 64, "budget minima");
+Check(maximum.Options(0,0).MaxIngredients >= 17, "opening segment admits long inexpensive paths");
+Check(maximum.ShouldAdvance(5,SolverStatus.Tier3PlanReady,false,0,true) &&
+    !maximum.ShouldAdvance(300,SolverStatus.Tier3PlanReady,false,0,true) &&
+    !maximum.ShouldAdvance(5,SolverStatus.Tier3PlanReady,false,0,false) &&
+    !maximum.ShouldAdvance(5,SolverStatus.KnownImpossible,false,0,true) &&
+    !new SearchBudget(20,enableHybridAStar:true).ShouldAdvance(5,SolverStatus.Tier3PlanReady,false,0,true),
+    "resume a timed-out geometry slice without creating fake queue entries");
+Check(maximum.ShouldAdvance(5,SolverStatus.Tier3PlanReady,false,12) &&
+    !maximum.ShouldAdvance(300,SolverStatus.Tier3PlanReady,false,12) &&
+    !maximum.ShouldAdvance(5,SolverStatus.KnownImpossible,false,12), "resume only a useful deferred frontier within time");
 Check(maximum.Options(0, 0).BudgetSeconds == 5 && !maximum.Options(0, 0).Checkpoint, "initial slice");
 Check(maximum.Options(1, 5).Checkpoint && maximum.Options(1, 5).MemoryMiB == 4096, "later checkpoint");
 Check(maximum.Options(3, 299.7).BudgetSeconds is > 0 and < .31 && maximum.Options(3, 301).BudgetSeconds == 0, "one shared clock");
+Check(!maximum.ShouldAdvance(299.884,SolverStatus.Tier3PlanReady,false,1,true) &&
+    maximum.ShouldAdvance(299.5,SolverStatus.Tier3PlanReady,false,1,true) &&
+    maximum.Options(3,299.5).BudgetSeconds<=.36,
+    "the last slice leaves time for completion instead of starting a 116 ms search");
 Check(maximum.ShouldAdvance(2, SolverStatus.BudgetExhausted, false) &&
     maximum.ShouldAdvance(2, SolverStatus.BudgetExhaustedFallback, false), "continue on incomplete results");
 Check(!maximum.ShouldAdvance(300, SolverStatus.BudgetExhausted, false) &&

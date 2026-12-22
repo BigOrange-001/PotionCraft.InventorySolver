@@ -3,6 +3,7 @@ using System.Collections.Concurrent;
 using System.Runtime.CompilerServices;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
 using PotionCraftInventorySolver.Core.Geometry;
 using PotionCraftInventorySolver.Core.Model;
 
@@ -21,14 +22,27 @@ public sealed class IngredientPathProfile
 {
     private readonly Polyline _default;
     private readonly Dictionary<int, Polyline> _cached;
-    private readonly ConcurrentDictionary<int, Polyline> _prefixes = new ConcurrentDictionary<int, Polyline>();
+    // Avoid enumerating every lock of a full ConcurrentDictionary on
+    // each off-template grind. All stock views share one admission count.
+    private sealed class Prefixes
+    {
+        internal readonly ConcurrentDictionary<int,Polyline> Items=new();
+        private int _reserved;
+        internal void Admit(int key,Polyline value)
+        {
+            if (Volatile.Read(ref _reserved)>=256) return;
+            if (Interlocked.Increment(ref _reserved)<=256 && Items.TryAdd(key,value)) return;
+            Interlocked.Decrement(ref _reserved);
+        }
+    }
+    private readonly Prefixes _prefixes;
     private static readonly ConditionalWeakTable<IngredientDefinition, IngredientPathProfile> GeometryCache = new();
     public static IngredientPathProfile For(IngredientDefinition definition,int stock) => new IngredientPathProfile(GeometryCache.GetValue(definition,d=>new IngredientPathProfile(d,0)),stock);
     private IngredientPathProfile(IngredientPathProfile source,int stock)
     { Definition=source.Definition;Stock=stock;_default=source._default;_cached=source._cached;_prefixes=source._prefixes;Full=source.Full;HasCacheDifference=source.HasCacheDifference;Templates=source.Templates; }
     public IngredientPathProfile(IngredientDefinition definition, int stock)
     {
-        Definition = definition; Stock = stock;
+        Definition = definition; Stock = stock; _prefixes=new Prefixes();
         var reconstructed = PathGeometry.Reconstruct(definition.Curves, definition.Spacing);
         bool Differs(Polyline native) => native.Points.Count != reconstructed.Points.Count ||
             native.Points.Where((p, i) => i < reconstructed.Points.Count && p.DistanceTo(reconstructed.Points[i]) > 0.00001f).Any();
@@ -83,6 +97,11 @@ public sealed class IngredientPathProfile
         var key = (int)Math.Round(PathGeometry.GrindPrefix(Definition.UngroundFraction, grind) * 10000);
         return _cached.TryGetValue(key, out var points) ? points : _default;
     }
+    internal (Polyline Path,float Length) PrefixAt(float grind)
+    {
+        var path=Source(grind);
+        return (path,path.Length*PathGeometry.GrindPrefix(Definition.UngroundFraction,grind));
+    }
     public Point2 EndAtGrind(float grind)
     {
         var path = Source(grind);
@@ -92,9 +111,9 @@ public sealed class IngredientPathProfile
     {
         // Distinct manual stops must not inherit an earlier, rounded prefix.
         var key = BitConverter.SingleToInt32Bits(grind);
-        if (_prefixes.TryGetValue(key, out var path)) return path;
+        if (_prefixes.Items.TryGetValue(key, out var path)) return path;
         path = PathGeometry.Grind(Source(grind), Definition.UngroundFraction, grind);
-        if (_prefixes.Count < 256) _prefixes[key] = path;
+        _prefixes.Admit(key,path);
         return path;
     }
 }

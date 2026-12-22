@@ -274,12 +274,28 @@ internal sealed partial class SolverController : IDisposable
         _stalledSegments = result.Seconds < .15 && result.Expanded == _lastExpanded ? _stalledSegments + 1 : 0;
         _lastExpanded = result.Expanded;
         if (!final && _stalledSegments < 3 && !_session.DeadlineReached &&
-            _budget.ShouldAdvance(_elapsed.Elapsed.TotalSeconds, status, rejected))
+            _budget.ShouldAdvance(_elapsed.Elapsed.TotalSeconds, status, rejected, statsNow?.DeferredEdges ?? 0,
+                statsNow?.GeometryTimedOut==true))
         {
             var next = Math.Min(_round + 1, 3);
             if (_session.TryContinue(completed.Request, _budget.Options(next, _elapsed.Elapsed.TotalSeconds)))
             {
-                if (verified != null) _fallback = completed;
+                if (verified != null)
+                {
+                    _fallback = completed;
+                    if (!verified.Plan.IsFallback)
+                    {
+                        // Let the player start now. Further segments optimize the
+                        // same isolated frontier; changing the pot cancels them.
+                        _choices = choices;
+                        _published = completed.Request;
+                        _preview = new CompletedSearch(completed.Request, new SearchOutcome(status, result.Detail,
+                            new[] { verified.Candidate }, result.Expanded, result.Depth, result.Seconds,
+                            validationRequest: validation));
+                        _publishedTechDetail = $"第 {_segment} 段已复核 · {_elapsed.Elapsed.TotalSeconds:F2} 秒";
+                        ShowChoice(panel, completed.Request, 0);
+                    }
+                }
                 _round = next; _segment++; _searching = true;
                 return;
             }

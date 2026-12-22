@@ -10,7 +10,7 @@ public enum SolverStatus
     KnownImpossible, Unsupported, Cancelled, Unavailable, Stale
 }
 
-public enum RecipeAction { Ingredient, Stir, Pour, Collect, Teleport, Salt, Vortex, VortexPulse }
+public enum RecipeAction { Ingredient, Stir, Pour, Collect, Teleport, Salt, Vortex, VortexPulse, VortexArc }
 
 public sealed class RecipeStep
 {

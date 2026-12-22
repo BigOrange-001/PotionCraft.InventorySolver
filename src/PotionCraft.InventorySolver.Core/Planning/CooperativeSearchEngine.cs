@@ -45,9 +45,12 @@ public sealed class CooperativeSearchEngine
         _lastOptions = options;
         var kinds = request.Snapshot.Inventory.Count(i => i.IsIngredient && i.Count > 0);
         var cpu = options.EnableHybridAStar ? Math.Max(1, options.Workers / 2) : options.Workers;
+        // With a tiny inventory give each opening several different heuristics.
+        // Keep the original one-group-per-opening partition for small proof cases.
+        var partitions = kinds >= 3 && options.MaxIngredients > 2 ? Math.Min(cpu, kinds * 5) : kinds;
         var groups = options.EnableReachability && request.PendingSegments.Count == 0
-            ? Math.Max(1, Math.Min(Math.Min(cpu, kinds), options.MemoryMiB / 8)) : 0;
-        var inputs = new ReachabilitySearch.Inputs();
+            ? Math.Max(1, Math.Min(Math.Min(cpu, partitions), options.MemoryMiB / 8)) : 0;
+        var inputs = new ReachabilitySearch.Inputs { Pool = _pool };
         _geometry = Enumerable.Range(0, groups).Select(i => new ReachabilitySearch.Frontier(inputs, i, groups)).ToArray();
         var extra = Math.Min(Math.Max(0, options.Workers - 4), Math.Min(kinds * 3, options.MemoryMiB / 24));
         _engines = options.EnableHybridAStar
@@ -84,6 +87,9 @@ public sealed class CooperativeSearchEngine
         if (!options.EnableHybridAStar && ReachabilitySearch.Unavailable(request, constraints, goal) is { } reason)
             return new SearchOutcome(SolverStatus.Unsupported, reason, Array.Empty<SearchCandidate>(), 0, 0,
                 clock.Elapsed.TotalSeconds, diagnostics);
+        if (!options.EnableHybridAStar && goal==3 && ReachabilitySearch.LockedAngle(request,constraints) is { } locked)
+            return new SearchOutcome(SolverStatus.KnownImpossible,locked,Array.Empty<SearchCandidate>(),0,0,
+                clock.Elapsed.TotalSeconds,diagnostics);
         var reported = 0;
         _pool.OnPublish = candidate =>
         {
@@ -101,26 +107,81 @@ public sealed class CooperativeSearchEngine
                 () => clock.Elapsed.TotalSeconds >= lookupBudget, cancellation)
                 .Where(c => (c.Plan.MaterialCost?.Added ?? double.PositiveInfinity) <= options.GoldLimit).ToArray();
         }
-        var groups = continuing && !double.IsPositiveInfinity(_pool.GoalGold(goal, options.MaxIngredients))
+        var haveGoal = continuing && !double.IsPositiveInfinity(_pool.GoalGold(goal, options.MaxIngredients));
+        if (!haveGoal && continuing && !options.EnableHybridAStar && goal==3 &&
+            options.Checkpoint && options.BudgetSeconds>=1 && request.Compound==null)
+        {
+            foreach (var lane in _geometry)
+                if (lane.Work is { } work && work.ChangeApproach(lane.Index,lane.Count))
+                {
+                    // Stagger the first retry by worker group. This covers
+                    // different terrain and price policies in the same slice.
+                    // Odd lanes are the scouts. Some workers run only the
+                    // layered opening pass and never own a wave.
+                    int slot=(lane.Index/2+1)%4;
+                    int attempt=work.Exploration>0 ? work.Exploration+1 : 1+3*slot;
+                    lane.Work=new ReachabilitySearch.Wave { Exploration=attempt,
+                        Variant=attempt%3==1 ? 0 : attempt };
+                    diagnostics.DiversifiedLanes++;
+                }
+        }
+        if (haveGoal && !options.EnableHybridAStar && goal==3 && options.BudgetSeconds>=1)
+        {
+            var gold=_pool.GoalGold(goal,options.MaxIngredients);
+            int pieces=0;
+            while (pieces<SharedParetoPool.MaxCount && _pool.At(pieces)?.Plan.PredictedTier!=goal) pieces++;
+            foreach (var lane in _geometry)
+                if (lane.Work is { } work && work.Stale(lane.Index,lane.Count,gold,pieces))
+                {
+                    lane.Work=new ReachabilitySearch.Wave { Variant=work.Variant+1 };
+                    diagnostics.DiversifiedLanes++;
+                }
+        }
+        // A probe or refiner may have run out of time before opening a
+        // wave. Continue from the same query's geometry in that case.
+        var groups = haveGoal && !_geometry.Any(g => g.Work != null ||
+            continuing && !options.EnableHybridAStar && goal==3 && g.Shared.Materials!=null)
             ? 0 : _geometry.Length;
         var geometricStats = Enumerable.Range(0, groups).Select(_ => new SearchDiagnostics()).ToArray();
         var hits = new SearchCandidate?[groups];
-        var deadline = options.BudgetSeconds - Math.Min(.06, options.BudgetSeconds * .05);
+        var deadline = options.BudgetSeconds - Math.Min(.16, options.BudgetSeconds * .055);
+        var polishDeadline = options.BudgetSeconds - Math.Min(.06, options.BudgetSeconds * .025);
         // With one worker reserve a slice for the explicitly requested second algorithm.
         var geometryDeadline = options.EnableHybridAStar && options.Workers == 1
             ? (clock.Elapsed.TotalSeconds + deadline) * .5 : deadline;
         void ProbeGeometry(int group)
         {
+            if (haveGoal && (_geometry[group].Work==null || _geometry[group].Work is {Started:true,Open.Count:0}))
+            {
+                // An idle worker may rebuild a suffix, but never discard an
+                // active queue or copy an incumbent from another request.
+                if (options.EnableHybridAStar || goal!=3 || options.MaxIngredients<3) return;
+                _geometry[group].Spare=true;
+            }
             var start = clock.Elapsed.TotalSeconds;
+            bool optimize = !options.EnableHybridAStar && options.MaxIngredients > 2 && goal == 3 &&
+                options.BudgetSeconds >= 1 && request.Compound == null;
+            bool refining = false;
             bool ProbeExpired()
             {
                 cancellation.ThrowIfCancellationRequested();
                 revision?.Check(expected, cancellation);
-                return clock.Elapsed.TotalSeconds >= geometryDeadline;
+                var seconds = clock.Elapsed.TotalSeconds;
+                return seconds >= geometryDeadline ||
+                    (optimize && !refining && (haveGoal || Volatile.Read(ref reported) != 0) && seconds >= geometryDeadline * .81);
             }
             var stats = geometricStats[group];
             var hit = ReachabilitySearch.Find(request, options, stats, goal, constraints, ProbeExpired, cancellation, _geometry[group]);
             if (hit != null && _pool.Publish(request, hit)) hits[group] = hit;
+            refining = true;
+            if (optimize && (haveGoal || Volatile.Read(ref reported) != 0) && !ProbeExpired())
+            {
+                ReachabilitySearch.RefitPool(request,options,stats,constraints,ProbeExpired,cancellation,_geometry[group]);
+                // If local improvement saturates early, give remaining time
+                // back to the interrupted geometric frontier on this worker.
+                if (!ProbeExpired() && _geometry[group].Work?.Open.Count > 0)
+                    ReachabilitySearch.Find(request,options,stats,goal,constraints,ProbeExpired,cancellation,_geometry[group]);
+            }
             stats.GeometryMilliseconds = (clock.Elapsed.TotalSeconds - start) * 1000;
         }
         var improve = options.EnableHybridAStar && !continuing && goal == 3 && RecipeRouteLibrary.IsFreshPot(request) &&
@@ -194,6 +255,7 @@ public sealed class CooperativeSearchEngine
         catch(AggregateException ex)
         {var cancelled=true;foreach(var e in ex.Flatten().InnerExceptions)cancelled &= e is OperationCanceledException;if(cancelled)throw new OperationCanceledException(cancellation);throw;}
         diagnostics.PeakWorkers = peakHere;
+        diagnostics.DeferredEdges = _geometry.Sum(g => g.Work?.Open.Count ?? 0);
         cancellation.ThrowIfCancellationRequested();
         revision?.Check(expected, cancellation);
         foreach (var stats in geometricStats)
@@ -204,7 +266,12 @@ public sealed class CooperativeSearchEngine
             diagnostics.CheckpointStates += stats.CheckpointStates;
         }
         if (hits.Any(c => c != null)) _routeCandidates = _routeCandidates.Concat(hits.OfType<SearchCandidate>()).ToArray();
-        var candidates=new List<SearchCandidate>(_routeCandidates);
+        var candidates=new List<SearchCandidate>(_routeCandidates.Count+SharedParetoPool.MaxCount);
+        foreach (var candidate in _routeCandidates)
+        {
+            var rebound=Rebind(candidate,request);
+            candidates.Add(rebound.Plan.GrindCertificate==null ? GrindRobustness.Exact(rebound,request) : rebound);
+        }
         long expanded=diagnostics.GeometryPrefixes;var depth=diagnostics.GeometryDepth;
         diagnostics.ImprovementProbes = probes.Sum();
         for(var i=0;i<lanes;i++)
@@ -234,10 +301,12 @@ public sealed class CooperativeSearchEngine
         }
         for(var k=0;k<=SharedParetoPool.MaxCount;k++){var c=_pool.At(k);if(c!=null&&!_routeCandidates.Contains(c))candidates.Add(GrindRobustness.Exact(Rebind(c,request),request));}
         candidates.Sort(CandidateVerification.Compare);
-        if(!improve&&candidates.Count>0&&clock.Elapsed.TotalSeconds<options.BudgetSeconds)
+        if(!improve&&candidates.Count>0&&clock.Elapsed.TotalSeconds<polishDeadline)
         {
-            var polished=PlanShrinkPass.Optimize(request,candidates[0],()=>clock.Elapsed.TotalSeconds>=options.BudgetSeconds);
-            if(polished!=null){candidates.Add(polished);candidates.Sort(CandidateVerification.Compare);}
+            var polished=PlanShrinkPass.Optimize(request,candidates[0],()=>clock.Elapsed.TotalSeconds>=polishDeadline);
+            if (polished != null && CandidateVerification.Compare(polished,candidates[0])<0 &&
+                (goal != 3 || ReachabilitySearch.ToleratesDrift(request, polished.Plan, () => clock.Elapsed.TotalSeconds >= polishDeadline)))
+            { candidates.Add(polished); candidates.Sort(CandidateVerification.Compare); }
         }
         candidates.RemoveAll(c => !constraints.Accepts(request, c.Plan.Steps, c.Plan.PredictedTier));
         var success=candidates.Count>0&&candidates[0].Plan.MeetsOrder&&candidates[0].Plan.PredictedTier==goal;

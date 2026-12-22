@@ -14,6 +14,27 @@ public sealed class PathSamplingCache
     public Polyline Path { get; }
 }
 
+// Explicit opt-in. A rotation-only snapshot cannot silently grant access
+// to healing or path deletion. The native coefficients are asset data.
+public sealed class AuxiliarySaltSettings
+{
+    public readonly string LifeId,VoidId;
+    public readonly float Healing,Erasure;
+    public AuxiliarySaltSettings(string lifeId,float healing,string voidId,float erasure)
+    {
+        if (string.IsNullOrEmpty(lifeId) || string.IsNullOrEmpty(voidId) || lifeId==voidId ||
+            !float.IsFinite(healing) || !float.IsFinite(erasure) || healing<=0 || erasure<=0)
+            throw new ArgumentException("Missing auxiliary salt parameters");
+        LifeId=lifeId; VoidId=voidId; Healing=healing; Erasure=erasure;
+    }
+    public float Refill(float health,int grains)
+    {
+        if (health<=0) return 0;
+        for (int i=0;i<grains && health<1;i++) health+=Healing;
+        return Math.Min(1,health);
+    }
+}
+
 public sealed class RotationSaltSettings
 {
     public static readonly RotationSaltSettings None = new RotationSaltSettings("", "", 0, "", "", 0);
@@ -64,7 +85,10 @@ public sealed class WorldSnapshot
 {
     public WorldSnapshot(MapGeometry map, PhysicsSettings physics, TierRules tiers, IEnumerable<IngredientDefinition> ingredients,
         Point2 basePosition, float baseAngle, float pourDegreesPerUnit, RotationSaltSettings? salts = null)
-    { Map = map; Physics = physics; Tiers = tiers; Ingredients = Frozen.Copy(ingredients); BasePosition = basePosition;
+        :this(map,physics,tiers,ingredients,basePosition,baseAngle,pourDegreesPerUnit,salts,null) {}
+    public WorldSnapshot(MapGeometry map, PhysicsSettings physics, TierRules tiers, IEnumerable<IngredientDefinition> ingredients,
+        Point2 basePosition, float baseAngle, float pourDegreesPerUnit, RotationSaltSettings? salts,AuxiliarySaltSettings? extra)
+    { ExtraSalts=extra; Map = map; Physics = physics; Tiers = tiers; Ingredients = Frozen.Copy(ingredients); BasePosition = basePosition;
         BaseAngle = baseAngle; PourDegreesPerUnit = pourDegreesPerUnit; Salts = salts ?? RotationSaltSettings.None; }
     public MapGeometry Map { get; }
     public SpatialHash SpatialIndex=>Map.SpatialIndex;
@@ -77,6 +101,7 @@ public sealed class WorldSnapshot
     public float BaseAngle { get; }
     public float PourDegreesPerUnit { get; }
     public RotationSaltSettings Salts { get; }
+    public AuxiliarySaltSettings? ExtraSalts { get; }
 }
 
 public sealed class SearchRequest
@@ -162,14 +187,279 @@ public sealed class SearchDiagnostics
     public int GeometryIntersections { get; internal set; }
     public int GeometryReplays { get; internal set; }
     public double GeometryMilliseconds { get; internal set; }
+    public double GeometryWorkerSeconds { get; internal set; }
     public bool GeometrySolved { get; internal set; }
     public bool GeometryTimedOut { get; internal set; }
+    public int DeferredEdges { get; internal set; }
+    public int RefitTrials { get; internal set; }
+    public int RefitWins { get; internal set; }
+    public int ReverseWindows { get; internal set; }
+    public int ReverseAttempts { get; internal set; }
+    public int ReverseWins { get; internal set; }
+    public int BridgeAttempts { get; internal set; }
+    public int BridgeWins { get; internal set; }
+    public int SlideAttempts { get; internal set; }
+    public int SlideWins { get; internal set; }
+    public int HullFamilies { get; internal set; }
+    public int HullWins { get; internal set; }
+    public int SweepPairs { get; internal set; }
+    public int SweepWins { get; internal set; }
+    public int RotatedPairWins { get; internal set; }
+    public int RestartedAt { get; internal set; }
+    public int FocusedLanes { get; internal set; }
+    public int DiversifiedLanes { get; internal set; }
+    public int ChordMoves { get; internal set; }
+    public int ChordFinishes { get; internal set; }
+    public int SingleReplays { get; internal set; }
+    public int SingleNominal { get; internal set; }
+    public int SingleFragile { get; internal set; }
+    public int SingleMotion { get; internal set; }
+    public int SingleHealth { get; internal set; }
+    public int SingleDistance { get; internal set; }
+    public int SingleAngle { get; internal set; }
+    public int SlideAcrossTrials { get; internal set; }
+    public int SlideAcrossWins { get; internal set; }
+    public int ReentryTrials { get; internal set; }
+    public int ReentryWins { get; internal set; }
+    public int InverseWins { get; internal set; }
+    public int TripleSweeps { get; internal set; }
+    public int TripleWins { get; internal set; }
+    public int TripleChains { get; internal set; }
+    public int ChainWins { get; internal set; }
+    public int DoseTests { get; internal set; }
+    public int DoseReplays { get; internal set; }
+    public int DoseWins { get; internal set; }
+    public int GateTests { get; internal set; }
+    public int GateArrivals { get; internal set; }
+    public int GateWins { get; internal set; }
+    public int GateSurvivals { get; internal set; }
+    public int GateLandings { get; internal set; }
+    public int DrawTests { get; internal set; }
+    public int DrawWins { get; internal set; }
+    public int ExitStates { get; internal set; }
+    public int ExitReplays { get; internal set; }
+    public int ExitWins { get; internal set; }
+    public int MixtureSets { get; internal set; }
+    public int MixtureStates { get; internal set; }
+    public int MixtureReplays { get; internal set; }
+    public int MixtureWins { get; internal set; }
+    public int MeetMixWins { get; internal set; }
+    public int MeetMixPairs { get; internal set; }
+    public int SweepOrigins { get; internal set; }
+    public int SweepOriginReplays { get; internal set; }
+    public int SweepOriginWins { get; internal set; }
+    public int SweepHeadDraws { get; internal set; }
+    public int SweepHeadDrawWins { get; internal set; }
+    public int PriceStrokes { get; internal set; }
+    public int PriceStops { get; internal set; }
+    public int PriceWins { get; internal set; }
+    public int UndoDraws { get; internal set; }
+    public int UndoWins { get; internal set; }
+    public int QueueFits { get; internal set; }
+    public int QueueFinishes { get; internal set; }
+    public int OffsetFits { get; internal set; }
+    public int OffsetFinishes { get; internal set; }
+    public int RelayStarts { get; internal set; }
+    public int RelayWins { get; internal set; }
+    public int FanFamilies { get; internal set; }
+    public int FanHits { get; internal set; }
+    public int FanWins { get; internal set; }
+    public int FanPullHits { get; internal set; }
+    public int FanPullWins { get; internal set; }
+    public int TransitPairs { get; internal set; }
+    public int TransitStarts { get; internal set; }
+    public int TransitWins { get; internal set; }
+    public int RequeueTrials { get; internal set; }
+    public int RequeueWins { get; internal set; }
+    public int DirectionPrograms { get; internal set; }
+    public int DirectionTrials { get; internal set; }
+    public int DirectionWins { get; internal set; }
+    public int SuffixPrograms { get; internal set; }
+    public int SuffixTrials { get; internal set; }
+    public int SuffixWins { get; internal set; }
+    public int GateChords { get; internal set; }
+    public int GateQueues { get; internal set; }
+    public int GateQueueWins { get; internal set; }
+    public int OrbitCuts { get; internal set; }
+    public int OrbitTrials { get; internal set; }
+    public int OrbitWins { get; internal set; }
+    public int DelayChains { get; internal set; }
+    public int DelayAngles { get; internal set; }
+    public int DelayTrials { get; internal set; }
+    public int DelayWins { get; internal set; }
+    public int BalanceTests { get; internal set; }
+    public int BalanceWins { get; internal set; }
+    public int RecastTests { get; internal set; }
+    public int RecastWins { get; internal set; }
+    public int MudProbes { get; internal set; }
+    public int MudSkips { get; internal set; }
+    public int ArrangeTests { get; internal set; }
+    public int ArrangeWins { get; internal set; }
+    public int PumpTests { get; internal set; }
+    public int PumpWins { get; internal set; }
+    public int RimPullTests { get; internal set; }
+    public int RimPullWins { get; internal set; }
+    public int RimTests { get; internal set; }
+    public int RimWins { get; internal set; }
+    public int PullPairTests { get; internal set; }
+    public int PullPairWins { get; internal set; }
+    public int BarrierStarts { get; internal set; }
+    public float? BarrierGap { get; internal set; }
+    public int SeparateTrials { get; internal set; }
+    public int SeparateWins { get; internal set; }
+    public int BatchTrials { get; internal set; }
+    public int BatchWins { get; internal set; }
+    public int LinkPairs { get; internal set; }
+    public int LinkFinishes { get; internal set; }
+    public int LocalTrials { get; internal set; }
+    public int LocalFinishes { get; internal set; }
+    public int WindowSearches { get; internal set; }
+    public long WindowStates { get; internal set; }
+    public int WindowTrials { get; internal set; }
+    public int WindowFinishes { get; internal set; }
+    public int DetourTrials { get; internal set; }
+    public int DetourWins { get; internal set; }
+    public int ExchangeTrials { get; internal set; }
+    public int ExchangeWins { get; internal set; }
+    public float? OneGap { get; internal set; }
+    public float? PairGap { get; internal set; }
     internal void AccumulateGeometry(SearchDiagnostics other)
     {
         GeometryPrefixes += other.GeometryPrefixes;
+        GeometryWorkerSeconds += other.GeometryMilliseconds*.001;
         GeometryDepth = Math.Max(GeometryDepth, other.GeometryDepth);
         GeometryIntersections += other.GeometryIntersections;
         GeometryReplays += other.GeometryReplays;
+        RefitTrials += other.RefitTrials;
+        RefitWins += other.RefitWins;
+        ReverseWindows+=other.ReverseWindows;
+        ReverseAttempts+=other.ReverseAttempts;
+        ReverseWins+=other.ReverseWins;
+        BridgeAttempts+=other.BridgeAttempts;
+        BridgeWins+=other.BridgeWins;
+        SlideAttempts+=other.SlideAttempts;
+        SlideWins+=other.SlideWins;
+        HullFamilies+=other.HullFamilies;
+        HullWins+=other.HullWins;
+        SweepPairs+=other.SweepPairs;
+        SweepWins+=other.SweepWins;
+        RotatedPairWins+=other.RotatedPairWins;
+        if (other.RestartedAt>0) FocusedLanes++;
+        ChordMoves += other.ChordMoves;
+        ChordFinishes += other.ChordFinishes;
+        SingleReplays += other.SingleReplays;
+        SingleNominal += other.SingleNominal;
+        SingleFragile += other.SingleFragile;
+        SingleMotion+=other.SingleMotion;
+        SingleHealth+=other.SingleHealth;
+        SingleDistance+=other.SingleDistance;
+        SingleAngle+=other.SingleAngle;
+        SlideAcrossTrials+=other.SlideAcrossTrials;
+        SlideAcrossWins+=other.SlideAcrossWins;
+        ReentryTrials+=other.ReentryTrials;
+        ReentryWins+=other.ReentryWins;
+        InverseWins+=other.InverseWins;
+        TripleSweeps+=other.TripleSweeps;
+        TripleWins+=other.TripleWins;
+        TripleChains+=other.TripleChains;
+        ChainWins+=other.ChainWins;
+        DoseTests+=other.DoseTests;
+        DoseReplays+=other.DoseReplays;
+        DoseWins+=other.DoseWins;
+        GateTests+=other.GateTests;
+        GateArrivals+=other.GateArrivals;
+        GateWins+=other.GateWins;
+        GateSurvivals+=other.GateSurvivals;
+        GateLandings+=other.GateLandings;
+        DrawTests+=other.DrawTests;
+        DrawWins+=other.DrawWins;
+        ExitStates+=other.ExitStates;
+        ExitReplays+=other.ExitReplays;
+        ExitWins+=other.ExitWins;
+        MixtureSets+=other.MixtureSets;
+        MixtureStates+=other.MixtureStates;
+        MixtureReplays+=other.MixtureReplays;
+        MixtureWins+=other.MixtureWins;
+        MeetMixWins+=other.MeetMixWins;
+        MeetMixPairs+=other.MeetMixPairs;
+        SweepOrigins+=other.SweepOrigins;
+        SweepOriginReplays+=other.SweepOriginReplays;
+        SweepOriginWins+=other.SweepOriginWins;
+        SweepHeadDraws+=other.SweepHeadDraws;
+        SweepHeadDrawWins+=other.SweepHeadDrawWins;
+        PriceStrokes+=other.PriceStrokes;
+        PriceStops+=other.PriceStops;
+        PriceWins+=other.PriceWins;
+        UndoDraws+=other.UndoDraws;
+        UndoWins+=other.UndoWins;
+        QueueFits+=other.QueueFits;
+        QueueFinishes+=other.QueueFinishes;
+        OffsetFits+=other.OffsetFits;
+        OffsetFinishes+=other.OffsetFinishes;
+        RelayStarts+=other.RelayStarts;
+        RelayWins+=other.RelayWins;
+        FanFamilies+=other.FanFamilies;
+        FanHits+=other.FanHits;
+        FanWins+=other.FanWins;
+        FanPullHits+=other.FanPullHits;
+        FanPullWins+=other.FanPullWins;
+        TransitPairs+=other.TransitPairs;
+        TransitStarts+=other.TransitStarts;
+        TransitWins+=other.TransitWins;
+        RequeueTrials+=other.RequeueTrials;
+        RequeueWins+=other.RequeueWins;
+        DirectionPrograms+=other.DirectionPrograms;
+        DirectionTrials+=other.DirectionTrials;
+        DirectionWins+=other.DirectionWins;
+        SuffixPrograms+=other.SuffixPrograms;
+        SuffixTrials+=other.SuffixTrials;
+        SuffixWins+=other.SuffixWins;
+        GateChords+=other.GateChords;
+        GateQueues+=other.GateQueues;
+        GateQueueWins+=other.GateQueueWins;
+        OrbitCuts+=other.OrbitCuts;
+        OrbitTrials+=other.OrbitTrials;
+        OrbitWins+=other.OrbitWins;
+        DelayChains+=other.DelayChains;
+        DelayAngles+=other.DelayAngles;
+        DelayTrials+=other.DelayTrials;
+        DelayWins+=other.DelayWins;
+        BalanceTests+=other.BalanceTests;
+        BalanceWins+=other.BalanceWins;
+        RecastTests+=other.RecastTests;
+        RecastWins+=other.RecastWins;
+        MudProbes+=other.MudProbes;
+        MudSkips+=other.MudSkips;
+        ArrangeTests+=other.ArrangeTests;
+        ArrangeWins+=other.ArrangeWins;
+        PumpTests+=other.PumpTests;
+        PumpWins+=other.PumpWins;
+        RimPullTests+=other.RimPullTests;
+        RimPullWins+=other.RimPullWins;
+        RimTests+=other.RimTests;
+        RimWins+=other.RimWins;
+        PullPairTests+=other.PullPairTests;
+        PullPairWins+=other.PullPairWins;
+        BarrierStarts+=other.BarrierStarts;
+        if (other.BarrierGap is { } gapAcross) BarrierGap=Math.Min(BarrierGap ?? float.MaxValue,gapAcross);
+        SeparateTrials+=other.SeparateTrials;
+        SeparateWins+=other.SeparateWins;
+        BatchTrials+=other.BatchTrials;
+        BatchWins+=other.BatchWins;
+        LinkPairs+=other.LinkPairs;
+        LinkFinishes+=other.LinkFinishes;
+        LocalTrials+=other.LocalTrials;
+        LocalFinishes+=other.LocalFinishes;
+        WindowSearches+=other.WindowSearches;
+        WindowStates+=other.WindowStates;
+        WindowTrials+=other.WindowTrials;
+        WindowFinishes+=other.WindowFinishes;
+        DetourTrials+=other.DetourTrials;
+        DetourWins+=other.DetourWins;
+        ExchangeTrials += other.ExchangeTrials;
+        ExchangeWins += other.ExchangeWins;
+        if (other.OneGap is { } one) OneGap=Math.Min(OneGap ?? float.MaxValue,one);
+        if (other.PairGap is { } two) PairGap=Math.Min(PairGap ?? float.MaxValue,two);
         GeometrySolved |= other.GeometrySolved;
         GeometryTimedOut |= other.GeometryTimedOut;
         VortexSimulations += other.VortexSimulations;

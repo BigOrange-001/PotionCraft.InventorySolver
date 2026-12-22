@@ -22,13 +22,18 @@ public sealed class SearchBudget
 
     public SearchOptions Options(int round, double elapsed) => new SearchOptions(
         Math.Max(0, Math.Min(Segmented ? SegmentSeconds : Seconds, Seconds - elapsed -
-            Math.Min(0.25, (Seconds - elapsed) * 0.12))),
-        round <= 0 ? 64 : round == 1 ? 192 : 384, round <= 0 ? 15 : round == 1 ? 18 : 24,
+            Math.Min(0.25, Math.Max(0.14,(Seconds - elapsed) * 0.12)))),
+        round <= 0 ? 64 : round == 1 ? 192 : 384, !EnableHybridAStar ? SharedParetoPool.MaxCount : round <= 0 ? 15 : round == 1 ? 18 : 24,
         memoryMiB: MemoryMiB, checkpoint: Segmented && round > 0, enableHybridAStar: EnableHybridAStar);
 
-    public bool ShouldAdvance(double elapsed, SolverStatus status, bool rejected) => Segmented &&
-        Seconds - elapsed >= 0.1 && (rejected || status == SolverStatus.BudgetExhausted ||
-        status == SolverStatus.BudgetExhaustedFallback);
+    public bool ShouldAdvance(double elapsed, SolverStatus status, bool rejected, int deferredEdges = 0,
+        bool geometryTimedOut = false) => Segmented &&
+        // Let the last workers unwind. Reopening the queue for the
+        // final fraction of a second spent the reserve a second time.
+        Seconds - elapsed >= 0.32 && (rejected || status == SolverStatus.BudgetExhausted ||
+        status == SolverStatus.BudgetExhaustedFallback ||
+        deferredEdges > 0 && status is SolverStatus.Tier3PlanReady or SolverStatus.OrderPlanReady ||
+        geometryTimedOut && !EnableHybridAStar && status==SolverStatus.Tier3PlanReady);
 }
 
 // Admission estimate for retained search structures, not a process RSS limit.

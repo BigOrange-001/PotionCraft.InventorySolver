@@ -15,12 +15,12 @@ internal sealed class IngredientUsage : IReadOnlyDictionary<string,int>
         var all=new List<string>(ids);foreach(var e in initial)if(!all.Contains(e.Key))all.Add(e.Key);
         _ids=all.ToArray();_initial=new int[_ids.Length];_slots=new Dictionary<string,int>(StringComparer.Ordinal);
         for(var i=0;i<_ids.Length;i++){_slots[_ids[i]]=i;if(initial.TryGetValue(_ids[i],out var n)){_initial[i]=n;if(n>0)Count++;}}
-        var reserve=new int[_ids.Length];Array.Fill(reserve,31);_added=new PackedInventory(reserve);
+        var reserve=new int[_ids.Length];Array.Fill(reserve,SharedParetoPool.MaxCount);_added=new PackedInventory(reserve);
     }
     private IngredientUsage(IngredientUsage source,int slot)
     {_ids=source._ids;_initial=source._initial;_slots=source._slots;_added=source._added.Take(slot);Count=source.Count+(source.Value(slot)==0?1:0);}
     public IngredientUsage Add(string id)=>new IngredientUsage(this,_slots[id]);
-    private int Value(int slot)=>_initial[slot]+31-_added[slot];
+    private int Value(int slot)=>_initial[slot]+SharedParetoPool.MaxCount-_added[slot];
     public int Count{get;}
     public bool ContainsKey(string key)=>TryGetValue(key,out _);
     public bool TryGetValue(string key,out int value){if(_slots.TryGetValue(key,out var i)){value=Value(i);return value>0;}value=0;return false;}

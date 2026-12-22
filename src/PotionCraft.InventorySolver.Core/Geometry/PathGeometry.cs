@@ -33,9 +33,12 @@ public sealed class Polyline
 {
     private readonly Point2[] _points;
     private readonly float[] _arc;
-    public Polyline(IEnumerable<Point2> points)
+    public Polyline(IEnumerable<Point2> points) : this(points.ToArray()) { }
+    // The internal operations below create arrays exclusively for the
+    // result. Public inputs must still be copied to keep paths immutable.
+    private Polyline(Point2[] owned)
     {
-        _points = points.ToArray(); if (_points.Length == 0) _points = new[] { new Point2(0, 0) };
+        _points = owned.Length==0 ? new[] { new Point2(0,0) } : owned;
         _arc = new float[_points.Length];
         for (var i = 1; i < _points.Length; i++) _arc[i] = _arc[i - 1] + _points[i].DistanceTo(_points[i - 1]);
         Points = Array.AsReadOnly(_points);
@@ -63,23 +66,55 @@ public sealed class Polyline
         var span = _arc[lo] - _arc[lo - 1];
         return span > 0 ? _points[lo - 1] + (_points[lo] - _points[lo - 1]) * ((distance - _arc[lo - 1]) / span) : _points[lo];
     }
+    private int FirstAfter(float distance,bool strict)
+    {
+        int lo=1,hi=_arc.Length;
+        while (lo<hi)
+        {
+            int mid=(lo+hi)/2;
+            if (strict ? _arc[mid]<=distance : _arc[mid]<distance) lo=mid+1;
+            else hi=mid;
+        }
+        return lo;
+    }
     public Polyline Prefix(float distance)
     {
-        distance = Math.Max(0, Math.Min(Length, distance)); var points = new List<Point2> { _points[0] };
-        for (var i = 1; i < _points.Length && _arc[i] < distance; i++) points.Add(_points[i]);
-        var end = AtDistance(distance); if (points[points.Count - 1].DistanceTo(end) > 1e-7f) points.Add(end);
+        distance=Math.Max(0,Math.Min(Length,distance));
+        int count=FirstAfter(distance,false);
+        var end=AtDistance(distance);
+        var append=_points[count-1].DistanceTo(end)>1e-7f;
+        var points=new Point2[count+(append ? 1 : 0)];
+        Array.Copy(_points,points,count);
+        if (append) points[count]=end;
         return new Polyline(points);
     }
     public Polyline TailRelative(float distance)
     {
-        var origin = AtDistance(distance); var points = new List<Point2> { new Point2(0, 0) };
-        for (var i = 1; i < _points.Length; i++) if (_arc[i] > distance + 1e-6f) points.Add(_points[i] - origin);
+        var origin=AtDistance(distance);
+        int first=FirstAfter(distance+1e-6f,true);
+        var points=new Point2[_points.Length-first+1];
+        for (int i=first;i<_points.Length;i++) points[1+i-first]=_points[i]-origin;
         return new Polyline(points);
     }
-    public Polyline Rotate(float degrees) => new Polyline(_points.Select(p => p.Rotate(degrees)));
+    public Polyline Rotate(float degrees)
+    {
+        var radians=degrees*Math.PI/180;
+        var sin=Math.Sin(radians);
+        var cos=Math.Cos(radians);
+        var points=new Point2[_points.Length];
+        for (int i=0;i<points.Length;i++)
+        {
+            var p=_points[i];
+            points[i]=new Point2((float)(p.X*cos-p.Y*sin),(float)(p.X*sin+p.Y*cos));
+        }
+        return new Polyline(points);
+    }
     public Polyline Append(Polyline next)
     {
-        return new Polyline(_points.Concat(next._points.Skip(1).Select(p => End + p)));
+        var points=new Point2[_points.Length+next._points.Length-1];
+        Array.Copy(_points,points,_points.Length);
+        for (int i=1;i<next._points.Length;i++) points[_points.Length+i-1]=End+next._points[i];
+        return new Polyline(points);
     }
     public static Polyline Empty { get; } = new Polyline(new[] { new Point2(0, 0) });
 }

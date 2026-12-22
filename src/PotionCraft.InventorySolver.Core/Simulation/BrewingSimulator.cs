@@ -212,7 +212,7 @@ public sealed partial class BrewingSimulator
 
     public bool IsContactFree(Point2 start, Bounds2 relativeBounds, float angle, bool includeVortices = true)
     {
-        var bounds = relativeBounds.Translate(start + _settings.Offset.Rotate(angle)).Expand(_settings.Radius + Math.Max(_settings.Clearance, _settings.BoxSkin));
+        var bounds = relativeBounds.Translate(start + _settings.Offset.Rotate(angle)).Expand(_settings.Radius + Math.Max(_settings.Clearance, _settings.BoxSkin) + _boneMargin);
         if (!_map.Bounds.Contains(new Point2(bounds.MinX, bounds.MinY)) || !_map.Bounds.Contains(new Point2(bounds.MaxX, bounds.MaxY)) || !_map.Contains(start)) return false;
         _index.Query(bounds, _nearby, _seen);
         if (_nearby.Count > 0) return false;
@@ -521,23 +521,31 @@ public sealed partial class BrewingSimulator
     private bool FlightPositionInMap(Point2 p) => p.X >= _map.Bounds.MinX && p.X < _map.Bounds.MaxX &&
         p.Y >= _map.Bounds.MinY && p.Y < _map.Bounds.MaxY;
 
-    public TravelResult SimulateVortex(VortexDefinition vortex, Point2 startPos, float angle, float health, float heat, out float spiralDistance)
+    public TravelResult SimulateVortex(VortexDefinition vortex, Point2 startPos, float angle, float health, float heat, out float spiralDistance,
+        Func<int,float>? renderDelta=null,Action? checkpoint=null)
     {
         spiralDistance = 0;
         if (TouchingVortex(startPos, angle, extraClearance: 0)?.Id != vortex.Id)
             return new TravelResult(false, health, health, "药瓶未处于该漩涡触发区域内");
         var settings = _settings.Vortex;
-        var frame = VortexPulsePhysics.DefaultFrame;
-        var q = settings.HeatDependence.Evaluate(heat) * settings.MovementSpeed * frame;
-        if (!(q > .001f) || Math.Abs(settings.SpiralThetaPower) < 1e-6f || settings.SpiralStep < 1e-6f)
+        var speed = settings.HeatDependence.Evaluate(heat) * settings.MovementSpeed;
+        if (!(speed > 0) || Math.Abs(settings.SpiralThetaPower) < 1e-6f || settings.SpiralStep < 1e-6f)
             return new TravelResult(false, health, health, "漩涡热力或螺线参数无法触发传送");
         var current = startPos;
         var minimum = health;
         var offset = _settings.Offset.Rotate(angle);
         var reach = vortex.ColliderRadius + _settings.Radius;
-        for (var i = 0; i < 3600; i++)
+        // The signed-angle update and MoveTowards depend on frame size.
+        // Bound elapsed physical time rather than penalizing high refresh rates.
+        double elapsed=0;
+        for (var i=0;elapsed<60;i++)
         {
-            if ((i & 31) == 0) _cancellation.ThrowIfCancellationRequested();
+            if ((i&31)==0) { _cancellation.ThrowIfCancellationRequested(); checkpoint?.Invoke(); }
+            var frame=renderDelta?.Invoke(i) ?? VortexPulsePhysics.DefaultFrame;
+            var q=speed*frame;
+            if (!float.IsFinite(q) || q<=.001f || frame<.0001f)
+                return new TravelResult(false,health,minimum,"漩涡每帧位移不足以触发传送");
+            elapsed+=frame;
             if ((current + offset).DistanceTo(vortex.ColliderCenter) > reach + 1e-5f)
                 return new TravelResult(false, health, minimum, "吸入途中离开漩涡触发区域");
             var radial = current - vortex.EntryCenter;

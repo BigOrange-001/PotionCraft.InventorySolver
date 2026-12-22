@@ -84,6 +84,10 @@ public sealed class CurveModel
             if (dt <= 0) return right.Value;
             if (t >= right.Time) return right.Value;
             if (float.IsInfinity(left.OutTangent) || float.IsInfinity(right.InTangent)) return left.Value;
+            // A flat segment must stay exactly flat. Summing rounded
+            // Hermite basis weights can otherwise lose a whole grade.
+            if (left.Value==right.Value && left.OutTangent==0 && right.InTangent==0)
+                return left.Value;
             var x = (t - left.Time) / dt;
             if ((left.Weighted & 2) == 0 && (right.Weighted & 1) == 0)
             {

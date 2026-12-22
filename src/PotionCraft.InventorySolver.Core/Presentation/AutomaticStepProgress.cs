@@ -116,7 +116,7 @@ public sealed class AutomaticStepProgress
         if (step.Action == RecipeAction.Salt) return !motion.Pouring && !motion.Stirring;
           if (step.QueueOnly) return !motion.Stirring && !motion.Teleporting && !motion.Pouring;
         if (step.Action == RecipeAction.Pour) return !motion.Pouring && (_poured || _moved);
-        if (step.Action == RecipeAction.VortexPulse)
+        if (step.Action is RecipeAction.VortexPulse or RecipeAction.VortexArc)
             return (_vortex || _teleported || _moved) && brew.Heat <= 0.001f;
         if (step.Action == RecipeAction.Vortex)
             return !motion.InVortex && (_vortex || _teleported || _moved) && brew.Heat <= 0.001f;

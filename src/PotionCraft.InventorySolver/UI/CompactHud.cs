@@ -136,6 +136,7 @@ internal sealed class CompactHud
             RecipeAction.Pour => "慢倒至停点",
             RecipeAction.Salt => "加盐调角",
             RecipeAction.Vortex => "加热进漩涡，等冷却",
+            RecipeAction.VortexArc => "沿漩涡转至标记处",
             RecipeAction.VortexPulse => "短暂加热，等冷却",
             _ => "确认等级后拉风箱"
         };

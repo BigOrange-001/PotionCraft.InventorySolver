@@ -1,0 +1,116 @@
+using System.Text.Json;
+using PotionCraftInventorySolver.Core.Geometry;
+using PotionCraftInventorySolver.Core.Model;
+using PotionCraftInventorySolver.Core.Planning;
+using PotionCraftInventorySolver.Core.Simulation;
+using J = System.Text.Json.JsonElement;
+
+static class WorldData
+{
+    static Point2 Point(J a, int i = 0) => new(a[i].GetSingle(), a[i + 1].GetSingle());
+    static string Id(J a) => a.GetProperty("id").GetString()!;
+    static CubicSegment[] Curves(J a) => a.GetProperty("curves").EnumerateArray()
+        .Select(c => new CubicSegment(Point(c), Point(c,2), Point(c,4), Point(c,6), c[8].GetSingle())).ToArray();
+
+    static ZoneShape ReadZone(J z)
+    {
+        var kind = z[0].GetString() switch {
+            "StrongDangerZonePart" => ZoneKind.Strong, "WeakDangerZonePart" => ZoneKind.Weak,
+            "HealZonePart" => ZoneKind.Heal, "SwampZonePart" => ZoneKind.Swamp, "ForcefieldZonePart" => ZoneKind.Excluded,
+            _ => throw new InvalidDataException(z[0].GetString())
+        };
+        return z[1].GetString() switch {
+            "circle" => ZoneShape.Circle(kind, Point(z,2), z[4].GetSingle()),
+            "box" => ZoneShape.Box(kind, Point(z,2), Point(z,4), Point(z,6), Point(z,8), z[10].GetSingle()),
+            "polygon" => ZoneShape.Polygon(kind, z[2].EnumerateArray().Select(v => Point(v))),
+            _ => throw new InvalidDataException(z[1].GetString())
+        };
+    }
+
+    // Only the raw scene and material fixtures are accepted. No game settings,
+    // previous outputs, benchmarks or player recipes are loaded by the worker.
+    public static SearchRequest Load(string directory, string mapId, string effect, int tier, string stock,
+        OptimizationMode mode, bool allowVortex)
+    {
+        if (mapId is not ("Water" or "Oil" or "Wine") || tier is < 1 or > 3) throw new ArgumentException("map or tier");
+        var common = JsonSerializer.Deserialize<J>(File.ReadAllBytes(Path.Combine(directory, "common.json")));
+        var map = JsonSerializer.Deserialize<J>(File.ReadAllBytes(Path.Combine(directory, mapId + ".json")));
+        if (Id(map) != mapId) throw new InvalidDataException("wrong map");
+        float F(string name) => common.GetProperty(name).GetSingle();
+        CurveModel Curve(string name) => new(common.GetProperty(name).EnumerateArray().Select(k =>
+            new CurveKey(k[0].GetSingle(),k[1].GetSingle(),k[2].GetSingle(),k[3].GetSingle(),
+                k[4].GetSingle(),k[5].GetSingle(),k[6].GetInt32())));
+        var teleport = new TeleportationSettings(F("totalStrongIndicatorDamageOnFadeOut"), F("totalStrongIndicatorDamageOnFadeIn"),
+            F("totalWeakIndicatorDamageOnFadeOut"), F("totalWeakIndicatorDamageOnFadeIn"),
+            Curve("indicatorDisappearingScaleCurve"), Curve("indicatorAppearingScaleCurve"));
+        var spin = new VortexSettings(Curve("vortexMovementFromHeatDependence"), F("vortexMovementSpeed"),
+            F("vortexSpiralThetaPower"), F("vortexSpiralStep"));
+        var physics = new PhysicsSettings(F("radius"), Point(common.GetProperty("offset")), F("indicatorStrongHealthDecreasingCoefficient"),
+            F("indicatorWeakHealthDecreasingCoefficient"), F("indicatorHealingInZoneCoefficient"),
+            map.GetProperty("instant").GetBoolean(), map.GetProperty("regen").GetSingle(),
+            swampPathDeletion:F("indicatorInSwampPathDeletion"), swampSpeed:F("indicatorInSwampSpeed"),
+            teleportation:teleport, vortex:spin, coldStirArc:F("indicatorSpeed") * Curve("indicatorSpeedCoalsHeatDependence").Evaluate(0) * F("fixed"),
+            boxSkin:F("skin"), fixedDeltaTime:F("fixed"), useTriggerUpdates:true);
+        var tiers = new TierRules(Curve("effectPowerDistanceDependence"), Curve("effectPowerAngleDistanceDependence"),
+            F("middleEffectPowerPosition"));
+        var size = Point(map.GetProperty("size")) * .5f;
+        var bounds = new Bounds2(-size.X,-size.Y,size.X,size.Y);
+        var vortices = map.GetProperty("vortexes").EnumerateArray().Select(v => {
+            var entry = Point(v.GetProperty("pos"));
+            var curves = Curves(v);
+            var spacing = F("vortexSpacing");
+            var prefix = v.GetProperty("start").GetSingle();
+            var path = PathGeometry.Reconstruct(curves,spacing);
+            var flight = path.Prefix(path.Length * prefix);
+            return new VortexDefinition(Id(v),entry,Point(v.GetProperty("center")),v.GetProperty("radius").GetSingle(),
+                entry + flight.End - flight.Points[0],null,curves,spacing,prefix);
+        });
+        var geometry = new MapGeometry(1,bounds,map.GetProperty("zones").EnumerateArray().Select(ReadZone),
+            map.GetProperty("polygon").EnumerateArray().Select(p => Point(p)),vortices);
+        var salts = common.GetProperty("salts");
+        var auxiliary=Array.Empty<J>();
+        AuxiliarySaltSettings? extra=null;
+        if (stock=="extended")
+        {
+            var data=JsonSerializer.Deserialize<J>(File.ReadAllBytes(Path.Combine(directory,"auxiliary.json")));
+            var life=data.GetProperty("SaltLife");
+            var erase=data.GetProperty("SaltVoid");
+            extra=new AuxiliarySaltSettings(Id(life),life.GetProperty("perGrain").GetSingle(),
+                Id(erase),erase.GetProperty("perGrain").GetSingle());
+            auxiliary=new[]{life,erase};
+        }
+        var rotation = new RotationSaltSettings(Id(salts[0]),Id(salts[0]),-F("sunSaltIndicatorRotationAngle"),
+            Id(salts[1]),Id(salts[1]),-F("moonSaltIndicatorRotationAngle"));
+        var definitions = common.GetProperty("ingredients").EnumerateArray().ToArray();
+        var ingredients = definitions.Select(i => new IngredientDefinition(Id(i), Id(i), Curves(i), i.GetProperty("spacing").GetSingle(),
+            i.GetProperty("start").GetSingle(),isTeleportation:i.GetProperty("crystal").GetBoolean()));
+        var world = new WorldSnapshot(geometry, physics, tiers, ingredients, Point(map.GetProperty("origin")),
+            map.GetProperty("rotation").GetSingle(), F("ladleIndicatorRotationMaxAngleAbs") / Curve("standardSpeedByPouring").Evaluate(1), rotation,extra);
+        var points = map.GetProperty("effects").EnumerateArray().ToArray();
+        var targets = points.Select(e => new EffectTarget(mapId + "/" + Id(e),Id(e),Id(e),Point(e.GetProperty("pos")),
+            e.GetProperty("angle").GetSingle(),EffectDiscovery.Known)).ToArray();
+        var target = targets.Single(t => t.EffectId == effect);
+        var radius = physics.Radius + points.Single(e => Id(e) == effect).GetProperty("radius").GetSingle();
+        Dictionary<string,int>? limited = stock switch {
+            "full" or "extended" or "nosalt" or "organic" => null,
+            "start" => new() { ["Waterbloom"]=14, ["Terraria"]=14, ["Windbloom"]=11, ["Firebell"]=12 },
+            "early" => new() { ["DreamBeet"]=9, ["Featherbloom"]=18, ["Firebell"]=279, ["Goldthorn"]=9,
+                ["Icefruit"]=31, ["Lifeleaf"]=135, ["Tangleweed"]=14, ["Terraria"]=273, ["Waterbloom"]=190,
+                ["Windbloom"]=238, ["DryadsSaddle"]=213, ["MadMushroom"]=40, ["Mudshroom"]=1,
+                ["StinkMushroom"]=181, ["SulphurShelf"]=140 },
+            _ => throw new ArgumentException("unknown stock profile")
+        };
+        var inventory = definitions.Concat(salts.EnumerateArray()).Concat(auxiliary).Select(i => {
+            var ingredient = i.TryGetProperty("kind",out var kind);
+            var category = !ingredient ? "Salt" : kind.GetInt32() switch { 2=>"Crystal",3=>"Herb",4=>"Mushroom",_=>throw new InvalidDataException() };
+            var n = limited?.GetValueOrDefault(Id(i)) ?? (stock == "organic" && category == "Crystal" ||
+                !ingredient && stock is not ("full" or "extended") ? 0 : 100000);
+            return new InventoryEntry(Id(i),Id(i),category,n,ingredient,i.GetProperty("price").GetDouble(), priceKnown:true);
+        }).Where(i => i.Count>0).ToArray();
+        if (limited != null && inventory.Length != limited.Count) throw new InvalidDataException("missing stock ids");
+        var brew = new BrewSnapshot(world.BasePosition,world.BaseAngle,1,0,0,"",0,"",0,[],[],new BrewMotion(0));
+        var snapshot = new GameSnapshot(1,SnapshotAvailability.Ready,"",mapId,mapId,null,brew,inventory,targets);
+        return new SearchRequest(world,snapshot,target,radius,Polyline.Empty,true,false,$"{target.Id}/{tier}/{stock}/{mode}",
+            allowRotationSalts:stock is "full" or "extended",allowVortex:allowVortex,optimization:mode,maxTargetTier:tier);
+    }
+}

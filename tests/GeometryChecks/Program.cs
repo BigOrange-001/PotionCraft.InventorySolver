@@ -6,7 +6,61 @@ using PotionCraftInventorySolver.Core.Planning;
 using PotionCraftInventorySolver.Core.Simulation;
 
 // Independent process; no Unity references, save files, deployed DLLs or learned routes.
+if (args.Contains("--path-cost"))
+{
+    var profile=IngredientPathProfile.For(Herb("sample",8,0,native:Enumerable.Range(0,241)
+        .Select(i=>new Point2(i/30f,MathF.Sin(i*.079f))).ToArray()),100000);
+    int threads=Environment.ProcessorCount;
+    ThreadPool.GetMinThreads(out var minThreads,out var io);
+    ThreadPool.SetMinThreads(Math.Max(threads,minThreads),io);
+    for (int round=0;round<6;round++)
+    {
+        var fingerprints=new ulong[threads];
+        long allocated=GC.GetTotalAllocatedBytes(true);
+        var timer=Stopwatch.StartNew();
+        Parallel.For(0,threads,lane=>
+        {
+            ulong digest=0;
+            for (int i=0;i<2400;i++)
+            {
+                var path=profile.AtGrind(((i*1771+lane*73)%65521)/65521f);
+                var stop=path.Length*.41f;
+                var combined=path.Prefix(stop).Append(path.TailRelative(stop).Rotate(i*.36f));
+                digest=unchecked(digest*31+combined.Signature);
+            }
+            fingerprints[lane]=digest;
+        });
+        timer.Stop();
+        long bytes=GC.GetTotalAllocatedBytes(true)-allocated;
+        Console.WriteLine($"{threads} threads {timer.Elapsed.TotalMilliseconds:F2} ms {bytes/(threads*2400)} B/op {fingerprints.Aggregate((x,y)=>x^y):X}");
+    }
+    return;
+}
 var passed = 0;
+{
+    var data=new Point2[]{default,new(.24f,0),new(.24f,0),new(1,2),new(-.15f,1),new(-.15f,1)};
+    var raw=data.ToArray();
+    var contour=new Polyline(raw);
+    raw[0]=new(900,700);
+    Check(contour.Points.SequenceEqual(data),"public contour does not alias the input array");
+    foreach (float d in new[]{-1f,0f,.24f,float.BitIncrement(.24f),1.23f,contour.Length,contour.Length+1})
+    {
+        var at=contour.AtDistance(d);
+        var before=new List<Point2>{data[0]};
+        var after=new List<Point2>{default};
+        for (int i=1;i<data.Length;i++)
+        {
+            if (contour.ArcAt(i)<Math.Clamp(d,0,contour.Length)) before.Add(data[i]);
+            if (contour.ArcAt(i)>d+1e-6f) after.Add(data[i]-at);
+        }
+        if (before[^1].DistanceTo(at)>1e-7f) before.Add(at);
+        Check(contour.Prefix(d).Points.SequenceEqual(before) && contour.TailRelative(d).Points.SequenceEqual(after),
+            "duplicate vertices and a one-ULP cut");
+        var moved=after.Select(p=>p.Rotate(-86.7f)).ToArray();
+        Check(contour.Prefix(d).Append(contour.TailRelative(d).Rotate(-86.7f)).Points
+            .SequenceEqual(before.Concat(moved.Skip(1).Select(p=>before[^1]+p))),"exact rotated suffix join");
+    }
+}
 void Check(bool ok, string label)
 {
     if (!ok) throw new Exception(label);
@@ -24,16 +78,21 @@ static IngredientDefinition Herb(string id, float x, float y, float min = .1f, b
 static SearchRequest Make(IngredientDefinition[] items, Point2 goal, int stock = 1, ZoneShape[]? walls = null,
     RequirementSnapshot[]? rules = null, int tier = 3, float rotation = 0, int salt = 0, bool allowSalt = true,
     Point2 start = default, Point2 origin = default, bool pending = false, VortexDefinition[]? portals = null,
-    bool allowVortex = true)
+    bool allowVortex = true, PhysicsSettings? settings=null, AuxiliarySaltSettings? extra=null)
 {
     var target = new EffectTarget("Water/Test", "Test", "Test", goal, rotation, EffectDiscovery.Known);
     var distance = new CurveModel(new[] { new CurveKey(0, .7f), new CurveKey(.015f, .7f), new CurveKey(.4f, 0) });
     var angle = new CurveModel(new[] { new CurveKey(0, .3f), new CurveKey(.25f, .3f), new CurveKey(5, 0) });
     var map = new MapGeometry(3, new Bounds2(-60, -60, 60, 60), walls ?? Array.Empty<ZoneShape>(), vortexes: portals);
-    var world = new WorldSnapshot(map, new PhysicsSettings(.04f, default), new TierRules(distance, angle, .62f),
-        items, origin, 0, 5, new RotationSaltSettings("Sun", "Sun", -1, "Moon", "Moon", 1));
+    var world = new WorldSnapshot(map, settings ?? new PhysicsSettings(.04f, default), new TierRules(distance, angle, .62f),
+        items, origin, 0, 5, new RotationSaltSettings("Sun", "Sun", -1, "Moon", "Moon", 1),extra);
     var inventory = items.Select((m, n) => new InventoryEntry(m.Id, m.Name, "Herb", stock, true, n + 1, priceKnown:true)).ToList();
     if (salt > 0) inventory.Add(new InventoryEntry("Moon", "Moon", "Salt", salt, false, .1, priceKnown:true));
+    if (extra!=null)
+    {
+        inventory.Add(new InventoryEntry(extra.LifeId,extra.LifeId,"Salt",100,false,1,priceKnown:true));
+        inventory.Add(new InventoryEntry(extra.VoidId,extra.VoidId,"Salt",151,false,.05,priceKnown:true));
+    }
     var order = rules == null ? null : new CustomerOrder("q", new[] { "Test" }, rules);
     var brew = new BrewSnapshot(start, 0, 1, 0, 0, "", 0, "", 0, Array.Empty<InventoryEntry>(), Array.Empty<string>(),
         new BrewMotion(pending ? .2f : 0));
@@ -41,6 +100,73 @@ static SearchRequest Make(IngredientDefinition[] items, Point2 goal, int stock =
     return new SearchRequest(world, state, target, .4f,
         pending ? new Polyline(new Point2[] { default, new(.2f,0) }) : Polyline.Empty, true, order != null, "fixture",
         allowSalt, allowVortex && portals != null, maxTargetTier: tier);
+}
+
+{
+    var extra=new AuxiliarySaltSettings("Life",.004f,"Void",.01f);
+    var start=Herb("east",5,0,.5f);
+    var goal=new Point2(1,3);
+    var r=Make(new[]{start,Herb("north",0,3)},goal,extra:extra);
+    var held=new IngredientUsage(new Dictionary<string,int>(),new[]{"east","north"});
+    var m=new ReachabilitySearch.Material(start,r.Snapshot.Inventory[0],held,new(1,0));
+    var a=new ReachabilitySearch.Prefix(new(1,0),new[]{
+        new RecipeStep("east","",1,"",new(1,0),travelDistance:1,stirToEnd:false)},held.Add("east"),1,1,0,1,new(m,0,1));
+    var shorter=ReachabilitySearch.EraseTail(a,extra,r.Snapshot.Inventory.Single(i=>i.Id=="Void"))!;
+    var steps=shorter.Steps.Concat(new[]{new RecipeStep("north","",1,"",goal),
+        new RecipeStep("effect:Test","",0,"",goal,RecipeAction.Collect)}).ToArray();
+    var price=new MaterialCostLedger(r.Snapshot).Estimate(steps);
+    var plan=new RecipePlan(1,"Water/Test",steps,"",materialCost:price);
+    Check(steps[0].GrindFraction==0 && steps[1].Amount==151 && Math.Abs(price.Added-10.55)<.00001 &&
+        RecipeReplay.Run(r,plan).Success,"clear an ordinary unground remainder with separately priced void salt");
+    foreach (int n in new[]{149,152})
+    {
+        steps[1]=new RecipeStep("Void","",0,"",new(1,0),RecipeAction.Salt,amount:n);
+        Check(!RecipeReplay.Run(r,new RecipePlan(1,"Water/Test",steps,"")).Success,
+            "cannot erase too little or exceed void stock");
+    }
+    var hot=Make(new[]{Herb("walk",3.2f,0)},new(3.2f,0),extra:extra,walls:new[]{
+        ZoneShape.Box(ZoneKind.Strong,new(1.6f,0),new(1,0),new(0,1),new(4,1))});
+    RecipePlan Dose(int n) => new(1,"Water/Test",new[]{
+        new RecipeStep("walk","",1,"",new(1.6f,0),travelDistance:1.6f,stirToEnd:false),
+        new RecipeStep("Life","",0,"",new(1.6f,0),RecipeAction.Salt,amount:n),
+        new RecipeStep("walk","",0,"",new(3.2f,0),RecipeAction.Stir),
+        new RecipeStep("effect:Test","",0,"",new(3.2f,0),RecipeAction.Collect)},"");
+    var life=hot.Snapshot.Inventory.Single(i=>i.Id=="Life");
+    Check(ReachabilitySearch.AvailableDose(life,Dose(10).Steps.ToArray())==90 &&
+        ReachabilitySearch.AvailableDose(life,Dose(101).Steps.ToArray())==0,
+        "terminal steering spends only the salt remaining after earlier turns");
+    var ok=RecipeReplay.Run(hot,Dose(100));
+    Check(ok.Success && ok.Angle==0 && ok.MinimumHealth>.1f && !RecipeReplay.Run(hot,Dose(10)).Success &&
+        !RecipeReplay.Run(hot,Dose(101)).Success && extra.Refill(0,100)==0 && extra.Refill(.95f,100)==1,
+        "life salt recharges health without rotating, exceeding stock or reviving");
+    RecipeReplayResult? problem=null;
+    Check(!ReachabilitySearch.ToleratesDrift(hot,Dose(10),()=>false,rejected:x=>problem=x) &&
+        problem is { Success:false } && problem.Value.Failure!="Collect",
+        "unsurvivable movement is not attributed to the terminal angle");
+    var original=Make(new[]{Herb("walk",3.2f,0)},new(3.2f,0));
+    Check(!RecipeReplay.Run(original,Dose(100)).Success,"rotation-only requests reject life salt");
+}
+{
+    var q=Make(new[]{Herb("r",7,0)},new(7,0),walls:new[]{
+        ZoneShape.Box(ZoneKind.Weak,default,new(1,0),new(0,1),new(40,40)),
+        ZoneShape.Circle(ZoneKind.Heal,new(2,2),.82f)
+    },settings:new PhysicsSettings(.04f,default,instantRegeneration:false));
+    var fast=new PhysicsSettings(.74f,default,coldStirArc:.02f);
+    var slow=new PhysicsSettings(.74f,default,coldStirArc:.02f,instantRegeneration:false);
+    Check(Math.Abs(ReachabilitySearch.HealthReserve(fast)-.008f)<.000001f &&
+        Math.Abs(ReachabilitySearch.HealthReserve(slow)-.016f)<.000001f &&
+        ReachabilitySearch.HealthReserve(q.World.Physics)==0,
+        "protect both sides of a crossing when contact errors accumulate");
+    var guide=new ReachabilitySearch.HealthField(q.World,default,q.Target.Position,()=>{});
+    var straight=guide.Distance(default,1);
+    var safer=guide.Distance(default,.41f);
+    Check(straight<7.2f && safer>straight+.2f && safer<10,
+        "distinct safe continuations at the same position with different health");
+    Check(guide.Waypoint(default,.41f,2.3f,default).Y>=1 &&
+        guide.Waypoint(default,1,2.3f,default).Y==0,"only low health detours through healing");
+    Check(!float.IsFinite(guide.Distance(default,.02f)) && !float.IsFinite(guide.Distance(new(-44,5),1)),
+        "out of bounds or too weak for the coarse recovery field");
+    Check(guide.Estimate(new(2,1.7f),new(2,2.3f),.4f)>.85f,"healing and danger can overlap");
 }
 
 SearchCandidate? Probe(SearchRequest r, int max = 15, double gold = double.PositiveInfinity, int workers = 1)
@@ -59,6 +185,170 @@ SearchCandidate? Probe(SearchRequest r, int max = 15, double gold = double.Posit
         Check(GrindRobustness.VerifyBoundaryProduct(c, r), "joint grind bounds");
     }
     return c;
+}
+
+// Frontier compaction must preserve paid price and deterministic tie order.
+{
+    var lane=new ReachabilitySearch.Wave { Started=true };
+    lane.Open.Push(default,1,1);
+    Check(!lane.Stale(1,20,90,10) && !lane.Stale(1,20,90,9) &&
+        !lane.Stale(1,20,85,9) && lane.Stale(1,20,85,9),"either improvement postpones a restart");
+    Check(!lane.Stale(0,20,85,9) && !lane.Stale(2,20,85,9) && !lane.Stale(1,4,85,9),
+        "preserve original lanes and small teams");
+    var rng=new Random(42442);
+    for (int n=1;n<=192;n++)
+    {
+        var heap=new MinPriorityQueue<int>();
+        var keys=Enumerable.Range(0,n).Select(i=>(i,p:rng.Next(6),g:rng.Next(3))).ToArray();
+        foreach (var key in keys) heap.Push(key.i,key.p,key.g);
+        int keep=rng.Next(n+1);
+        heap.KeepBest(keep);
+        var actual=new List<int>();
+        while (heap.TryPop(out var i,out var priority)) actual.Add(i);
+        Check(actual.SequenceEqual(keys.OrderBy(k=>k.p).ThenBy(k=>k.g).Take(keep).Select(k=>k.i)),"stable bounded frontier");
+    }
+}
+
+// Generate reachable turns on multi-segment paths without providing the
+// turn position or the stop position to the intersection routine.
+{
+    var bends = new Random(98234);
+    for (int i=0; i<128; i++)
+    {
+        var path = new Polyline(Enumerable.Range(0,22)
+            .Select(x=>new Point2(x*.23f,MathF.Sin(x*.8f+i)*.52f)));
+        var a = path.ArcAt(1+i%8)+.05f;
+        var b = path.ArcAt(11+i%9)+.15f;
+        var angle = (i%2==0 ? -1 : 1)*(3f+145f*bends.NextSingle());
+        Point2 End(float s,float t) => path.AtDistance(s)+(path.AtDistance(t)-path.AtDistance(s)).Rotate(angle);
+        var target = End(a,b);
+        var axis=new Point2(1,0).Rotate(angle);
+        var hull=new ReachabilitySearch.Support(path,axis,(a+b)*.5f,true);
+        for (int j=0;j<=ReachabilitySearch.Support.Last;j++)
+        {
+            var normal=ReachabilitySearch.Support.Normal(axis,j);
+            float projection=Point2.Dot(normal,path.AtDistance(a)+path.AtDistance(b));
+            Check(projection<=2*hull.Max[j]+hull.Extra[j]+.0001f &&
+                Math.Abs(Point2.Dot(normal,path.AtDistance(hull.Arc[j]))-hull.Max[j])<.0001f,
+                "support contains the sum of a fully paid path and one partial path");
+        }
+        float keep=(i%13)/13f;
+        Point2 AfterPour(float s,float t) => path.AtDistance(s)*keep+(path.AtDistance(t)-path.AtDistance(s)).Rotate(angle);
+        var aimAfterPour=AfterPour(a,b);
+        Check(ReachabilitySearch.Hinges(path,aimAfterPour,angle,(s,t)=>
+            t>s && AfterPour(s,t).DistanceTo(aimAfterPour)<.0001f,keep),"pour before turn "+i);
+        var firstAngle=angle*.41f;
+        var r=i%2==0 ? 0 : a*.45f;
+        var start=path.AtDistance(r);
+        Point2 Split(float s,float t) => start+(path.AtDistance(s)-start).Rotate(firstAngle)
+            +(path.AtDistance(t)-path.AtDistance(s)).Rotate(angle);
+        var splitGoal=Split(a,b);
+        foreach (bool rotates in new[]{false,true})
+        {
+            Point2 Undo(float s,float t)=>(start+(path.AtDistance(s)-start).Rotate(angle))*keep+
+                (path.AtDistance(t)-path.AtDistance(s)).Rotate(rotates ? angle*keep : angle);
+            var corrected=Undo(a,b);
+            Check(ReachabilitySearch.DrawHinges(path,corrected,r,angle,keep,rotates,(s,t)=>
+                s>r && t>s && Undo(s,t).DistanceTo(corrected)<.0001f),"turn then draw "+i);
+        }
+        var o=new Point2(-1.25f,1.75f);
+        var z=new Point2(2.14f,3.5f);
+        var initial=i%2==0 ? firstAngle : 0;
+        var h=initial==0 ? keep : 1f;
+        Point2 Batch(float s,float t)=>o+(z-o)*h+path.AtDistance(s).Rotate(initial)*h+
+            (path.AtDistance(t)-path.AtDistance(s)).Rotate(initial+angle);
+        var goal=Batch(a,b);
+        Check(ReachabilitySearch.BatchHinges(path,z,o,goal,initial,angle,h,a+.1f,(s,t)=>
+            t>a+.1f && Batch(s,t).DistanceTo(goal)<.0001f),"queued turn or draw after offset "+i);
+        Check(ReachabilitySearch.SplitHinges(path,splitGoal,r,firstAngle,angle-firstAngle,(s,t)=>
+            s>r && t>s && Split(s,t).DistanceTo(splitGoal)<.0001f),"split turn intersection "+i);
+        Check(ReachabilitySearch.Hinges(path,target,angle,(s,t)=>
+            t>s && End(s,t).DistanceTo(target)<.0001f), "continuous turn intersection "+i);
+    }
+    var bent=Make(new[]{Herb("joint",6,0)},new Point2(2,3),rotation:90,salt:90);
+    var answer=new CooperativeSearchEngine().Search(bent,new SearchOptions(1,maxIngredients:1,workers:1,
+        enableReachability:true,enableHybridAStar:false));
+    Check(answer.Candidates.Any(c=>c.Plan.SaltGrains==90 && c.Plan.IngredientCount==1 &&
+        c.Plan.Steps.Any(a=>a.Action==RecipeAction.Stir) && RecipeReplay.Run(bent,c.Plan).Success),
+        "one material may turn halfway and stop with a non-empty tail");
+}
+
+{
+    var plateau=new CurveModel(new[]{new CurveKey(0,.7f),new CurveKey(.015f,.7f)});
+    Check(Enumerable.Range(0,10001).All(i=>plateau.Evaluate(.015f*i/10000)==.7f),
+        "a constant curve preserves the exact grade threshold");
+}
+
+// Make the first and last stops strict interiors of their segments.
+{
+    var curve=new Polyline(new Point2[]{default,new(1,2),new(3,1),new(5,4)});
+    for (int k=0;k<64;k++)
+    {
+        var origin=new Point2(2,1).Rotate(k*5.5f);
+        var cursor=k%3*.17f;
+        var start=origin+curve.AtDistance(cursor);
+        var first=curve.ArcAt(1)*(.28f+.007f*k);
+        var stop=curve.ArcAt(2)+.93f;
+        var goal=origin+curve.AtDistance(stop)-(origin+curve.AtDistance(first))*(.21f+.004f*k);
+        Check(ReachabilitySearch.InteriorDraws(curve,cursor,start,goal,(a,b,d)=>
+        {
+            var before=origin+curve.AtDistance(a);
+            var end=origin+curve.AtDistance(b)-before*(d/before.Length);
+            return cursor<a && a<b && d<=before.Length+.00001f && end.DistanceTo(goal)<.0001f;
+        }),"continuous pull at two interior stops "+k);
+    }
+}
+
+// The entrance may be between vertices, disconnected or reduced to a
+// single admissible point when a herb cannot be partially ground.
+{
+    var contour=new Polyline(new Point2[]{new(-3,0),new(3,0),new(-3,0)});
+    var hits=new List<float>();
+    bool Record(float t) { hits.Add(t); return false; }
+    ReachabilitySearch.InsideDisk(contour,default,1,0,12,Record);
+    Check(hits.Contains(3) && hits.Contains(9) && hits.All(t=>contour.AtDistance(t).Length<=1.0001f),
+        "reverse disk join retains disconnected entry windows");
+    hits.Clear();
+    ReachabilitySearch.InsideDisk(contour,default,1,9,9,Record);
+    Check(hits.SequenceEqual(new[]{9f}),"reverse join with fixed grind");
+    Check(!ReachabilitySearch.InsideDisk(contour,new(0,2),1,0,12,_=>true),"reject unreachable disk");
+}
+
+// Independent and common rotations. Test the exact two-variable intersection
+// on arbitrary axes, including a fully constrained first grind.
+{
+    var pairRandom=new Random(3462);
+    for (int k=0;k<160;k++)
+    {
+        var first=IngredientPathProfile.For(Herb("a"+k,4,1,k%7==0 ? 1 : .1f),1);
+        var second=IngredientPathProfile.For(Herb("b"+k,2,6),1);
+        var axis=new Point2(1,0).Rotate(k*19);
+        var x=k*3.2f;
+        var y=k%3==0 ? x : k*.6f;
+        var a=first.Full.Length*(k%7==0 ? 1 : .2f+pairRandom.NextSingle()*.7f);
+        var b=second.Full.Length*(.02f+pairRandom.NextSingle()*.97f);
+        Point2 At(float i,float j) => first.Full.AtDistance(i).Rotate(x)+second.Full.AtDistance(j).Rotate(y);
+        var target=At(a,b);
+        var frame=axis.Rotate(x);
+        var need=new Point2(Point2.Dot(frame,target),Point2.Cross(frame,target));
+        Check(PourRayTrack.Build(first,axis).VisitPoint(PourRayTrack.Build(second,axis,true),need,
+            new Point2(1,0).Rotate(y-x),(i,j)=>At(i,j).DistanceTo(target)<.0001f),"rotated pair "+k);
+    }
+}
+
+{
+    var goal=new Point2(2.88f,0)+new Point2(2.74f,0).Rotate(20);
+    var r=Make(new[]{Herb("short",3,0,.91f)},goal,stock:2,rotation:90,salt:90);
+    var memory=new SharedParetoPool();
+    var diagnostics=new SearchDiagnostics();
+    var timer=Stopwatch.StartNew();
+    ReachabilitySearch.Find(r,new SearchOptions(1,maxIngredients:3),diagnostics,3,new OrderConstraints(null,false),
+        ()=>timer.Elapsed.TotalSeconds>1 || memory.At(2)!=null,default,
+        new ReachabilitySearch.Frontier(new ReachabilitySearch.Inputs{Pool=memory},0,1));
+    Check(diagnostics.RotatedPairWins==1 && memory.At(2) is { } pair &&
+        pair.Plan.SaltGrains==90 && pair.Plan.Steps[^2].Action==RecipeAction.Salt &&
+        pair.Plan.Steps[^2].Amount>50 && RecipeReplay.Run(r,pair.Plan).Success,
+        "slight course change and a large terminal dose share the mandatory salt");
 }
 
 // Verify exact ray clips against constructed witnesses, including rotated axes,
@@ -83,7 +373,189 @@ for (var i = 0; i < 512; i++)
 }
 
 var east = Herb("east", 4, 0);
+{
+    var far=Make(new[]{Herb("tiny",1,0)},new(36,0),stock:36);
+    var opt=new SearchBudget(2).Options(0,0);
+    var plan=Probe(far,opt.MaxIngredients);
+    Check(plan?.Plan.IngredientCount==36 && new SharedParetoPool().Publish(far,plan),
+        "limited inventory may need more than 31 of the same ingredient");
+    var counts=new IngredientUsage(new Dictionary<string,int>{{"a",2}},new[]{"a"});
+    for (int j=0;j<64;j++) counts=counts.Add("a");
+    Check(counts["a"]==66,"overflow count includes ingredients already in the pot");
+}
+{
+    var query=Make(new[]{Herb("short",3,0),Herb("wrong",0,-2),Herb("back",-2,0),
+        Herb("expensive",9,0)},new(7.5f,0),stock:3);
+    var expensive=Probe(query,1)!;
+    var memory=new SharedParetoPool();
+    Check(memory.Publish(query,expensive),"verified high-cost seed in support unit test");
+    var used=new IngredientUsage(new Dictionary<string,int>(),query.World.Ingredients.Select(m=>m.Id).ToArray());
+    var inputs=new ReachabilitySearch.Inputs { Pool=memory,Materials=query.World.Ingredients.Select((m,i)=>
+        new ReachabilitySearch.Material(m,query.Snapshot.Inventory[i],used,new(1,0))).ToArray() };
+    var diagnostics=new SearchDiagnostics();
+    ReachabilitySearch.RefitPool(query,new SearchOptions(2,maxIngredients:4),diagnostics,
+        new OrderConstraints(null,false),()=>false,default,new ReachabilitySearch.Frontier(inputs,0,1));
+    Check(diagnostics.HullWins>0 && memory.GoalGold(3)==3 && RecipeReplay.Run(query,memory.At(3)!.Plan).Success,
+        "support functions find a cheaper three-material family");
+    var rotatingLane=new ReachabilitySearch.Frontier(inputs,0,1);
+    int clockChecks=0;
+    for (int slice=0;slice<4;slice++)
+    {
+        clockChecks=0;
+        ReachabilitySearch.RefitPool(query,new SearchOptions(2,maxIngredients:4),new SearchDiagnostics(),
+            new OrderConstraints(null,false),()=>++clockChecks>1,default,rotatingLane);
+    }
+    Check(rotatingLane.Round==4,"a short slice advances even when it ends before the last refiner");
+}
+{
+    var query=Make(new[]{Herb("east",3,0),Herb("up",0,3)},new(6,3),stock:2,
+        settings:new PhysicsSettings(.04f,default,instantRegeneration:false,regeneration:.075f),
+        walls:new[]{ZoneShape.Circle(ZoneKind.Excluded,new Point2(1.5f,0),.8f)});
+    var memory=new SharedParetoPool();
+    var used=new IngredientUsage(new Dictionary<string,int>(),query.World.Ingredients.Select(m=>m.Id).ToArray());
+    var axis=new Point2(6,3)/MathF.Sqrt(45);
+    var inputs=new ReachabilitySearch.Inputs { Pool=memory,Materials=query.World.Ingredients.Select((m,i)=>
+        new ReachabilitySearch.Material(m,query.Snapshot.Inventory[i],used,axis)).ToArray() };
+    var diagnostics=new SearchDiagnostics();
+    ReachabilitySearch.RefitPool(query,new SearchOptions(5,maxIngredients:3,memoryMiB:512,goldLimit:4),
+        diagnostics,new OrderConstraints(null,false),()=>false,default,new ReachabilitySearch.Frontier(inputs,0,1));
+    Check(diagnostics.MixtureWins==1 && memory.GoalGold(3)==4 && memory.At(3)!.Plan.Steps[0].IngredientId=="up" &&
+        RecipeReplay.Run(query,memory.At(3)!.Plan).Success,"cost family orders repeated materials around a wall");
+}
+{
+    var query=Make(new[]{Herb("east",3,0),Herb("up",0,3)},new(9,3),stock:3,
+        settings:new PhysicsSettings(.04f,default,instantRegeneration:false,regeneration:.075f),
+        walls:new[]{ZoneShape.Circle(ZoneKind.Excluded,new Point2(1.5f,0),.8f)});
+    var memory=new SharedParetoPool();
+    var used=new IngredientUsage(new Dictionary<string,int>(),query.World.Ingredients.Select(m=>m.Id).ToArray());
+    var axis=new Point2(9,3)/MathF.Sqrt(90);
+    var inputs=new ReachabilitySearch.Inputs { Pool=memory,Materials=query.World.Ingredients.Select((m,i)=>
+        new ReachabilitySearch.Material(m,query.Snapshot.Inventory[i],used,axis)).ToArray() };
+    var diagnostics=new SearchDiagnostics();
+    ReachabilitySearch.RefitPool(query,new SearchOptions(5,maxIngredients:4,memoryMiB:512,goldLimit:5),
+        diagnostics,new OrderConstraints(null,false),()=>false,default,new ReachabilitySearch.Frontier(inputs,2,4));
+    Check(diagnostics.MeetMixWins==1 && memory.GoalGold(3)==5 && memory.At(4)!.Plan.Steps[0].IngredientId=="up" &&
+        RecipeReplay.Run(query,memory.At(4)!.Plan).Success,"two interior grinds connect repeated forward and reverse moves");
+}
+{
+    foreach (float shortfall in new[]{.004f,.04f})
+    {
+        var query=Make(new[]{Herb("short",3,0)},new(9+shortfall,0),stock:3,
+            settings:new PhysicsSettings(.04f,default,instantRegeneration:false,regeneration:.075f));
+        var memory=new SharedParetoPool();
+        var used=new IngredientUsage(new Dictionary<string,int>(),new[]{"short"});
+        var material=new ReachabilitySearch.Material(query.World.Ingredients[0],query.Snapshot.Inventory[0],
+            used,new Point2(1,0));
+        var inputs=new ReachabilitySearch.Inputs{Pool=memory,Materials=new[]{material}};
+        var diagnostics=new SearchDiagnostics();
+        ReachabilitySearch.RefitPool(query,new SearchOptions(5,maxIngredients:3,memoryMiB:512,goldLimit:3),
+            diagnostics,new OrderConstraints(null,false),()=>false,default,new ReachabilitySearch.Frontier(inputs,0,1));
+        if (shortfall<.01f)
+            Check(diagnostics.MixtureWins==1 && memory.At(3) is {} found &&
+                RecipeReplay.Run(query,found.Plan).Tier==3,"three full strokes stop inside the grade disk short of its centre");
+        else Check(memory.At(3)==null,"broadening the proposals must not change the grade boundary");
+    }
+}
+{
+    var r=Make(new[]{Herb("bargain",5,0),Herb("lift",0,3),Herb("costly",3,0)},new(3,3));
+    var pieces=new[]{
+        new RecipeStep("costly","",1,"",new(3,0),expectedRemainingPathLength:0),
+        new RecipeStep("lift","",1,"",new(3,3),expectedRemainingPathLength:0),
+        new RecipeStep("effect:Test","",0,"",new(3,3),RecipeAction.Collect)
+    };
+    var old=new RecipePlan(1,"Water/Test",pieces,"",materialCost:new MaterialCost(0,5));
+    var offers=new SharedParetoPool();
+    Check(offers.Publish(r,new SearchCandidate(old,new(3,3),0,1)),"paid approach before prefix exchange");
+    var bank=new ReachabilitySearch.Approaches(128);
+    var held=new IngredientUsage(new Dictionary<string,int>(),r.World.Ingredients.Select(m=>m.Id).ToArray());
+    var input=new ReachabilitySearch.Inputs { Pool=offers, Samples=bank,
+        Materials=r.World.Ingredients.Select((m,i)=>new ReachabilitySearch.Material(m,r.Snapshot.Inventory[i],held,
+            new(.70710678f,.70710678f))).ToArray() };
+    bank.Record(new ReachabilitySearch.Prefix(new(5,0),new[]{input.Materials[0].Step(1)},held.Add("bargain"),1,1,0,1));
+    var diagnostics=new SearchDiagnostics();
+    ReachabilitySearch.RefitPool(r,new SearchOptions(2,maxIngredients:2),diagnostics,new OrderConstraints(null,false),
+        ()=>false,default,new ReachabilitySearch.Frontier(input,2,4));
+    Check(diagnostics.ExchangeWins==1 && offers.GoalGold(3)==3 && offers.At(2) is { } improved &&
+        improved.Plan.Steps[1].Action==RecipeAction.Pour && RecipeReplay.Run(r,improved.Plan).Success,
+        "exchange a cheaper approach on the radial extension of a different worker's stop");
+    Check(new ReachabilitySearch.Approaches(128).At(ReachabilitySearch.Approaches.Bin(5),0)==null,
+        "new search cannot read the prior request's approaches");
+    input.Samples=null;
+    input.Pool=new SharedParetoPool();
+    Check(input.Pool.Publish(r,new SearchCandidate(old,r.Target.Position,0,1)),"interval search fixture");
+    var sub=new SearchDiagnostics();
+    ReachabilitySearch.RefitPool(r,new SearchOptions(5,maxIngredients:2),sub,new OrderConstraints(null,false),
+        ()=>false,default,new ReachabilitySearch.Frontier(input,1,4));
+    Check(sub.WindowFinishes>0 && sub.WindowStates>0 && input.Pool.At(2) is { } whole &&
+        whole.Plan.Steps[^2].IngredientId=="lift" && whole.Plan.MaterialCost!.Added==3 &&
+        input.Pool.At(1)==null && RecipeReplay.Run(r,whole.Plan).Success,
+        "local geometry is only accepted after the remaining path and real goal replay successfully");
+    var scarce=Make(new[]{Herb("needed",5,0),Herb("start",3,0)},new(8,0));
+    var original=new RecipePlan(1,"Water/Test",new[]{
+        new RecipeStep("start","",1,"",new(3,0),expectedRemainingPathLength:0),
+        new RecipeStep("needed","",1,"",new(8,0),expectedRemainingPathLength:0),
+        new RecipeStep("effect:Test","",0,"",scarce.Target.Position,RecipeAction.Collect)
+    },"",materialCost:new MaterialCost(0,3));
+    var only=new SharedParetoPool();
+    Check(only.Publish(scarce,new SearchCandidate(original,scarce.Target.Position,0,1)),"one remaining unit in suffix");
+    var unused=new IngredientUsage(new Dictionary<string,int>(),scarce.World.Ingredients.Select(m=>m.Id).ToArray());
+    var limited=new ReachabilitySearch.Inputs{Pool=only,Materials=scarce.World.Ingredients.Select((m,i)=>
+        new ReachabilitySearch.Material(m,scarce.Snapshot.Inventory[i],unused,new(1,0))).ToArray()};
+    var missing=new SearchDiagnostics();
+    ReachabilitySearch.RefitPool(scarce,new SearchOptions(2,maxIngredients:2),missing,new OrderConstraints(null,false),
+        ()=>false,default,new ReachabilitySearch.Frontier(limited,1,4));
+    Check(missing.WindowSearches>0 && missing.WindowTrials==0 && missing.WindowFinishes==0 && only.GoalGold(3)==3 && only.At(1)==null,
+        "a cheap prefix that consumes the suffix's only herb never replaces the full solution");
+}
 var up = Herb("up", 0, 4);
+{
+    var l=Herb("turn",6,4,native:new Point2[]{default,new(6,0),new(6,4)});
+    var r=Make(new[]{l,Herb("exit",0,6,.98f),Herb("diagonal",3,4,.98f)},new(3,10));
+    var pieces=new[]{
+        new RecipeStep("diagonal","",1,"",new(3,4),expectedRemainingPathLength:0),
+        new RecipeStep("exit","",1,"",new(3,10),expectedRemainingPathLength:0),
+        new RecipeStep("effect:Test","",0,"",r.Target.Position,RecipeAction.Collect)
+    };
+    var old=new RecipePlan(1,"Water/Test",pieces,"",materialCost:new MaterialCost(0,5));
+    var offers=new SharedParetoPool();
+    Check(offers.Publish(r,new SearchCandidate(old,r.Target.Position,0,1)),"paid diagonal before interior repair");
+    var held=new IngredientUsage(new Dictionary<string,int>(),r.World.Ingredients.Select(m=>m.Id).ToArray());
+    var input=new ReachabilitySearch.Inputs { Pool=offers,
+        Materials=r.World.Ingredients.Select((m,i)=>new ReachabilitySearch.Material(m,r.Snapshot.Inventory[i],held,
+            r.Target.Position/r.Target.Position.Length)).ToArray() };
+    var diagnostics=new SearchDiagnostics();
+    ReachabilitySearch.RefitPool(r,new SearchOptions(3,maxIngredients:2),diagnostics,new OrderConstraints(null,false),
+        ()=>false,default,new ReachabilitySearch.Frontier(input,0,4));
+    Check(diagnostics.DetourWins>0 && diagnostics.LocalFinishes>0 && offers.GoalGold(3)==3 &&
+        offers.At(2) is { } repaired && repaired.Plan.Steps[1].Action==RecipeAction.Pour &&
+        repaired.Plan.Steps.Where(s=>s.Action==RecipeAction.Ingredient).All(s=>s.GrindFraction>=0 && s.GrindFraction<=1) &&
+        RecipeReplay.Run(r,repaired.Plan).Success,"repair an interior stop without copying stir distance into grind");
+}
+{
+    var a=new VortexDefinition("in",new(.53f,0),new(.53f,0),.48f,new(6,0),
+        new Polyline(new Point2[]{default,new(5.47f,0)}));
+    var b=new VortexDefinition("rim",new(8,-1.4f),new(8,-1.4f),1.8f,new(4,-10),
+        new Polyline(new Point2[]{default,new(-4,-8.6f)}));
+    var r=Make(new[]{Herb("short",8,0),Herb("costly",12,-1.25f)},new(12,-1.25f),portals:new[]{a,b});
+    var pieces=new[]{
+        new RecipeStep("costly","",1,"",r.Target.Position,expectedRemainingPathLength:0),
+        new RecipeStep("effect:Test","",0,"",r.Target.Position,RecipeAction.Collect)
+    };
+    var old=new RecipePlan(1,"Water/Test",pieces,"",materialCost:new MaterialCost(0,2));
+    var offers=new SharedParetoPool();
+    Check(offers.Publish(r,new SearchCandidate(old,r.Target.Position,0,1)),"long material for linked spirals");
+    var held=new IngredientUsage(new Dictionary<string,int>(),r.World.Ingredients.Select(m=>m.Id).ToArray());
+    var input=new ReachabilitySearch.Inputs { Pool=offers,
+        Materials=r.World.Ingredients.Select((m,i)=>new ReachabilitySearch.Material(m,r.Snapshot.Inventory[i],held,
+            r.Target.Position/r.Target.Position.Length)).ToArray() };
+    var diagnostics=new SearchDiagnostics();
+    ReachabilitySearch.RefitPool(r,new SearchOptions(5,maxIngredients:3),diagnostics,new OrderConstraints(null,false),
+        ()=>false,default,new ReachabilitySearch.Frontier(input,2,4));
+    Check(diagnostics.LinkFinishes>0 && offers.GoalGold(3)==1 && offers.At(1) is { } reduced &&
+        reduced.Plan.Steps.Any(s=>s.Action==RecipeAction.Vortex) &&
+        reduced.Plan.Steps.Any(s=>s.Action==RecipeAction.VortexArc) && RecipeReplay.Run(r,reduced.Plan).Success,
+        "one ingredient pays for a flight, a second spiral and the terminal crossing");
+}
 var diagonal = Make(new[] { east, up }, new(2.31f, 2.79f));
 var hit = Probe(diagonal, 2);
 Check(hit != null && hit.Plan.IngredientCount == 2 && hit.Plan.Steps.Any(s=>s.Action==RecipeAction.Pour),
@@ -91,7 +563,54 @@ Check(hit != null && hit.Plan.IngredientCount == 2 && hit.Plan.Steps.Any(s=>s.Ac
 Check(hit!.Plan.Steps.Take(2).All(s => Math.Abs(s.GrindFraction * 4 - Math.Round(s.GrindFraction * 4)) > .002),
     "two non-template grind values");
 var obstacle = ZoneShape.Circle(ZoneKind.Excluded, new Point2(1.2f, 0), .45f);
+{
+    // East/north/east. Move the corner sideways while keeping the sum of
+    // both eastward grinds fixed. Both moves have to be physically legal.
+    var wall=ZoneShape.Circle(ZoneKind.Excluded,new(2.1f,1),.4f);
+    var world=Make(new[]{east,up},new(4,2),stock:2,walls:new[]{wall}).World;
+    var sim=new BrewingSimulator(world.Map,world.Physics,useAtlas:false);
+    bool Walk(float x,float y,float dx) =>
+        sim.Move(default,new(x,0),0,1).Success && sim.Move(new(x,0),new(x,y),0,1).Success &&
+        sim.Move(new(x,y),new(x+dx,y),0,1).Success;
+    var motion=new float[3];
+    Check(!Walk(2,2,2) && ReachabilitySearch.Slide(new Point2[]{new(1,0),new(0,1),new(1,0)},
+        new[]{-1f,0,0},motion,.6f) && Walk(2+motion[0],2+motion[1],2+motion[2]) &&
+        Math.Abs(motion[0]+motion[2])<.001f && Math.Abs(motion[1])<.001f,
+        "null-space grind correction clears wall and preserves endpoint");
+    Check(!ReachabilitySearch.Slide(new Point2[]{new(1,0),new(0,1)},new[]{1f,0},new float[2],.1f),
+        "no spurious correction when the endpoint fixes every control");
+}
+var cornerSpin=Make(new[]{Herb("rail",3,0)},new(3,3),2,walls:new[]{obstacle},rotation:90,salt:90);
+var steeredAround=new CooperativeSearchEngine().Search(cornerSpin,new SearchOptions(1,maxIngredients:3,
+    workers:1,enableReachability:true,enableHybridAStar:false));
+Check(steeredAround.Candidates.Any(c=>c.Plan.IngredientCount==2 && c.Plan.SaltGrains==90 &&
+    c.Plan.Steps[0].QueueOnly && c.Plan.Steps[1].Action==RecipeAction.Salt &&
+    RecipeReplay.Run(cornerSpin,c.Plan).Success), "pay target salt on first material to turn a corner");
+var bundle=Make(new[]{Herb("rail",3,0)},new(0,8.3f),3,rotation:90,salt:90);
+var bundled=new CooperativeSearchEngine().Search(bundle,new SearchOptions(1,maxIngredients:3,
+    workers:1,enableReachability:true,enableHybridAStar:false));
+Check(bundled.Candidates.Any(c=>c.Plan.IngredientCount==3 && c.Plan.SaltGrains==90 &&
+    c.Plan.Steps.Take(3).All(s=>s.QueueOnly) && c.Plan.Steps[3].Action==RecipeAction.Salt &&
+    RecipeReplay.Run(bundle,c.Plan).Success),"one purchase of rotation steers three queued ingredients");
+var upright=Make(new[]{Herb("rail",3,0)},new(0,8.3f),3,salt:360);
+var restored=new CooperativeSearchEngine().Search(upright,new SearchOptions(1,maxIngredients:3,
+    workers:1,enableReachability:true,enableHybridAStar:false));
+Check(restored.Candidates.Any(c=>c.Plan.IngredientCount==3 && c.Plan.SaltGrains==360 &&
+    RecipeReplay.Run(upright,c.Plan).Success),"count lane steers and restores an upright target");
 var detour = Make(new[] { east, up }, new(2.31f, 2.79f), walls:new[] { obstacle });
+{
+    var reverseQuery=Make(new[]{Herb("e",3,0),Herb("n",0,3)},new(5.8f,3),stock:2);
+    var found=new CooperativeSearchEngine().Search(reverseQuery,new SearchOptions(2,maxIngredients:4,workers:1));
+    Check(found.Diagnostics?.BridgeWins>0 && found.Candidates.Any(c=>c.Plan.IngredientCount==3 &&
+        RecipeReplay.Run(reverseQuery,c.Plan).Success),"translated reverse suffix joins through a continuous grind");
+    var jump=new VortexDefinition("jump",new(2,0),new(2,0),.5f,new(4,4),
+        new Polyline(new Point2[]{default,new(2,4)}));
+    var jumpAndTail=Make(new[]{Herb("arc",4,0),Herb("raise",0,3)},new(6,7),portals:new[]{jump});
+    var joined=new CooperativeSearchEngine().Search(jumpAndTail,new SearchOptions(2,maxIngredients:3,workers:1));
+    Check(joined.Diagnostics?.BridgeWins>0 && joined.Candidates.Any(c=>c.Plan.IngredientCount==2 &&
+        c.Plan.Steps.Any(s=>s.Action==RecipeAction.Vortex) && RecipeReplay.Run(jumpAndTail,c.Plan).Success),
+        "finish the current path after flight and append a reverse suffix");
+}
 Check(Probe(detour, 2)?.Plan.Steps[0].IngredientId == "up", "same endpoint, blocked first order");
 var teeth = new[] { 0,2,3,4 }.Select(x=>ZoneShape.Circle(ZoneKind.Excluded,new(x,1),.12f)).ToArray();
 var gap = Probe(Make(new[]{east,up},new(2,2),walls:teeth),2);
@@ -116,14 +635,470 @@ Check(Probe(Make(new[] { east },new(2,0),tier:2))?.Plan.PredictedTier==2, "tier 
 Check(Probe(Make(new[] { east },new(2,0),tier:1))?.Plan.PredictedTier==1, "tier one");
 var crystal = Herb("crystal", 4, 0, crystal:true);
 Check(Probe(Make(new[] { crystal },new(3,0), walls:new[]{obstacle}))?.Plan.Steps[0].IsTeleportation==true, "crystal flight");
+{
+    var gate=new VortexDefinition("rim",new(10.3f,0),new(10.3f,0),1.9f,new(1,-10),
+        new Polyline(new Point2[]{default,new(-9.3f,-10)}));
+    var query=Make(new[]{Herb("tilt",5,2),Herb("fall",5,-2),Herb("east",4,0)},new(14.5f,0),
+        portals:new[]{gate});
+    var memory=new SharedParetoPool();
+    var used=new IngredientUsage(new Dictionary<string,int>(),query.World.Ingredients.Select(m=>m.Id).ToArray());
+    var inputs=new ReachabilitySearch.Inputs{Pool=memory,Materials=query.World.Ingredients.Select((m,i)=>
+        new ReachabilitySearch.Material(m,query.Snapshot.Inventory[i],used,new Point2(1,0))).ToArray()};
+    var diagnostics=new SearchDiagnostics();
+    ReachabilitySearch.RefitPool(query,new SearchOptions(5,maxIngredients:3,goldLimit:6),diagnostics,
+        new OrderConstraints(null,false),()=>false,default,new ReachabilitySearch.Frontier(inputs,1,3));
+    Check(diagnostics.SweepOriginWins==1 && memory.At(3) is {} full && full.Plan.UsesVortex &&
+        RecipeReplay.Run(query,full.Plan).Success,"inverse spiral links two grinds to a free final stop");
+}
 var portal = new VortexDefinition("one", new(2.27f,0), new(2.27f,0), .25f, new(11,0),
     new Polyline(new Point2[] { default, new(8.73f,0) }));
 Check(Probe(Make(new[]{east}, new(10,0), portals:new[]{portal}), 1)?.Plan.UsesVortex == true,
     "one-ingredient portal exit and pour");
+{
+    var gate=new VortexDefinition("rim",new(6,0),new(6,0),1.9f,new(18,-4),
+        new Polyline(new Point2[]{default,new(12,-4)}));
+    var wall=ZoneShape.Box(ZoneKind.Excluded,new(7.3f,1.1f),new(1,0),new(0,1),new(.68f,1.1f));
+    var r=Make(new[]{Herb("over",6,1.7f,.999f,true)},gate.ExitCenter,walls:new[]{wall},portals:new[]{gate});
+    var sim=new BrewingSimulator(r.World.Map,r.World.Physics,allowVortex:true,useAtlas:false);
+    Check(!sim.SimulateVortex(gate,new(6,1.7f),0,1,.45f,out _).Success,"rim blocks uninterrupted heating");
+    var via=Probe(r,1);
+    Check(via?.Plan.Steps.Count(s=>s.Action==RecipeAction.VortexArc)>=2 &&
+        via.Plan.Steps.Count(s=>s.Action==RecipeAction.Pour)>=2 && via.Plan.IngredientCount==1,
+        "alternate heating and radial pulls around a blocked rim for one ingredient");
+    var free=new VortexDefinition("free",new(6,0),new(6,0),1.9f,new(1,-10),
+        new Polyline(new Point2[]{default,new(-5,-10)}));
+    var curve=Make(new[]{Herb("up",0,4)},new(7.32f,4.25f),start:new(6,1.7f),portals:new[]{free});
+    var memory=new SharedParetoPool();
+    var diagnostics=new SearchDiagnostics();
+    var timer=Stopwatch.StartNew();
+    ReachabilitySearch.Find(curve,new SearchOptions(1,maxIngredients:3),diagnostics,3,new OrderConstraints(null,false),
+        ()=>timer.Elapsed.TotalSeconds>1 || memory.At(1)!=null,default,
+        new ReachabilitySearch.Frontier(new ReachabilitySearch.Inputs{Pool=memory},0,1));
+    Check(diagnostics.SweepWins>0 && memory.At(1) is { } bent && bent.Plan.Steps[0].Action==RecipeAction.VortexArc &&
+        RecipeReplay.Run(curve,bent.Plan).Success,"solve a free spiral stop and next paid contour jointly");
+}
+{
+    var gates=new[]{
+        new VortexDefinition("first",new(.8f,0),new(.8f,0),.21f,new(9,5),
+            new Polyline(new Point2[]{default,new(8.2f,5)})),
+        new VortexDefinition("last",new(10.2f,5),new(10.2f,5),.21f,new(20,10),
+            new Polyline(new Point2[]{default,new(9.8f,5)}))
+    };
+    var chain=Make(new[]{Herb("line",6,0)},new(22,10),portals:gates);
+    var answer=new CooperativeSearchEngine().Search(chain,new SearchOptions(1,maxIngredients:1,workers:1,
+        enableReachability:true,enableHybridAStar:false));
+    Check(answer.Candidates.Any(c=>c.Plan.IngredientCount==1 &&
+        c.Plan.Steps.Count(s=>s.Action==RecipeAction.Vortex)==2 && RecipeReplay.Run(chain,c.Plan).Success),
+        "one paid stroke traverses two portals and stops mid-suffix");
+}
+{
+    var splitWall=new MapGeometry(3,new Bounds2(-10,-10,10,10),new[]{
+        ZoneShape.Box(ZoneKind.Strong,new(.8f,0),new(1,0),new(0,1),new(.8f,.5f)),
+        ZoneShape.Box(ZoneKind.Strong,new(2.46f,0),new(1,0),new(0,1),new(.8f,.5f))});
+    var settings=new PhysicsSettings(.005f,default,clearance:0,coldStirArc:.02f,
+        fixedDeltaTime:.005f,useTriggerUpdates:true);
+    var sim=new BrewingSimulator(splitWall,settings,useAtlas:false);
+    var stroke=new Polyline(new Point2[]{default,new(5,0)});
+    var ok=sim.StirPhysical(new(-1,0),stroke,0,1);
+    var delayed=sim.WithRenderCadence(30).StirPhysical(new(-1,0),stroke,0,1);
+    var repeat=sim.StirPhysical(new(-1,0),stroke,0,1);
+    float firstStep=0;
+    var batch=sim.WithSpoonFrames(30,brakeAtWalls:false).StirPhysical(new(-1,0),stroke,0,1,observe:(d,_,_)=>
+    {
+        if (firstStep==0) firstStep=d;
+    });
+    Check(Math.Abs(firstStep-4f/30*(1-MathF.Pow(.9f,6)))<.00001f,
+        "one spoon input is drained by six fixed ticks before the first render");
+    float firstMove=-1;
+    var quick=sim.WithSpoonFrames(400).StirPhysical(new(-1,3),stroke,0,1,observe:(arc,_,_)=>
+    {
+        if (firstMove<0) firstMove=arc;
+    });
+    Check(quick.Success && Math.Abs(firstMove-.002f)<.0000001f &&
+        quick.EndPosition.DistanceTo(new(4,3))<.00001f,
+        "two render inputs queue before the first physics tick at 400 Hz");
+    Check(!batch.Success,"the driver cannot assume a regeneration frame in a narrow gap");
+    var close=new Point2(-1,.506f);
+    var normal=sim.WithSpoonFrames(60).StirPhysical(close,stroke,0,1);
+    var margin=sim.WithBoneMargin(60,0,.003f).StirPhysical(close,stroke,0,1);
+    Check(normal.Minimum==1 && margin.Minimum<.8f &&
+        sim.WithSpoonFrames(60).StirPhysical(close,stroke,0,1).Minimum==1,
+        "an expanded wall probe does not alter live collision radii");
+    Check(sim.SpoonScale(new(-.08f,0),0,1f/30)<sim.SpoonScale(new(-.2f,0),0,1f/30),
+        "narrower input around the actual wall edge");
+    foreach (int hz in new[]{30,60,90,120,144,165,240})
+        Check(sim.WithSpoonFrames(hz,.3f).StirPhysical(new(-1,0),stroke,0,1).Success,
+            "resolve safe gap with different spoon frame rates");
+    Check(sim.SpoonScale(new(-1,0),0,1f/30)==1 && sim.SpoonScale(new(-.2f,0),0,1f/30)<.16f,
+        "precision is localized to the approach to the bone wall");
+    foreach (var rate in new[]{30,60,90,120,144,165,200,210,240,300,360})
+    foreach (var phase in new[]{0f,.35f,.7f})
+    {
+        var clean=sim.WithSpoonFrames(rate,phase).StirPhysical(new(-1,3),stroke,0,1);
+        Check(clean.Success && clean.Health==1 && clean.EndPosition.DistanceTo(new(4,3))<.00001f,
+            "frame aggregation conserves residual stroke length");
+    }
+    Check(ok.Success && !delayed.Success && repeat.Success && ok.Minimum==repeat.Minimum,
+        "a safe gap shorter than the render batch cannot heal between walls");
+}
+{
+    var patch=new MapGeometry(4,new Bounds2(-10,-10,10,10),new[]{ZoneShape.Circle(ZoneKind.Swamp,new(0,0),2)});
+    var settings=new PhysicsSettings(.74f,default,clearance:0,swampPathDeletion:.33f,swampSpeed:.68f,
+        coldStirArc:.02f,fixedDeltaTime:.005f,useTriggerUpdates:true);
+    var sim=new BrewingSimulator(patch,settings,useAtlas:false);
+    Check(sim.SpoonScale(new(4,0),0,1f/30)==1 && sim.SpoonScale(default,0,1f/30)==1 &&
+        Math.Abs(sim.SpoonScale(new(3.1f,0),0,1f/30)-.15f)<.000001f,
+        "brake by one tick on approach only");
+    foreach (int hz in new[]{30,60,90,120,144,165,200,240})
+        Check(Math.Abs(sim.SpoonScale(new(2.7f,0),0,1f/hz)*4/hz-.0064f)<.000001f &&
+            Math.Abs(sim.SpoonScale(new(2.85f,0),0,1f/hz)*4/hz-.0064f)<.000001f,
+            "same short input on both sides of a swamp at "+hz);
+    var stroke=new Polyline(new Point2[]{default,new(7,0)});
+    var nominal=sim.StirPhysical(new(-4,0),stroke,0,1);
+    foreach (int hz in new[]{30,60,90,120,144,165})
+    foreach (var phase in new[]{0f,.35f,.7f})
+    {
+        var alternate=sim.WithSpoonFrames(hz,phase).StirPhysical(new(-4,0),stroke,0,1);
+        Check(alternate.Success && alternate.EndPosition.DistanceTo(nominal.EndPosition)<.02f,
+            "swamp inlet in replay "+hz);
+    }
+}
+{
+    var herbs=new[]{Herb("first",6,0,.5f),Herb("second",6,0,.5f)};
+    var request=Make(herbs,new(12,0));
+    RecipeStep[] steps={
+        new("first","",1,"",default,queueOnly:true),
+        new("second","",1,"",default,queueOnly:true),
+        new("second","",0,"",new(11.9992f,0),RecipeAction.Stir,0,11.9992f,false,expectedRemainingPathLength:.0008f),
+        new("effect:Test","",0,"",new(11.9992f,0),RecipeAction.Collect)
+    };
+    var nominal=new RecipePlan(1,"Water/Test",steps,"");
+    var worst=new[]{.9999f,.9999f,0,0};
+    Check(RecipeReplay.Run(request,nominal).Success && RecipeReplay.Run(request,nominal,worst).Success &&
+        !ReachabilitySearch.ToleratesDrift(request,nominal,()=>false),
+        "shorter grinds and a longer stir can jointly exhaust a queue that passes single errors");
+    var stopped=ReachabilitySearch.FinishTinyTail(steps)!;
+    var fixedPlan=new RecipePlan(1,"Water/Test",stopped,"");
+    Check(!steps[2].StirToEnd && stopped[2].StirToEnd && RecipeReplay.Run(request,fixedPlan,worst).Success &&
+        ReachabilitySearch.ToleratesDrift(request,fixedPlan,()=>false),"stable physical stop at the end of a short queue");
+    Check(ReachabilitySearch.FinishTinyTail(steps[..3].Append(steps[0]).ToArray())==null,
+        "do not consume a pending curve before a later addition");
+}
+{
+    var herbs=new[]{Herb("one",2,0),Herb("two",2,0)};
+    var profiles=herbs.Select(d=>IngredientPathProfile.For(d,1)).ToArray();
+    var q=Make(herbs,new(0,3),rotation:180,salt:180);
+    var joinedStrokes=new RecipeStep[]{
+        new("one","",1,"",default,queueOnly:true),
+        new("two","",1,"",default,queueOnly:true),
+        new("Moon","",0,"",default,RecipeAction.Salt,90,amount:90),
+        new("one","",0,"",new(0,1),RecipeAction.Stir,90,1,false),
+        new("one","",0,"",new(0,3),RecipeAction.Stir,90,2,false)
+    };
+    var shortPath=ReachabilitySearch.TrimQueue(joinedStrokes[..^1],0,profiles,1,out var paid);
+    Check(shortPath!=null && paid==1 && shortPath.Length==3 && shortPath[^1].StirToEnd &&
+        Math.Abs(profiles[0].AtGrind(shortPath[0].GrindFraction).Length-1)<.0001f,
+        "cut at the real cursor before a crystal and discard the unpaid tail");
+    var mid=ReachabilitySearch.TrimQueue(joinedStrokes,0,profiles,3,out paid);
+    Check(mid!=null && paid==2 && mid[0].GrindFraction==1 && mid[^1].StirToEnd &&
+        Math.Abs(profiles[1].AtGrind(mid[1].GrindFraction).Length-1)<.0001f,
+        "keep full first item and cut inside the second");
+    Check(ReachabilitySearch.TrimQueue(joinedStrokes,0,profiles,2.01f,out _)==null &&
+        ReachabilitySearch.TrimQueue(joinedStrokes,0,profiles,4.1f,out _)==null,
+        "cannot trim below minimum grind or past end");
+    var separate=ReachabilitySearch.SeparateStrokes(q,joinedStrokes,0,0,profiles)!;
+    Check(separate.Length==7 && separate[3].StirToEnd && separate[4].IngredientId=="two" &&
+        separate[5].Amount==90 && separate[6].TravelDistance==1,
+        "split an interior stir across two paid materials and rebuy the second turn");
+    var steps=separate.Append(new RecipeStep("effect:Test","",0,"",new(0,3),RecipeAction.Collect,180)).ToArray();
+    var plan=new RecipePlan(1,"Water/Test",steps,"");
+    var actual=RecipeReplay.Run(q,plan);
+    var shifts=steps.Select(s=>s.GrindFraction).ToArray();
+    shifts[0]=.9999f;
+    var shifted=RecipeReplay.Run(q,plan,shifts);
+    Check(actual.Success && shifted.Success && shifted.Position.DistanceTo(actual.Position)<.00021f &&
+        Math.Abs(actual.Angle-180)<.0001f,"fresh stroke does not inherit the first grind error");
+    var shortSalt=Make(herbs,new(0,3),rotation:180,salt:179);
+    Check(!RecipeReplay.Run(shortSalt,plan).Success,"the second material needs a separate paid turn");
+}
 var portalRequest = Make(new[]{east}, new(10,0), portals:new[]{portal});
+var bend = new VortexDefinition("bend", new(-10,-15), new(-10,-15), 2, new(-18,-19),
+    new Polyline(new Point2[] { default, new(-8,-4) }));
+var bendWorld = Make(new[]{east}, new(-20,-19), portals:new[]{bend}).World;
+var bendSim = new BrewingSimulator(bendWorld.Map, bendWorld.Physics, allowVortex:true, useAtlas:false);
+foreach (var rate in new[]{30,60,90,120,144,165,240})
+{
+    int frames=0;
+    var result=bendSim.SimulateVortex(bend,bend.EntryCenter+new Point2(1.96f,0),0,1,.45f,
+        out var spiral,i=>{frames++;return (1+.1f*MathF.Sin(i*1.43f))/rate;});
+    Check(result.Success && frames>rate && spiral>3,"full spiral before flight "+rate);
+}
+
+// Invert a point anywhere on an Archimedean turn. Translate the
+// incoming line by a paid tail, then intersect in the target frame.
+{
+    var k=1/(MathF.PI*2);
+    var origin=new Point2(8,-11);
+    var lead=new Point2(1.73f,-1.4f);
+    Check(ReachabilitySearch.ReverseBend(default,k,2,new(1,0))==null &&
+        ReachabilitySearch.ReverseBend(new(2,0),k,2,new(1,0))==null,
+        "no radial inverse at a point singularity or outside the disk");
+    var brush=new Polyline(new Point2[]{default,new(-4,1),new(-6,-3),new(-2,-6)});
+    var settledAt=origin+new Point2(2,-5);
+    Check(ReachabilitySearch.SlideAcross(brush,settledAt,origin,1.5f,(s,end)=>
+        end.DistanceTo(origin)<1.5f && s>.01f && s<brush.Length-.01f &&
+        (end+brush.End-brush.AtDistance(s)).DistanceTo(settledAt)<.00001f),
+        "changing a cursor inside a turn preserves the following settled stop");
+    for (int j=0;j<96;j++)
+    {
+        var direction=new Point2(1,0).Rotate(j*53);
+        var axis=new Point2(1,0).Rotate(j*7);
+        var radius=1.22f+.11f*(j%10);
+        var theta=.04f+j*.064f;
+        var entry=direction*radius;
+        var relative=direction.Rotate(-theta*180/MathF.PI)*(radius-k*theta);
+        var curve=ReachabilitySearch.ReverseBend(relative,k,2.3f,axis)!;
+        Check(ReachabilitySearch.InverseSpiral(relative,k,theta).DistanceTo(entry)<.00001f,
+            "reverse spiral on the same angular branch "+j);
+        var start=origin+entry-lead-direction*1.5f;
+        var draw=PourRayTrack.FromArc(new PourRayTrack.Vertex[]{
+            new(default,axis,0),new(direction*3,axis,3)});
+        var diff=origin-lead-start;
+        var local=new Point2(Point2.Dot(axis,diff),Point2.Cross(axis,diff));
+        Check(draw.VisitPoint(curve,local,new(1,0),(s,t)=>
+            Math.Abs(s-1.5f)<.001f && Math.Abs(t-theta)<.001f &&
+            (start+direction*s+lead).DistanceTo(origin+ReachabilitySearch.InverseSpiral(relative,k,t))<.001f),
+            "shifted entry family intersects the approach "+j);
+    }
+}
+{
+    var rng3=new Random(71873);
+    var axis3=new Point2(1,0);
+    for (int k=0;k<300;k++)
+    {
+        Point2 Point() => new(rng3.NextSingle()*8-4,k%7==0 ? 0 : rng3.NextSingle()*8-4);
+        var a=Point(); var b=Point(); var c=Point();
+        if (k%5==0) c=default;
+        if (k%11==0) b=a;
+        PourRayTrack Line(Point2 v) => PourRayTrack.FromArc(new PourRayTrack.Vertex[]{
+            new(default,axis3,0),new(v*.7f,axis3,.7f),new(v,axis3,1)});
+        var goal3=a*rng3.NextSingle()+b*rng3.NextSingle()+c*rng3.NextSingle();
+        if (k%2==0) goal3-=axis3*rng3.NextSingle();
+        Check(Line(a).VisitTriple(Line(b),Line(c),goal3.X,goal3.Y,(i,j,h)=>
+        {
+            var pt=a*i+b*j+c*h;
+            return pt.X>=goal3.X-.0001f && Math.Abs(pt.Y-goal3.Y)<.0001f;
+        },()=>false),"three independent controls intersect a known ray "+k);
+        Check(!Line(a).VisitTriple(Line(b),Line(c),18,0,(_,_,_)=>true,()=>false),
+            "reject a ray beyond triple reach "+k);
+    }
+}
+var arcDrift = 0f;
+foreach (var r in new[]{.6f,1.05f,1.65f,2f})
+foreach (var d in new[]{.18f,.86f,1.54f,3.07f,5.58f})
+{
+    if (d > r*r*2.8f) continue;
+    var startArc = bend.EntryCenter + new Point2(r,0);
+    var prediction = bendSim.FollowArc(bend,startArc,0,1,d,coolBeforeMotion:true);
+    Check(prediction.Success,"vortex arc reference");
+    foreach (int hz in new[] { 30, 60, 90, 120, 144, 165, 240 })
+    foreach (var before in new[]{true,false})
+    {
+        var replay = bendSim.FollowArc(bend,startArc,0,1,d, _ => 1f/hz,coolBeforeMotion:before);
+        arcDrift = Math.Max(arcDrift,replay.EndPosition.DistanceTo(prediction.EndPosition));
+        Check(replay.Success && replay.EndPosition.DistanceTo(prediction.EndPosition) < .02f,
+            $"closed-loop arc drift radius={r} distance={d} Hz={hz} cool={before} max={arcDrift}");
+    }
+}
+Console.WriteLine($"Arc control worst drift {arcDrift:F6}");
+{
+    var nominal=bend.EntryCenter+new Point2(1.7f,0);
+    var stop=bendSim.FollowArc(bend,nominal,0,1,5.4f,coolBeforeMotion:true);
+    Check(stop.Success,"nominal marker");
+    foreach (float dr in new[]{-.006f,.006f})
+    foreach (int hz in new[]{30,60,90,120,144,165,240})
+    foreach (bool before in new[]{true,false})
+    {
+        float Dt(int frame)=>(1+.13f*MathF.Sin(frame*1.34f))/hz;
+        var start=nominal+new Point2(dr,0);
+        var old=bendSim.FollowArc(bend,start,0,1,5.4f,Dt,coolBeforeMotion:before);
+        var corrected=bendSim.FollowArc(bend,start,0,1,5.4f,Dt,coolBeforeMotion:before,marker:stop.EndPosition);
+        Check(corrected.Success && corrected.EndPosition.DistanceTo(stop.EndPosition)<.01f &&
+            corrected.EndPosition.DistanceTo(stop.EndPosition)<.65f*old.EndPosition.DistanceTo(stop.EndPosition),
+            "close the arc on the marker despite drift in entry radius");
+    }
+    Check(VortexArcControl.ToMarker(default,new(1,0),new Point2(1.2f,0),-.11f)<0,
+        "a noisy marker cannot extend the turn indefinitely");
+}
+Check(!bendSim.FollowArc(bend,default,0,1,1).Success,"arc must start inside the named vortex");
+{
+    var segment=new Polyline(new Point2[]{default,new(0,8)});
+    Check(ReachabilitySearch.TailReachesRay(segment,1,new(4,-3),new(3,0),new(1,0),.2f),
+        "interior of long remaining segment reaches beyond ray origin");
+    Check(ReachabilitySearch.TailReachesRay(segment,1,new(2.9f,-3),new(3,0),new(1,0),.2f),
+        "entry disk touches cap of ray even before crossing it");
+    Check(!ReachabilitySearch.TailReachesRay(segment,1,new(2.7f,-3),new(3,0),new(1,0),.2f),
+        "radius cannot rescue a suffix falling short");
+}
+{
+    // A,B and B,A end at the same point. Only B,A can pay for the
+    // final crossing, even though both prefixes survive.
+    float Transit(int mask,int item,float hp) => item switch
+    {
+        2=>hp-.65f,
+        0 when mask==0=>hp-.5f,
+        _=>hp-.08f
+    };
+    Check(ReachabilitySearch.FindOrder(3,1,2,Transit,
+        order=>order.SequenceEqual(new[]{1,0,2}),()=>false),
+        "a healthier permutation reopens the same subset with a fixed final item");
+    Check(!ReachabilitySearch.FindOrder(3,1,2,Transit,_=>true,()=>true),
+        "permutation search obeys its parent's deadline");
+}
+{
+    Check(ReachabilitySearch.PullInterval(new(4,0),new(8,0),2,out float lo,out float hi) &&
+        Math.Abs(lo-.25f)<.0001f && Math.Abs(hi-.75f)<.0001f,
+        "water can enter and leave a distant vortex before the dose is exhausted");
+    Check(ReachabilitySearch.PullInterval(new(1,0),new(2,0),2,out lo,out hi) &&
+        lo==0 && hi==1,"full pull segment inside the entry disk");
+    Check(!ReachabilitySearch.PullInterval(new(3,3),new(4,0),2,out _,out _) &&
+        !ReachabilitySearch.PullInterval(new(-3,0),new(4,0),2,out _,out _) &&
+        !ReachabilitySearch.PullInterval(new(3,0),new(0,0),2,out _,out _),
+        "missed, behind or zero-distance entry");
+}
+{
+    var pivot=new Point2(10,0);
+    var start=new Point2(10,-1.6f);
+    var finish=new Point2(10,1.45f);
+    float decay=1/(2*MathF.PI);
+    Point2 Rotate(Point2 p,float theta)
+    {
+        var d=p-pivot;
+        return pivot+d.Rotate(-theta*180/MathF.PI)*(1-decay*theta/d.Length);
+    }
+    Check(ReachabilitySearch.WaterJoint(start,finish,pivot,default,1.94f,decay,(a,d,b)=>
+    {
+        var x=Rotate(start,a);
+        var y=x*(1-d/x.Length);
+        return a>.1f && b>.1f && d>.1f && y.DistanceTo(pivot)<1.95f &&
+            Rotate(y,b).DistanceTo(finish)<.0002f;
+    },()=>false),"an intermediate pour restores radius and reaches an otherwise missed spiral exit");
+    Check(!ReachabilitySearch.WaterJoint(start,finish,pivot,default,1.94f,decay,
+        (_,_,_)=>true,()=>true),"spiral inverse honours cancellation");
+    Check(!ReachabilitySearch.WaterJoint(start,start,pivot,default,1.94f,decay,
+        (_,_,_)=>true,()=>false),"a zero-progress spiral loop is rejected");
+}
+{
+    var dose=new RecipeStep("Sun","",0,"",default,RecipeAction.Salt,amount:5);
+    var throwIn=new RecipeStep("herb","",1,"",default);
+    RecipeStep Portal(float left) => new("vortex:1","",0,"",default,RecipeAction.Vortex,expectedRemainingPathLength:left);
+    int Start(params RecipeStep[] sequence) => ReachabilitySearch.DriftStart(new RecipePlan(1,"Water/Test",sequence,""));
+    Check(Start(throwIn,Portal(0),throwIn)==2,"a settled portal resets the position");
+    Check(Start(throwIn,Portal(.25f),throwIn)==0,"a portal retains earlier grind error in the paid tail");
+    Check(Start(dose,Portal(0),throwIn)==0,"teleportation cannot clear a prior rotation");
+}
+{
+    var run=Make(new[]{Herb("run",10,0)},new(10,0),walls:new[]{
+        ZoneShape.Circle(ZoneKind.Strong,new(3,0),2)
+    },settings:new PhysicsSettings(.04f,default,instantRegeneration:false,regeneration:.075f));
+    var damage=new ReachabilitySearch.Exposure(run.World);
+    float hp=1,low=1;
+    damage.Accumulate(default,new Polyline(new Point2[]{default,new(10,0)}),10,ref hp,ref low);
+    Check(low<-.5f && hp>low && hp<0,"negative survival margin ranks failing proposals without declaring success");
+    Check(damage.At(new(3,0))<-.39f && Math.Abs(damage.At(new(8,0))-.075f)<.0001f,
+        "strong zone and natural regeneration use the world rates");
+    hp=low=1;
+    damage.Accumulate(new(0,4),new Polyline(new Point2[]{default,new(10,0)}),10,ref hp,ref low);
+    Check(hp==1 && low==1,"translated safe stroke never exceeds full health");
+    hp=low=.30f;
+    damage.Accumulate(default,new Polyline(new Point2[]{default,new(10,0)}),10,ref hp,ref low,6);
+    Check(Math.Abs(hp-.6f)<.0001f && low>=.299f,"a resumed stroke excludes all damage before its cut");
+    damage.Line(new(8,0),new(6,0),2,ref hp,ref low);
+    Check(Math.Abs(hp-.75f)<.0001f,"interior pour uses its actual length for recovery");
+    var eastward=new Polyline(new Point2[]{default,new(10,0)});
+    Check(damage.Demand(default,eastward,10,.04f,.02f)>1 &&
+        Math.Abs(damage.Demand(new(0,4),eastward,5,.7f,.02f)-.325f)<.001f,
+        "backwards demand rejects a lethal interval and subtracts actual healing");
+    var safeBefore=Make(new[]{Herb("late",10,0)},new(10,0),walls:new[]{
+        ZoneShape.Circle(ZoneKind.Heal,new(2,0),1.7f),
+        ZoneShape.Circle(ZoneKind.Strong,new(7,0),1.8f)
+    },settings:new PhysicsSettings(.04f,default,instantRegeneration:false,regeneration:.075f));
+    var earlyHealing=new ReachabilitySearch.Exposure(safeBefore.World);
+    Check(earlyHealing.Demand(default,eastward,10,.1f,.015f)>1,
+        "early healing cannot be banked beyond full health for a late crossing");
+}
+var hooked = Herb("hook",4,2,native:new Point2[]{default,new(4,0),new(4,2)});
+var midway = Make(new[]{hooked},new(2,2));
+var split = new CooperativeSearchEngine().Search(midway,new SearchOptions(1,maxIngredients:1,workers:1));
+Check(split.Candidates.Any(c=>c.Plan.Steps.Any(s=>s.Action==RecipeAction.Stir) &&
+    c.Plan.Steps.Any(s=>s.Action==RecipeAction.Pour) && RecipeReplay.Run(midway,c.Plan).Success),
+    "a mid-ingredient pull can reach a ray missed by every end grind");
+{
+    var back=Herb("backswing",2,0,native:new Point2[]{default,new(-2,0),new(2,0)});
+    var next=Herb("forward",3,0);
+    var pair=Make(new[]{back,next},new(6.75f,0));
+    var pulled=new CooperativeSearchEngine().Search(pair,
+        new SearchOptions(2,maxIngredients:2,workers:1,enableReachability:true,enableHybridAStar:false));
+    Check(pulled.Candidates.Any(c=>c.Plan.IngredientCount==2 &&
+        c.Plan.Steps[0].IngredientId=="backswing" && c.Plan.Steps[1].Action==RecipeAction.Pour &&
+        RecipeReplay.Run(pair,c.Plan).Success),"mid-first draw translates both paid paths through the goal");
+    var north=Herb("up",0,4,1);
+    var zig=Herb("bent",4,4,native:new Point2[]{default,new(4,0),new(4,4)});
+    var mixed=Make(new[]{north,zig},new(2,5.5f));
+    var second=new CooperativeSearchEngine().Search(mixed,
+        new SearchOptions(2,maxIngredients:2,workers:1,enableReachability:true,enableHybridAStar:false));
+    Check(second.Candidates.Any(c=>c.Plan.IngredientCount==2 &&
+        c.Plan.Steps.Any(step=>step.Action==RecipeAction.Pour) && RecipeReplay.Run(mixed,c.Plan).Success),
+        "pull after the second ingredient can reach a ray missed by the unmodified pair");
+}
+var zShape=Herb("elbows",8,4,native:Enumerable.Range(0,121).Select(i=>i<40 ? new Point2(.1f*i,0) :
+    i<80 ? new Point2(4,.1f*(i-40)) : new Point2(4+.1f*(i-80),4)).ToArray());
+var twoDraws=Make(new[]{zShape},new(5.8f,3.2f),walls:new[]{
+    ZoneShape.Circle(ZoneKind.Excluded,new(4,.7f),.48f),
+    ZoneShape.Circle(ZoneKind.Excluded,new(5,4),.5f)});
+var zigzag=new CooperativeSearchEngine().Search(twoDraws,new SearchOptions(1,maxIngredients:1,workers:1));
+Check(zigzag.Candidates.Any(c=>c.Plan.Steps.Count(s=>s.Action==RecipeAction.Pour)==2 &&
+    RecipeReplay.Run(twoDraws,c.Plan).Success),"two radial pulls on one ingredient avoid both walls");
+var fixedAngle=Make(new[]{east},new(3,0),rotation:90);
+var needsSalt=new CooperativeSearchEngine().Search(fixedAngle,
+    new SearchOptions(1,workers:1,enableReachability:true,enableHybridAStar:false));
+Check(needsSalt.Status==SolverStatus.KnownImpossible && needsSalt.Expanded==0 &&
+    needsSalt.Detail.Contains("90"),"fixed orientation proves tier III impossible without necessary salt");
+var rotating = Make(new[]{east},new(0,3),rotation:90,salt:90);
+var spun = new CooperativeSearchEngine().Search(rotating,new SearchOptions(1,maxIngredients:1,workers:1));
+Check(spun.Candidates.Any(c=>c.Plan.Steps[0].QueueOnly && c.Plan.SaltGrains==90 &&
+    RecipeReplay.Run(rotating,c.Plan).Success),"a queued path rotates before stirring");
+var line = Herb("line",6,0,native:Enumerable.Range(0,61).Select(i => new Point2(i*.1f,0)).ToArray());
+var hops = new[]{0,1}.Select(i => {
+    var entry = new Point2(2+2*i,6*i);
+    return new VortexDefinition("gate"+i,entry,entry,.31f,entry+new Point2(0,6),
+        new Polyline(new Point2[]{default,new(0,6)}));
+}).ToArray();
+var twice = Make(new[]{line},new(5.3f,12),portals:hops);
+var twiceResult = new CooperativeSearchEngine().Search(twice,new SearchOptions(1,maxIngredients:1,workers:1));
+Check(twiceResult.Candidates.Any(c => c.Plan.IngredientCount==1 &&
+    c.Plan.Steps.Count(s=>s.Action==RecipeAction.Vortex)==2 && RecipeReplay.Run(twice,c.Plan).Success),
+    "one material can be paused across two portal transfers");
+// Every endpoint lies on y=0 or x=4. Move the vertical branch left
+// before entering the disk and keep enough path after teleportation.
+var lifted=Herb("corner",4,5,native:Enumerable.Range(0,91)
+    .Select(i=>i<40 ? new Point2(.1f*i,0) : new Point2(4,(i-40)*.1f)).ToArray());
+var lift=new VortexDefinition("lift",new(2,2),new(2,2),.46f,new(11,2),
+    new Polyline(new Point2[]{default,new(9,0)}));
+var bridge=Make(new[]{lifted},new(11,3.7f),portals:new[]{lift});
+var bridgeAnswer=new CooperativeSearchEngine().Search(bridge,new SearchOptions(2,maxIngredients:1,
+    workers:1,enableHybridAStar:false,enableReachability:true));
+Check(bridgeAnswer.Candidates.Any(c=>
+    c.Plan.Steps.Select(s=>s.Action).Take(5).SequenceEqual(new[]{RecipeAction.Ingredient,RecipeAction.Pour,
+        RecipeAction.Stir,RecipeAction.Vortex,RecipeAction.Stir}) &&
+    RecipeReplay.Run(bridge,c.Plan).Success),"translate the remaining contour into a vortex before reusing it");
 var pool = new SharedParetoPool();
 Check(pool.Publish(portalRequest,Probe(portalRequest,1)!) && pool.CoversVortex(3,1,1,0,1),
     "verified solution covers equivalent portal attempts");
+Check(double.IsPositiveInfinity(pool.GoalGold(3,0)) && pool.GoalGold(3,1)==1 &&
+    pool.GoalGold(3,24)==1 && double.IsPositiveInfinity(pool.GoalGold(3,1,false)) &&
+    double.IsPositiveInfinity(new SharedParetoPool().GoalGold(3,1)),
+    "published price bound respects count, vortex policy and request isolation");
 Check(!pool.CoversVortex(3,1,.5,0,1) && !pool.CoversVortex(3,0,1,0,1) && !pool.CoversVortex(2,1,1,0,1),
     "do not prune cheaper, shorter or different tier portal approaches");
 Check(!pool.HasShorterGoal(3,2,false) && pool.HasShorterGoal(3,2,true), "retain the portal-free route");
@@ -172,10 +1147,219 @@ using (var session = new SearchSession())
     session.Cancel();
     Check(session.PollFirst()==null, "cancel discards pending answer");
 }
+{
+    var herb=Herb("eastward",8,0,.5f);
+    var r=Make(new[]{herb,Herb("northward",0,4)},new(4,4));
+    var held=new IngredientUsage(new Dictionary<string,int>(),new[]{herb.Id,"northward"});
+    var m=new ReachabilitySearch.Material(herb,r.Snapshot.Inventory[0],held,new Point2(1,0));
+    var trace=new[]{
+        new RecipeStep(herb.Id,"",1,"",new(2,0),travelDistance:2,stirToEnd:false),
+        new RecipeStep("base:Water","",0,"",new(1,0),RecipeAction.Pour,travelDistance:1),
+        new RecipeStep(herb.Id,"",0,"",new(5,0),RecipeAction.Stir,travelDistance:4,stirToEnd:false),
+        new RecipeStep("base:Water","",0,"",new(4,0),RecipeAction.Pour,travelDistance:1)
+    };
+    ReachabilitySearch.Prefix At(float s) => new(new(4,0),trace,held.Add(herb.Id),1,1,0,1,new(m,0,s));
+    var rest=ReachabilitySearch.SettleTail(At(6));
+    Check(rest!=null && rest.Tail==null && rest.Steps[0].GrindFraction==.5f &&
+        !rest.Steps[0].StirToEnd && rest.Steps[2].StirToEnd && trace[0].GrindFraction==1 && !trace[2].StirToEnd,
+        "change an earlier grind across pours without altering the uncut branch");
+    Check(ReachabilitySearch.SettleTail(At(3.99f))==null,"never discard a mandatory unground suffix");
+    var plan=new RecipePlan(1,"Water/Test",rest!.Steps.Concat(new[]{
+        new RecipeStep("northward","",1,"",new(4,4)),new RecipeStep("Test","",0,"",new(4,4),RecipeAction.Collect)
+    }),"");
+    Check(RecipeReplay.Run(r,plan).Success,"next ingredient starts with the earlier stroke exhausted");
+}
+{
+    var gate=new VortexDefinition("carry",new(0,2.18f),new(0,2.18f),.36f,new(5,5),
+        new Polyline(new Point2[]{default,new(5,2.82f)}));
+    var first=Herb("east1",2,0);
+    var second=Herb("east2",4,0,.5f);
+    var request=Make(new[]{first,second},new(5,8),salt:90,rotation:90,portals:new[]{gate});
+    var held=new IngredientUsage(new Dictionary<string,int>(),new[]{first.Id,second.Id});
+    var item=new ReachabilitySearch.Material(second,request.Snapshot.Inventory[1],held,new(0,1));
+    var before=new ReachabilitySearch.Prefix(new(5,5),new[]{
+        new RecipeStep(first.Id,"",1,"",default(Point2),queueOnly:true),
+        new RecipeStep("Moon","",0,"",default(Point2),RecipeAction.Salt,90,amount:90),
+        new RecipeStep(first.Id,"",0,"",new(0,2),RecipeAction.Stir,90,2),
+        new RecipeStep("vortex:carry","",0,"",new(5,5),RecipeAction.Vortex,90,isTeleportation:true,targetHeat:.8f)
+    },held.Add(first.Id),10,1,90,1);
+    RecipeStep BatchItem() => new(first.Id,"",1,"",default(Point2),queueOnly:true);
+    RecipeStep Stroke(float amount) => new(first.Id,"",0,"",default(Point2),RecipeAction.Stir,90,amount,false);
+    var testQueue=new[]{BatchItem(),BatchItem(),BatchItem(),before.Steps[1],Stroke(1),Stroke(2),Stroke(2),Stroke(.6f)};
+    var replaced=ReachabilitySearch.UpdateQueue(testQueue,1,3,2,2,item,1)!;
+    Check(replaced[1].IngredientId==item.Id && testQueue[1].IngredientId==first.Id && replaced[4].TravelDistance==1 &&
+        replaced[5].TravelDistance==3 && replaced[6].TravelDistance==3 && Math.Abs(replaced[7].TravelDistance-.6f)<.00001f,
+        "replacing the middle of three herbs retimes only the covered part of crossing stirs");
+    var early=ReachabilitySearch.UpdateQueue(testQueue,0,3,0,2,item,1)!;
+    Check(early[4].TravelDistance==2 && early[5].TravelDistance==3 && early[6].TravelDistance==2 &&
+        early[4].IngredientId==item.Id && early[3].Action==RecipeAction.Salt,
+        "the first queued herb is replaceable without repeating the salt");
+    var expanded=ReachabilitySearch.EnlargeQueue(before,item,1,3,new(5,8),false);
+    var heldTail=new ReachabilitySearch.Prefix(new(5,8),expanded,before.Used.Add(second.Id),12,1,90,2,new(item,1,3,90));
+    var done=ReachabilitySearch.SettleTail(heldTail)!;
+    var shared=new ReachabilitySearch.Inputs();
+    ReachabilitySearch.RecordTransfer(shared.Transfers,heldTail,false);
+    Check(shared.Transfers.All(slot=>slot==null),"never restart with a partially consumed curve");
+    ReachabilitySearch.RecordTransfer(shared.Transfers,done,false);
+    ReachabilitySearch.RecordTransfer(shared.Transfers,done,true);
+    var worse=new ReachabilitySearch.Prefix(done.Position,done.Steps,done.Used,21,.8f,90,done.Depth);
+    ReachabilitySearch.RecordTransfer(shared.Transfers,worse,true);
+    Check(shared.Transfers.Count(p=>ReferenceEquals(p,done))==2 && !shared.Transfers.Contains(worse),
+        "settled approaches and exits remain separate and keep a cheaper healthy prefix");
+    Check(new ReachabilitySearch.Inputs().Transfers.All(p=>p==null),"no transfer across queries");
+    Check(ReachabilitySearch.QueueSalt(heldTail)<0 && ReachabilitySearch.QueueSalt(done)==2 &&
+        !done.Steps[3].StirToEnd && done.Steps[3].TravelDistance==2 && done.Steps[1].QueueOnly &&
+        done.Steps[1].GrindFraction==.5f && done.Steps[^1].StirToEnd && before.Steps[2].StirToEnd,
+        "one shared turn can carry the next ingredient past a vortex without consuming the next hint");
+    var carriedPlan=new RecipePlan(1,"Water/Test",done.Steps.Append(
+        new RecipeStep("Test","",0,"",new(5,8),RecipeAction.Collect,90)),"");
+    Check(RecipeReplay.Run(request,carriedPlan).Success,"regrind a queued herb behind a portal and replay both halves");
+    var wet=new ReachabilitySearch.Prefix(new(5,5),before.Steps.Append(
+        new RecipeStep("base:Water","",0,"",new(4,4),RecipeAction.Pour,82)).ToArray(),before.Used,10,1,82,1);
+    Check(ReachabilitySearch.QueueSalt(wet)<0,"pour must not leave an obsolete queue orientation");
+}
+{
+    var directions=new Random(23822);
+    foreach (int bins in new[]{8,25,50,100,200})
+    for (int test=0;test<6;test++)
+    {
+        var source=Enumerable.Range(0,bins).Select(i=>test==0 && i!=bins-1 ?
+            float.NegativeInfinity : 9*directions.NextSingle()).ToArray();
+        float plus=directions.NextSingle(), minus=directions.NextSingle();
+        var score=source.ToArray();
+        var from=new int[bins];
+        ReachabilitySearch.PropagateAngles(score,from,plus,minus);
+        for (int i=0;i<bins;i++)
+        {
+            float Via(int j)=>source[j]-Math.Min(((i+bins-j)%bins)*plus,((j+bins-i)%bins)*minus);
+            float expected=Enumerable.Range(0,bins).Max(Via);
+            Check(Math.Abs(score[i]-expected)<.0002f && Math.Abs(Via(from[i])-expected)<.0002f,
+                "cyclic turn prices agree with all pairs including wraparound and asymmetric salts");
+        }
+    }
+}
+{
+    var span=new Polyline(new Point2[]{default,new(10,0)});
+    foreach (var deg in new[]{0f,13f,-30f,52f})
+    {
+        var radial=new Point2(1,5);
+        var offset=new Point2(-1.4f,-.5f);
+        var target=radial*.68f+(offset+span.AtDistance(2.768f)).Rotate(deg);
+        bool Solved(float min,Point2 at) => ReachabilitySearch.FanPull(span,offset,min,at,radial,deg,
+            (t,d)=>Math.Abs(t-2.768f)<.0001f && Math.Abs(d-radial.Length*.32f)<.0001f);
+        Check(Solved(.1f,target) && !Solved(2.8f,target),"solve the interior pour and final stroke in a rotated queue");
+        Check(!ReachabilitySearch.FanPull(span,offset,.1f,target+radial,radial,deg,(_,_)=>true),
+            "a pour may not move away from the origin");
+    }
+    var answers=new List<(float stop,float heading)>();
+    bool CollectHit(float t,float a) { answers.Add((t,a)); return false; }
+    ReachabilitySearch.FanAngles(span,new(-5,0),0,new(0,2),CollectHit);
+    Check(answers.Count==2 && answers.Any(a=>Math.Abs(a.stop-7)<.0001f && Math.Abs(a.heading-90)<.001f)
+        && answers.Any(a=>Math.Abs(a.stop-3)<.0001f && Math.Abs(a.heading+90)<.001f),
+        "both intersections can be inside one segment even when both ends lie outside the circle");
+    answers.Clear();
+    ReachabilitySearch.FanAngles(span,new(-5,0),4,new(0,2),CollectHit);
+    Check(answers.Count==1 && Math.Abs(answers[0].stop-7)<.0001f,"a turn cannot stir backwards");
+    answers.Clear();
+    ReachabilitySearch.FanAngles(span,new(-5,2),0,new(0,2),CollectHit);
+    Check(answers.Count==1 && Math.Abs(answers[0].stop-5)<.0001f,"a tangent contact is one solution");
+}
+{
+    var first=Herb("bendA",5,0,.5f);
+    var second=Herb("bendB",0,6,.5f);
+    var request=Make(new[]{first,second},new(3,2),salt:90);
+    var held=new IngredientUsage(new Dictionary<string,int>(),new[]{first.Id,second.Id});
+    var axis=new Point2(.6f,.8f);
+    var a=new ReachabilitySearch.Material(first,request.Snapshot.Inventory[0],held,axis);
+    var b=new ReachabilitySearch.Material(second,request.Snapshot.Inventory[1],held,axis);
+    foreach (float angle in new[]{-73.44f,0f,15.12f,90f})
+    {
+        var advance=new Point2(8,1);
+        var cut=1.125f;
+        var stop=2.177f;
+        var aim=(advance-a.Path.Full.AtDistance(cut)+b.Path.Full.AtDistance(stop)).Rotate(angle);
+        Check(ReachabilitySearch.TransitCuts(a,b,axis,advance,aim,angle,
+            (x,y)=>Math.Abs(x-cut)<.00005f && Math.Abs(y-stop)<.00005f),
+            "a portal consumes no stir and the remaining queue retains its rotation");
+        var pivot=a.Path.Full.AtDistance(.43f);
+        var entry=pivot+(a.Path.Full.AtDistance(cut)-pivot).Rotate(angle);
+        Check(ReachabilitySearch.TransitPivots(a.Path.Full,cut,angle,entry,.01f,u=>{
+            var p=a.Path.Full.AtDistance(u);
+            var reached=p+(a.Path.Full.AtDistance(cut)-p).Rotate(angle);
+            return u<cut && reached.DistanceTo(entry)<.0101f;
+        }),"invert the opening rotation through a small portal disk");
+        Check(!ReachabilitySearch.TransitPivots(a.Path.Full,cut,angle,new(50,0),.03f,_=>true),
+            "an unreachable portal does not accept a geometrically valid tail");
+    }
+    foreach (var (alpha,beta) in new[]{(2.16f,0f),(0f,-3.6f),(-24.12f,-24.12f),(45f,72f)})
+    {
+        var need=new Point2(3.2345f,0).Rotate(alpha)+new Point2(0,1.211f).Rotate(beta);
+        Check(ReachabilitySearch.DoseIntersection(a,b,axis,need,alpha,beta,
+            (u,v)=>Math.Abs(u-3.2345f)<.00002f && Math.Abs(v-1.211f)<.00002f),
+            "two variable distances remain continuous in a rotated frame");
+    }
+    foreach (var g in new[] {0f,.01f,.32f,.3312345f,.99f,1f})
+    {
+        var stack=new[]{a.Path.PrefixAt(g),b.Path.PrefixAt(.6f),a.Path.PrefixAt(.5f)};
+        var shape=a.Path.AtGrind(g).Append(b.Path.AtGrind(.6f)).Append(a.Path.AtGrind(.5f));
+        foreach (var x in new[]{0f,2.5f,stack[0].Length,stack[0].Length+.001f,5.2f,8f,shape.Length})
+            Check(ReachabilitySearch.QueuePosition(stack,3,x).DistanceTo(shape.AtDistance(x))<.00005f,
+                "an earlier grind moves every later queued curve and its stir boundary");
+    }
+    Check(!ReachabilitySearch.DoseIntersection(a,b,axis,new(1,1),0,0,(u,v)=>true),
+        "a partial final stir does not unlock a sub-minimum initial grind");
+}
+{
+    RecipeStep WaterStep(float amount,float x) => new("base:Water","",0,"",new(x,0),RecipeAction.Pour,0,amount);
+    var start=new RecipeStep("a","",1,"",new(5,0));
+    var end=new RecipeStep("Test","",0,"",new(3,0),RecipeAction.Collect);
+    var input=new[]{start,WaterStep(.75f,4.25f),WaterStep(1.25f,3),end};
+    var collapsed=ReachabilitySearch.CoalescePours(input)!;
+    Check(collapsed.Count==3 && collapsed[1].TravelDistance==2 && collapsed[1].ExpectedPosition!.Value.X==3 &&
+        input[1].TravelDistance==.75f,"coalesced water keeps the last stop and original input unmodified");
+    Check(ReachabilitySearch.CoalescePours(new[]{start,WaterStep(.001f,4.999f),end})!.SequenceEqual(new[]{start,end}) &&
+        ReachabilitySearch.CoalescePours(new[]{start,WaterStep(.005f,4.995f),end})==null,
+        "only propose omitting a tiny pull before independent physical replay");
+}
+{
+    var herb=Herb("east-passage",5,0);
+    var id=herb.Id;
+    float CrossBelt(float halfWidth,bool allow)
+    {
+        var gate=new VortexDefinition("bypass",new(2,0),new(2,0),.54f,new(10,0),
+            new Polyline(new Point2[]{default,new(8,0)}));
+        var wall=ZoneShape.Box(ZoneKind.Strong,new(6,0),new(1,0),new(0,1),new(halfWidth,8));
+        var req=Make(new[]{herb},new(12,0),walls:new[]{wall},portals:new[]{gate});
+        var used=new IngredientUsage(new Dictionary<string,int>(),new[]{id});
+        var item=new ReachabilitySearch.Material(herb,req.Snapshot.Inventory[0],used,new(1,0));
+        var field=new ReachabilitySearch.PassageField(req.World,req.Target.Position,allow,new[]{item},()=>{});
+        return field.At(default);
+    }
+    var narrow=CrossBelt(.52f,false);
+    var thickBelt=CrossBelt(1.9f,false);
+    var flown=CrossBelt(1.9f,true);
+    Check(float.IsFinite(thickBelt) && thickBelt>narrow+2 && flown<narrow,
+        "price the safe detour around a lethal belt and the cheaper portal shortcut");
+}
 var firstCount = new RecipePlan(1, "Water/Test", new[] { new RecipeStep("a","",1,"",default(Point2)) },
     "", materialCost:new MaterialCost(0,8), optimization:OptimizationMode.CountFirst);
 var firstMoney = new RecipePlan(1, "Water/Test", new[] { new RecipeStep("b","",1,"",default(Point2)),
     new RecipeStep("c","",1,"",default(Point2)) }, "", materialCost:new MaterialCost(0,4), optimization:OptimizationMode.CountFirst);
+{
+    var exact=new RecipePlan(1,"Water/Test",firstCount.Steps,"",
+        grindCertificate:new GrindCertificate(0,0,0,0,0,1,true),materialCost:firstCount.MaterialCost,
+        optimization:OptimizationMode.CountFirst);
+    var broad=new RecipePlan(1,"Water/Test",firstMoney.Steps,"",
+        grindCertificate:new GrindCertificate(0,0,0,0,.4f,1,true),materialCost:firstMoney.MaterialCost,
+        optimization:OptimizationMode.CountFirst);
+    var one=new SearchCandidate(exact,default,0,1);
+    foreach (var p in new[]{firstMoney,broad})
+    {
+        var two=new SearchCandidate(p,default,0,1);
+        Check(CandidateVerification.Compare(one,two)<0 && CandidateVerification.Compare(two,one)>0,
+            "count preference before certificate representation on valid candidates");
+    }
+}
 Check(PlanAlternative.Select(new[] { new SearchCandidate(firstMoney,default,0,1), new SearchCandidate(firstCount,default,0,1) })
     .First().Plan == firstCount, "respect count preference for execution");
 var queued = Make(new[]{east},new(5,0), pending:true, stock:2);
@@ -289,6 +1473,63 @@ if (index >= 0)
         $"geometry={defaultResult.Diagnostics!.GeometryLanes}, hybrid={defaultResult.Diagnostics.HybridLanes}, " +
         $"first={defaultResult.Diagnostics.FirstGoalSeconds*1000:F2}ms, total={defaultResult.Seconds*1000:F2}ms");
     if (args.Contains("--bench")) Bench("curves",longTrip);
+}
+
+{
+    var near=new Polyline(new Point2[]{default,new(0,2)});
+    var center=ReachabilitySearch.ClosestPour(near,new(3.97f,-1),new(4,0),0);
+    Check(Math.Abs(center.arc-1)<1e-5 && Math.Abs(center.gap-.03f)<1e-5,"portal tail stops just short of ray");
+    var crossing=ReachabilitySearch.ClosestPour(near,new(5,-1),new(4,0),0);
+    Check(Math.Abs(crossing.arc-1)<1e-5 && crossing.gap<1e-5,"interior pour triangle");
+    var clipped=ReachabilitySearch.ClosestPour(near,new(5,-1),new(4,0),1.04f);
+    Check(Math.Abs(clipped.arc-1.04f)<1e-5 && Math.Abs(clipped.gap-.032f)<1e-5,"clip consumed stroke");
+    var end=ReachabilitySearch.ClosestPour(near,new(5,-2.04f),new(4,0),0);
+    Check(end.arc==2 && Math.Abs(end.gap-.032f)<1e-5,"last point on a tangent contour");
+    Check(ReachabilitySearch.ClosestPour(near,default,new(1,1),2).arc<0,"exhausted contour");
+}
+
+{
+    var track=new Polyline(new Point2[]{default,new(-1,0),new(-1,1),new(1,1),new(0,0)});
+    Check(ReachabilitySearch.GateChord(track,2,new(2,1),.01f,out var x,out var y)
+        && Math.Abs(x-1)<.0001f && Math.Abs(y-4)<.0001f,"full reset exposes a longer chord");
+    Check(!ReachabilitySearch.GateChord(track,2,new(-2,-1),.01f,out _,out _),"ordered chord cannot run backwards");
+    Check(!ReachabilitySearch.GateChord(track,5,new(2,1),.01f,out _,out _),"respect minimum grind after reset");
+}
+
+{
+    var path=new Polyline(new Point2[]{default,new(2,0),new(2,3)});
+    var verts=path.Points.Select((p,i)=>new PourRayTrack.Vertex(p,new(1,0),path.ArcAt(i))).ToList();
+    var tree=PourRayTrack.FromArc(verts);
+    Check(ReachabilitySearch.ResetChords(tree,tree,new(1.2f,2.3f),
+        (u,v)=>Math.Abs(u-4.3f)<.00001f && Math.Abs(v-.8f)<.00001f),"two independent interior cuts on source contour");
+    Check(!ReachabilitySearch.ResetChords(tree,tree,new(-1.2f,-2.3f),(_,_)=>true),"reset must precede the final grind");
+}
+
+{
+    var scouting=new ReachabilitySearch.Wave { Started=true, BestDistance=20 };
+    scouting.Open.Push(default,1,1);
+    Check(!scouting.ChangeApproach(0,8) && !scouting.ChangeApproach(2,8) &&
+        !scouting.ChangeApproach(1,2),"preserve search queues on small or reserved lanes");
+    Check(scouting.ChangeApproach(1,8),"try a new approach on a fast scout");
+    var searching=new ReachabilitySearch.Wave { Started=true, BestDistance=10 };
+    searching.Open.Push(default,1,1);
+    Check(!searching.ChangeApproach(3,8),"preserve unexplored continuation");
+    searching.BestDistance=8;
+    Check(!searching.ChangeApproach(3,8) && searching.ChangeApproach(3,8),"change ranking on stagnation");
+}
+
+{
+    var x=new Point2(1,0);
+    var edgePair=PourRayTrack.FromArc(new List<PourRayTrack.Vertex>{new(default,x,0),new(new(3,0),x,3)});
+    Check(edgePair.NearestPair(edgePair,new(1.2f,2.4f),new(0,1),0,3,.001f,out var t,out var r)
+        && Math.Abs(t-1.2f)<1e-5f && Math.Abs(r-2.4f)<1e-5f,"interior of rotated parallelogram");
+    Check(edgePair.NearestPair(edgePair,new(.97f,1.02f),new(0,1),1,1,.037f,out t,out r)
+        && t==1 && r==1,"nearest clipped corner");
+    Check(!edgePair.NearestPair(edgePair,new(.97f,1.02f),new(0,1),1,1,.035f,out _,out _),"exclude point outside rounded corner");
+    Check(edgePair.NearestPair(edgePair,new(.1f,.01f),new(-1,0),2,2,.02f,out t,out r)
+        && Math.Abs(t-r-.1f)<1e-5f,"collinear reset and final controls");
+    Check(edgePair.NearestPair(PourRayTrack.Zero,new(2.2f,.03f),x,0,0,.04f,out t,out r)
+        && Math.Abs(t-2.2f)<1e-5f && r==0,"degenerate pair");
 }
 
 Console.WriteLine($"PASS {passed} geometry and search checks.");

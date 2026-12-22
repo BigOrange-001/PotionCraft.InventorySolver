@@ -50,7 +50,7 @@ public static class PlanShrinkPass
         var prices = new MaterialCostLedger(request.Snapshot);
         var plan = new RecipePlan(p.SnapshotSequence, p.TargetId, steps, PlanSummary.Consumption(steps), replay.Tier, replay.MinimumHealth,
             p.MeetsOrder, steps.Where(s => s.Action == RecipeAction.Salt).Sum(s => s.Amount),
-            steps.Any(s => s.Action == RecipeAction.Vortex || s.Action == RecipeAction.VortexPulse), p.GoalTier, p.MandatoryTier,
+            steps.Any(s => s.Action is RecipeAction.Vortex or RecipeAction.VortexPulse or RecipeAction.VortexArc), p.GoalTier, p.MandatoryTier,
             materialCost: prices.Estimate(steps), optimization: p.Optimization);
         var power = request.World.Tiers.RawPower(replay.Position.DistanceTo(request.Target.Position),
             Math.Abs(TierRules.DeltaAngle(replay.Angle, request.Target.Rotation)));

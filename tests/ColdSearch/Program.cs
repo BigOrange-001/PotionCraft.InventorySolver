@@ -1,0 +1,82 @@
+using System.Diagnostics;
+using System.Globalization;
+using System.Text.Json;
+using PotionCraftInventorySolver.Core.Planning;
+using PotionCraftInventorySolver.Core.Simulation;
+
+CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
+if (args.Length < 6) throw new ArgumentException("maps base effect tier stock seconds [workers] [mode] [vortex] [memoryMiB]");
+var map = args[1];
+var effect = args[2];
+var tier = int.Parse(args[3]);
+var stock = args[4];
+var seconds = double.Parse(args[5]);
+if (!(seconds >= .1 && seconds <= 300)) throw new ArgumentOutOfRangeException(nameof(seconds));
+var workers = int.Parse(args.ElementAtOrDefault(6) ?? Environment.ProcessorCount.ToString());
+var mode = Enum.Parse<OptimizationMode>(args.ElementAtOrDefault(7) ?? "CostFirst");
+var vortex = bool.Parse(args.ElementAtOrDefault(8) ?? "true");
+var memory = int.Parse(args.ElementAtOrDefault(9) ?? "4096");
+var segmented = bool.Parse(args.ElementAtOrDefault(10) ?? "false");
+if (segmented && (seconds < 1 || Math.Round(seconds) != seconds)) throw new ArgumentException("whole seconds required for segments");
+CooperativeSearchEngine.PreferredWorkers = workers;
+var request = WorldData.Load(args[0], map, effect, tier, stock, mode, vortex);
+ThreadPool.GetMinThreads(out var threads, out var io);
+ThreadPool.SetMinThreads(Math.Max(threads, workers), io);
+using var process = Process.GetCurrentProcess();
+var startCpu = process.TotalProcessorTime;
+var startAllocated=GC.GetTotalAllocatedBytes();
+var startPause=GC.GetTotalPauseDuration();
+var engine = new CooperativeSearchEngine(routes: null);
+var budget = new SearchBudget((int)seconds,segmented,memory);
+var opts = segmented ? budget.Options(0,0) : new SearchOptions(seconds, beamWidth:192, maxIngredients:budget.Options(0,0).MaxIngredients, workers:workers,
+    memoryMiB:memory, enableReachability:true, enableHybridAStar:false);
+var watch = Stopwatch.StartNew();
+var result = engine.Search(request, opts);
+var slices = new List<object>();
+double? firstGoal = null;
+double start = 0;
+int round = 0;
+while (true)
+{
+    var now = watch.Elapsed.TotalSeconds;
+    var d = result.Diagnostics;
+    if (d?.FirstGoalSeconds is { } first) firstGoal ??= start + first;
+    var goals=result.Candidates.Select(c=>c.Plan).Where(p=>p.MeetsOrder && p.PredictedTier==tier).ToArray();
+    slices.Add(new { start, now, d?.GeometryWorkerSeconds, opts.MaxIngredients, d?.CheckpointStates,d?.GeometryPrefixes,
+        d?.GeometryDepth,d?.RefitTrials,d?.RefitWins,d?.DeferredEdges,d?.MemoryLimited,
+        d?.ReverseWindows,d?.ReverseAttempts,d?.ReverseWins,d?.BridgeAttempts,d?.BridgeWins,d?.SlideAttempts,d?.SlideWins,d?.HullFamilies,d?.HullWins,d?.RotatedPairWins,
+        d?.SweepPairs,d?.SweepWins,
+        d?.SingleReplays,d?.SingleNominal,d?.SingleFragile,
+        d?.SingleMotion,d?.SingleHealth,d?.SingleDistance,d?.SingleAngle,
+        d?.SeparateTrials,d?.SeparateWins,d?.BarrierStarts,d?.BarrierGap,d?.PullPairTests,d?.PullPairWins,d?.RimTests,d?.RimWins,d?.RimPullTests,d?.RimPullWins,d?.PumpTests,d?.PumpWins,d?.ArrangeTests,d?.ArrangeWins,d?.MudProbes,d?.MudSkips,d?.RecastTests,d?.RecastWins,d?.DoseTests,d?.DoseReplays,d?.DoseWins,d?.GateTests,d?.GateArrivals,d?.GateWins,d?.GateSurvivals,d?.GateLandings,d?.DrawTests,d?.DrawWins,d?.ExitStates,d?.ExitReplays,d?.ExitWins,d?.MixtureSets,d?.MixtureStates,d?.MixtureReplays,d?.MixtureWins,d?.MeetMixWins,d?.MeetMixPairs,d?.SweepOrigins,d?.SweepOriginReplays,d?.SweepOriginWins,d?.SweepHeadDraws,d?.SweepHeadDrawWins,d?.PriceStrokes,d?.PriceStops,d?.PriceWins,d?.UndoDraws,d?.UndoWins,d?.QueueFits,d?.QueueFinishes,d?.OffsetFits,d?.OffsetFinishes,d?.RelayStarts,d?.RelayWins,d?.FanFamilies,d?.FanHits,d?.FanWins,d?.FanPullHits,d?.FanPullWins,d?.TransitPairs,d?.TransitStarts,d?.TransitWins,d?.RequeueTrials,d?.RequeueWins,d?.DirectionPrograms,d?.DirectionTrials,d?.DirectionWins,d?.SuffixPrograms,d?.SuffixTrials,d?.SuffixWins,d?.GateChords,d?.GateQueues,d?.GateQueueWins,d?.OrbitCuts,d?.OrbitTrials,d?.OrbitWins,d?.DelayChains,d?.DelayAngles,d?.DelayTrials,d?.DelayWins,d?.BalanceTests,d?.BalanceWins,
+        d?.TripleSweeps,d?.TripleWins,d?.TripleChains,d?.ChainWins,
+        d?.ReentryTrials,d?.ReentryWins,d?.InverseWins,d?.SlideAcrossTrials,d?.SlideAcrossWins,
+        d?.ExchangeTrials,d?.ExchangeWins,d?.LinkPairs,d?.LinkFinishes,d?.BatchTrials,d?.BatchWins,
+        d?.LocalTrials,d?.LocalFinishes,
+        d?.DetourTrials,d?.DetourWins,
+        d?.WindowSearches,d?.WindowStates,d?.WindowTrials,d?.WindowFinishes,
+        d?.ChordMoves,d?.ChordFinishes,d?.OneGap,d?.PairGap,d?.FocusedLanes,d?.DiversifiedLanes,d?.PeakWorkers,
+        cost=goals.Min(p=>p.MaterialCost?.Added), count=goals.Min(p=>(int?)p.IngredientCount) });
+    if (!segmented || !budget.ShouldAdvance(now,result.Status,false,d?.DeferredEdges ?? 0,d?.GeometryTimedOut==true)) break;
+    start = now;
+    opts = budget.Options(++round,now);
+    result = engine.Continue(opts);
+}
+watch.Stop();
+var elapsed = watch.Elapsed.TotalSeconds;
+process.Refresh();
+var cpu = (process.TotalProcessorTime - startCpu).TotalSeconds;
+var peak = process.PeakWorkingSet64;
+var bytesAllocated=GC.GetTotalAllocatedBytes()-startAllocated;
+var gcPaused=(GC.GetTotalPauseDuration()-startPause).TotalSeconds;
+var stats = result.Diagnostics;
+var plans = result.Candidates.Where(c => c.Plan.MeetsOrder && c.Plan.PredictedTier == tier)
+    .Select(c => Stress.Evaluate(request,c.Plan,tier,vortex)).ToArray();
+Console.WriteLine(JsonSerializer.Serialize(new {
+    map, effect, tier, stock, mode = mode.ToString(), vortex, seconds, opts.Workers, opts.MemoryMiB,
+    process.Id, elapsed, cpu, peak, bytesAllocated, gcPaused, overrun = elapsed > seconds,
+    status = result.Status.ToString(), result.Detail, stats?.GeometryDepth, stats?.GeometryIntersections,
+    stats?.GeometryReplays, stats?.GeometryPrefixes, stats?.VortexSimulations, FirstGoalSeconds = firstGoal, segmented, slices,
+    stats?.ChordMoves, stats?.ChordFinishes, stats?.OneGap, stats?.PairGap,
+    stats?.GeometryLanes, stats?.PeakWorkers, stats?.GeometryTimedOut, stats?.MemoryLimited, plans
+}));

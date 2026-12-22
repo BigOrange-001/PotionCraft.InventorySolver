@@ -1,0 +1,593 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using PotionCraftInventorySolver.Core.Model;
+using PotionCraftInventorySolver.Core.Simulation;
+
+namespace PotionCraftInventorySolver.Core.Planning;
+
+internal sealed partial class ReachabilitySearch
+{
+    // Deferred edges have no authority to claim a location. Only a physical
+    // traversal can close a cell. Other approaches to a failed corner stay open.
+    internal readonly struct Edge
+    {
+        internal readonly Prefix Source;
+        internal readonly Material? Ingredient;
+        internal readonly Point2 End;
+        internal readonly bool KeepTail;
+        internal readonly Draw Water;
+        internal readonly Turn Spin;
+        internal readonly float Grind, Cut, Sweep, Carry;
+        internal readonly VortexDefinition? Portal;
+        internal Edge(Prefix source, Material? ingredient, float grind, Point2 end, VortexDefinition? portal, float cut, float sweep, bool keepTail, Turn spin=default, Draw water=default,float carry=0)
+        { Carry=carry; Water=water; Spin=spin; KeepTail = keepTail; Cut = cut; Sweep = sweep; Source = source; Ingredient = ingredient; Grind = grind; End = end; Portal = portal; }
+    }
+
+    internal sealed class Wave
+    {
+        internal MinPriorityQueue<Edge> Open = new();
+        internal readonly Dictionary<(int,int,int,int),float> Seen = new();
+        internal bool Started;
+        internal readonly Queue<(int,int,int,int)> History = new();
+        internal float BestDistance = float.PositiveInfinity;
+        internal int Expanded;
+        internal int Variant;
+        internal int Exploration;
+        private float _lastGuide=float.PositiveInfinity;
+        private int _quietSlices;
+
+        // Before the first goal, a worker with a blocked approach can
+        // try another ranking. Even lanes retain their queues. An odd
+        // lane still gaining ground gets more time before it is rotated.
+        internal bool ChangeApproach(int lane,int workers)
+        {
+            if (workers<3 || lane%2==0 || !Started) return false;
+            if (Open.Count==0) return true;
+            bool progress=BestDistance+.15f<_lastGuide;
+            if (progress)
+            {
+                _lastGuide=BestDistance;
+                _quietSlices=0;
+            }
+            else _quietSlices++;
+            // Keep one fast scout per four lanes. Other scouts must
+            // first stall on their current contact and terrain policy.
+            return lane%4==1 || _quietSlices>=1+(lane/4)%2;
+        }
+        private double _lastGold=double.PositiveInfinity;
+        private int _lastCount=int.MaxValue, _stagnant;
+
+        // Keep at least half the workers on their original searches. A
+        // different subset may revisit the root after consecutive segments
+        // with no improvement. A new ranking always gets a fresh heap.
+        internal bool Stale(int lane,int workers,double gold,int pieces)
+        {
+            if (workers<6 || lane==0 || lane%4>=2 || !Started || Open.Count==0) return false;
+            if (gold<_lastGold-1e-5 || pieces<_lastCount) _stagnant=0;
+            else _stagnant++;
+            _lastGold=gold;
+            _lastCount=pieces;
+            return _stagnant>=1+(lane/4)%3;
+        }
+    }
+
+    private bool WorthTrying(int depth, double cost, SharedParetoPool pool)
+    {
+        // Pareto dominance needs BOTH no more ingredients and no higher cost.
+        return cost <= _options.GoldLimit && cost + 1e-6 < pool.GoalGold(_goal, depth);
+    }
+
+    private Prefix? Pull(Prefix parent, Point2 end)
+    {
+        var distance = parent.Position.DistanceTo(end);
+        if (distance < .0001f) return null;
+        var result = _sim.Pour(parent.Position, end, _world.BasePosition, parent.Angle,
+            _world.BaseAngle, _world.PourDegreesPerUnit, parent.Health, out var angle);
+        if (!result.Success) return null;
+        var step = new RecipeStep("base:" + _request.Snapshot.BaseId, "倒基底", 0, "倒到标记处停手",
+            end, RecipeAction.Pour, angle, distance);
+        var tail=parent.Tail;
+        if (tail!=null && _request.RotatePathOnPour && Math.Abs(angle-parent.Angle)>1e-6f)
+            tail=new Remainder(tail.Material,tail.Start,tail.Cursor,tail.Rotation+angle-parent.Angle);
+        return new Prefix(end, Append(parent.Steps, step), parent.Used, parent.Cost, result.Health, angle, parent.Depth,tail);
+    }
+
+    private void Publish()
+    {
+        if (_hit == null) return;
+        _lane.Shared.Pool!.Publish(_request, _hit);
+        _stats.GeometrySolved = true;
+        _hit = null;
+    }
+
+    private void SearchWave(Prefix root)
+    {
+        var wave = _lane.Work ??= new Wave();
+        var pool = _lane.Shared.Pool!;
+        var extra=_order.ForbidsSalts ? null : _world.ExtraSalts;
+        var eraser=extra==null ? null : _request.Snapshot.Inventory.FirstOrDefault(i=>i.Id==extra.VoidId && i.Count>0);
+        var cap = Math.Min(_options.MaxIngredients, SharedParetoPool.MaxCount);
+        // Use a stride coprime to the independent opening, risk, price,
+        // and vortex policy periods. Keep the policy fixed for this heap.
+        var lane = _lane.Index+11*wave.Exploration;
+        var costLane = lane % 3 != 0;
+        var variant=wave.Variant;
+        var random=new Random(unchecked(5171+lane*19+variant*7207));
+        bool fresh=variant!=0;
+        float Sample(float a,float b) => a+(b-a)*(float)random.NextDouble();
+        var tilt=fresh ? Sample(-32,32) : 0;
+        var offsetX=fresh ? Sample(0,1) : 0;
+        var offsetY=fresh ? Sample(0,1) : 0;
+        var reachAhead=fresh ? Sample(2,8) : 3.5f+lane%4;
+        var risk=fresh ? MathF.Pow(10,Sample(-1.8f,.1f)) :
+            (lane%4) switch { 0=>.025f,1=>1f,2=>.18f,_=>.045f };
+        bool economyOnly=costLane && lane%3==1 && _lane.Count>3;
+        var priceWeight = (lane % 5) switch { 0 => .4f, 1 => .2f, 2 => .62f, 3 => .12f, _ => .33f };
+        if (fresh && costLane)
+        {
+            economyOnly=true;
+            priceWeight=Sample(.15f,.62f);
+        }
+        PassageField? passage=null;
+        if (_lane.Count>=6 && _options.BudgetSeconds>=2 && _options.MemoryMiB>=512 &&
+            !_hasSwamp && _world.Physics.InstantRegeneration && _world.Map.Zones.Count>0 &&
+            _target.DistanceTo(_world.BasePosition)>15 && (lane%6==4 || lane%9==5))
+        {
+            lock (_lane.Shared.PassageGate)
+            {
+                Check();
+                passage=_lane.Shared.Passages ??= new PassageField(_world,_target,
+                    _request.AllowVortex,_materials,Check);
+            }
+            priceWeight=fresh ? Sample(.26f,.55f) : lane%4==0 ? .30f : .45f;
+            economyOnly=true;
+        }
+        EconomyField? prices=null;
+        var terrainPrices=passage==null && costLane && (fresh ? variant%2==1 : lane%6==4 || lane==7 || lane==14) &&
+            _options.BudgetSeconds>=1 && _materials.Length>=3;
+        if (terrainPrices)
+        {
+            lock (_lane.Shared.PriceGate)
+            {
+                Check();
+                prices=_lane.Shared.TerrainPrices ??= new EconomyField(this,true);
+            }
+        }
+        else if (passage==null && costLane && (lane%5==2 || lane%5==4) && _options.BudgetSeconds>=1 && _materials.Length>=3)
+        {
+            lock (_lane.Shared.FieldGate)
+            {
+                Check();
+                prices=_lane.Shared.Prices ??= new EconomyField(this);
+            }
+        }
+        var reverse=ReverseField();
+        var vitality=_lane.Count==1 || lane%3==1 || lane%5==0 ? Recovery() : null;
+        if (reverse!=null)
+        {
+            InvertSuffixes(reverse);
+            if (_request.AllowVortex) Arrive(root);
+        }
+        var arcs = _lane.Count == 1 || lane % 5 != 0;
+        var chained=(passage!=null || _lane.Count==1 || lane%3==1 || lane%5==3) && _request.AllowVortex;
+        var controls = _request.AllowVortex && _world.Map.Vortexes.Count > 0 &&
+            Math.Abs(TierRules.DeltaAngle(root.Angle,_world.BaseAngle)) < .00001f &&
+            (_lane.Count == 1 || lane % 5 != 3);
+        // A count worker may buy an arbitrary heading, even for upright
+        // targets. A second worker still explores the unrotated contours.
+        var steerCount=!costLane && (lane%6==3 || _lane.Count==1);
+        var rotationWeight=costLane ? priceWeight : .001f;
+        TurnChoices? turns=null;
+        if (_request.AllowRotationSalts && !_order.ForbidsSalts &&
+            (steerCount || costLane && lane%5!=0 &&
+            Math.Abs(TierRules.DeltaAngle(root.Angle,_request.Target.Rotation))>3))
+        {
+            var choices=new TurnChoices(_request);
+            if (choices.Available) turns=choices;
+        }
+        var signatures = _order.MaxIngredientTypes.HasValue || _order.RequiredIngredients.Any() ||
+            _request.RespectOrder && _request.Snapshot.Order != null;
+        // Preserve distinct scarce inventories on selected lanes. Exhausting
+        // a unique ingredient can close the next turn even at the same point.
+        var scarce=lane%4==0 ? _materials.Where(m=>m.Limit<=Math.Min(6,cap)).ToArray() : Array.Empty<Material>();
+        if (scarce.Length>0) signatures=true;
+        var scale = (lane % 4) switch { 0 => 2f, 1 => 3.5f, 2 => 5f, _ => 1.4f };
+        if (fresh) scale=Sample(1.25f,6.3f);
+        var share = _options.MemoryMiB * 1048576L / _lane.Count / (_options.EnableHybridAStar ? 2 : 1);
+        var capacity = (int)Math.Max(128, share / 320);
+        // Large inventories can crowd the frontier with expensive first
+        // moves. A subset of price workers treats the cheapest available
+        // ingredients as its own portfolio. All other workers stay unrestricted.
+        var frugal=_lane.Count>=8 && _materials.Length>17 && !signatures && lane%6==1;
+        if (fresh) frugal=costLane && !signatures && variant%3!=0;
+        if (passage!=null && !signatures && lane%3==1) frugal=true;
+        var shortlist=frugal ? _materials.Take(fresh ? random.Next(8,25) : 8+lane/6*3).ToArray() : _materials;
+        var shortest = (float)_materials.Min(m => m.Price);
+        var maxReach = _materials.Max(m => m.Path.Full.Length);
+        var mapOrigin = _world.BasePosition;
+        var axis = _axis;
+        var stats = _stats;
+        stats.CheckpointStates = wave.Open.Count;
+        bool Competitive(int depth,double paid) => WorthTrying(economyOnly ? cap : depth,paid,pool);
+        float Spent(double price, int depth) => costLane ? (float)price * priceWeight + depth * .12f :
+            depth * (lane % 2 == 0 ? 2.6f : 4.2f) + (float)price * .001f;
+        float Guide(Point2 end)
+        {
+            var gap = RayGap(end);
+            if (passage!=null)
+            {
+                var estimate=passage.At(end);
+                if (float.IsFinite(estimate)) return .57f*estimate+.036f*gap;
+                return 45+gap;
+            }
+            var d = _field?.DistanceAt(end,risk) ?? gap;
+            if (prices!=null)
+            {
+                var budget=prices.At(end);
+                if (float.IsFinite(budget))
+                {
+                    if (terrainPrices) return .56f*budget+.03f*gap;
+                    var distance=Math.Min(d,gap+12);
+                    var terrain=(lane%4) switch {0 => .08f, 2=>.35f, _=>.65f};
+                    return .59f*budget*(1-terrain) + terrain*distance + .03f*gap;
+                }
+            }
+            if (float.IsInfinity(d)) return gap + 100;
+            if (lane == 0) return gap * .96f + Math.Min(5, d) * .04f;
+            return d + gap * (lane % 3 == 2 ? .08f : .006f);
+        }
+        (int,int,int,int) Cell(Point2 point, float health, IngredientUsage used, Remainder? tail = null, float angle = 0, float carry = 0)
+        {
+            int family = signatures ? StringComparer.Ordinal.GetHashCode(_order.StateSignature(used)) : 0;
+            foreach (var scarceItem in scarce)
+            {
+                used.TryGetValue(scarceItem.Id,out var taken);
+                family=unchecked(family*31+taken);
+            }
+            if (turns!=null) family=HashCode.Combine(family,(int)Math.Round(TierRules.DeltaAngle(angle,_request.Target.Rotation)/7));
+            if (carry!=0) family=HashCode.Combine(family,(int)Math.Round(carry/5));
+            if (tail != null) family ^= HashCode.Combine(tail.Material.Id,(int)(tail.Cursor*1.8f),(int)Math.Round(tail.Rotation/4));
+            return ((int)MathF.Floor(point.X * scale+offsetX), (int)MathF.Floor(point.Y * scale+offsetY),
+                (int)(health * 3), family);
+        }
+        void Offer(Prefix node, Material? m, float grind, Point2 end, VortexDefinition? portal = null, float cut = 0, float sweep = 0, bool keep = false, Turn spin=default, Draw water=default,float carry=0)
+        {
+            var depth = node.Depth + (m == null ? 0 : 1);
+            var paid = node.Cost + (m?.Price ?? 0) + spin.Price;
+            var angle=node.Angle+spin.Degrees;
+            if (turns!=null && m==null && cut==0 && portal==null)
+            {
+                angle+=BrewingSimulator.PourRotation(node.Position,end,_world.BasePosition,angle,
+                    _world.BaseAngle,_world.PourDegreesPerUnit);
+            }
+            if (!Competitive(depth,paid)) return;
+            var spent = Spent(paid, depth) + (turns?.Due(angle) ?? 0)*rotationWeight;
+            var queued=carry!=0 ? carry : spin.Degrees;
+            if (!keep && node.Tail == null && !signatures && !_hasSwamp && wave.Seen.TryGetValue(Cell(end, 1, node.Used,angle:angle,carry:queued), out var old) && old <= spent) return;
+            var score = spent + Guide(end) + (sweep > 0 ? .04f + sweep * .012f : 0);
+            if (vitality!=null)
+            {
+                var hp=vitality.Estimate(node.Position,end,node.Health);
+                var left=vitality.Distance(end,hp);
+                if (float.IsFinite(left))
+                    score=spent+(score-spent)*.23f+left*.77f+(1-hp)*.27f;
+                else score+=3;
+            }
+            if ((keep || node.Tail != null && cut <= 0) && (m ?? node.Tail?.Material) is { } pending)
+            {
+                var path = pending.Path.Full;
+                var cursor = cut > 0 ? cut : node.Tail!.Cursor;
+                var residual = path.End - path.AtDistance(cursor);
+                var turn=(node.Tail?.Rotation ?? queued)+(_request.RotatePathOnPour ? angle-node.Angle : 0);
+                var predicted=end+(Math.Abs(turn)<1e-6f ? residual : residual.Rotate(turn));
+                // The unused tail has already been paid for. Estimate its most
+                // useful displacement without treating that estimate as a hit.
+                score = Math.Min(score, spent + Guide(predicted) + .22f);
+                if (chained && (portal!=null || node.Tail!=null) && path.Length-cursor>.8f)
+                {
+                    var moving=node.Tail?.Oriented ?? (queued!=0 ? path.Rotate(queued) : path);
+                    var at=end-moving.AtDistance(cursor);
+                    var step=Math.Max(.52f,(moving.Length-cursor)/12);
+                    for (var arc=cursor+step;arc<moving.Length;arc+=step)
+                    {
+                        var point=at+moving.AtDistance(arc);
+                        score=Math.Min(score,spent+Guide(point)+.28f);
+                        var next=_sim.TouchingVortex(point,angle,-.04f);
+                        if (next!=null && next!=portal)
+                            score=Math.Min(score,spent+Guide(next.ExitCenter)+.42f);
+                    }
+                }
+                score += .045f*node.Steps.Length;
+            }
+            if (_request.AllowVortex && portal == null && _sim.TouchingVortex(end, node.Angle, -.008f) is { } v)
+                score = Math.Min(score, spent + Guide(v.ExitCenter) + .12f);
+            if (wave.Open.Count >= capacity)
+            {
+                stats.MemoryLimited = true;
+                if (!wave.Open.TryPeek(out _,out var best) || score>best+4f) return;
+                wave.Open.KeepBest(capacity*2/3);
+                Check();
+            }
+            wave.Open.Push(new Edge(node, m, grind, end, portal, cut, sweep,keep,spin,water,carry), score, paid);
+        }
+        void Expand(Prefix node)
+        {
+            var p = node.Position;
+            var spent = Spent(node.Cost, node.Depth) + (turns?.Due(node.Angle) ?? 0)*rotationWeight;
+            var carry=turns!=null ? QueuedHeading(node) : 0;
+            var key = Cell(p, node.Health, node.Used, node.Tail,node.Angle,carry);
+            if (wave.Seen.TryGetValue(key, out var prior) && prior <= spent + .0001f) return;
+            if (!wave.Seen.ContainsKey(key))
+            {
+                // Retain the best open edges even after a long run fills its
+                // transposition table. Only bounded history is evicted.
+                if (wave.History.Count>=capacity)
+                {
+                    stats.MemoryLimited=true;
+                    wave.Seen.Remove(wave.History.Dequeue());
+                }
+                wave.History.Enqueue(key);
+            }
+            wave.Seen[key] = spent;
+            if (node.Tail==null) _lane.Shared.Samples?.Record(node);
+            stats.GeometryPrefixes++;
+            wave.Expanded++;
+            wave.BestDistance = Math.Min(wave.BestDistance, Guide(p));
+            stats.GeometryDepth = Math.Max(stats.GeometryDepth, node.Depth);
+            if (node.Depth > 0 && _order.TerminalMaterialsSatisfied(node.Used) && Finish(node.Steps, p, node.Angle))
+                Publish();
+            if (_request.AllowVortex && (chained || _lane.Count==1)) Arrive(node);
+            if (_reattach==null && (lane%5==0 || lane%6==4 || _lane.Count==1) && node.Depth>0 &&
+                (node.Depth<=3 || wave.Expanded%5==0) && node.Steps[^1].Action!=RecipeAction.Pour)
+                FitNearby(node);
+            if (_request.AllowVortex && _sim.TouchingVortex(p, node.Angle, -.008f) is { } v)
+            {
+                Offer(node, null, 0, v.ExitCenter, v);
+                if (arcs && (node.Steps.Length == 0 || node.Steps[^1].Action != RecipeAction.VortexArc))
+                {
+                    if (lane % 3 != 2 && (node.Tail != null || RayGap(p)<5)) SweepFinish(node,v);
+                    if ((_lane.Count==1 || lane%4==1 || lane%7==2) && node.Depth<cap &&
+                        (node.Depth<=3 || wave.Expanded%3==0) &&
+                        Competitive(node.Depth+1,node.Cost+shortest))
+                        SweepNext(node,v,shortlist);
+                    foreach (var theta in BendAngles)
+                        if (PredictArc(p, v, theta, out var end, out var travel))
+                            Offer(node,null,0,end,v,0,travel);
+                }
+            }
+            var aim = terrainPrices ? prices!.Waypoint(p,reachAhead,_target) :
+                _field?.TurningWaypoint(p,reachAhead) ?? _target;
+            if (passage!=null) aim=passage.Aim(p,node.Health,reachAhead,aim);
+            if (vitality!=null) aim=vitality.Waypoint(p,node.Health,reachAhead,aim);
+            if (fresh && RayGap(p)>6f)
+                aim=p+(aim-p).Rotate(tilt);
+            var radial = mapOrigin - p;
+            var length = radial.Length;
+            var direction = radial / Math.Max(length, .00001f);
+            var canPull = length > .1f && (node.Steps.Length == 0 || node.Steps[^1].Action != RecipeAction.Pour);
+            if (canPull)
+            {
+                // A radial segment may project onto a corner or cross a portal, even
+                // when neither endpoint of the original ingredient lies in it.
+                void Water(float d)
+                {
+                    if (d > .05f && d < length) Offer(node, null, 0, p + direction * d);
+                }
+                Water(Point2.Dot(aim - p, direction));
+                Water(.33f + .15f * (lane % 4)); Water(1.17f); Water(2.3f); Water(4.2f);
+                if (_request.AllowVortex)
+                    foreach (var portal in _world.Map.Vortexes)
+                    {
+                        var delta = portal.EntryCenter - p;
+                        var side = Point2.Cross(delta,direction);
+                        var radius = portal.ColliderRadius + _world.Physics.Radius - .035f;
+                        if (Math.Abs(side) >= radius) continue;
+                        var nearest = Point2.Dot(delta,direction);
+                        Water(nearest);
+                        if (!controls) continue;
+                        var half = MathF.Sqrt(radius*radius-side*side);
+                        // Entry and exit of the radial segment through the disk
+                        // give very different free displacements on the next sweep.
+                        Water(nearest - half);
+                        Water(nearest + half);
+                    }
+            }
+            if (node.Tail != null)
+            {
+                if (reverse!=null && node.Depth<cap &&
+                    (node.Steps[^1].Action==RecipeAction.Vortex || wave.Expanded%7==0))
+                    Bridge(node,reverse,shortlist);
+                ContinueTail(node, node.Tail, aim, (cursor,end,keep) => Offer(node,null,0,end,cut:cursor,keep:keep));
+                if (chained && node.Depth<cap && Competitive(node.Depth+1,node.Cost+shortest) &&
+                    !wave.Seen.ContainsKey(Cell(p,node.Health,node.Used,angle:node.Angle)) &&
+                    SettleTail(node) is { } settled) Expand(settled);
+                if (extra!=null && eraser!=null && node.Depth<cap &&
+                    EraseTail(node,extra,eraser) is { } erased && Competitive(node.Depth+1,erased.Cost+shortest))
+                    Expand(erased);
+                return;
+            }
+            if (node.Depth >= cap || !Competitive(node.Depth+1,node.Cost+shortest)) return;
+            if (reverse!=null && node.Depth+2<=cap &&
+                (node.Depth<=1 || wave.Expanded%3==0)) Bridge(node,reverse,shortlist);
+            var deltaTarget = _target - p;
+            var x = Point2.Dot(axis, deltaTarget);
+            var y = Point2.Cross(axis, deltaTarget);
+            var near = RayGap(p) <= maxReach + .1f;
+            // Different heuristics need access to low-cost openings even when
+            // they did not own the corresponding initial pair-intersection job.
+            var sharedStart = wave.Exploration>0 || fresh || frugal || turns!=null || _lane.Count > 2 && _materials.Length >= 8 &&
+                (lane%5==0 || (_target-root.Position).Length<24 && lane%3!=0);
+            // The final two trajectories give continuous freedom even after
+            // a long prefix. Do this before merging their intermediate cells.
+            if (near && node.Depth>0 && node.Depth+2<=cap &&
+                (_lane.Count==1 || lane%6==1 || lane%7==2 && wave.Expanded%4==0) &&
+                Competitive(node.Depth+2,node.Cost+2*shortest))
+                PairFinish(node,shortlist,x,y,shortest);
+            foreach (var m in node.Depth == 0 && !sharedStart ? _openings : shortlist)
+            {
+                Check();
+                if (!frugal && sharedStart && node.Depth == 0 && m.Price > shortest * (costLane ? 2.4 : 3.6) &&
+                    Array.IndexOf(_openings,m) < 0) continue;
+                if (!Competitive(node.Depth+1,node.Cost+m.Price)) break;
+                if (!CanAdd(node.Used,m,node.Cost)) continue;
+                if (near && node.Depth > 0 && m.Track.Overlaps(PourRayTrack.Zero,x,y,_joinMargin) &&
+                    _order.TerminalMaterialsSatisfied(node.Used.Add(m.Id)) && Join(node,m,null,x,y)) Publish();
+                if (node.Depth > 0 && (near || _request.AllowVortex && node.Depth < 3) &&
+                    (node.Depth < 2 || lane % 2 == 0) && _order.TerminalMaterialsSatisfied(node.Used.Add(m.Id)) &&
+                    ControlFinish(node, m, node.Depth == 1 && lane % 3 == 1)) Publish();
+                if (near && node.Depth > 0 && node.Depth <= 3 && lane % 4 == 2 &&
+                    m.Price <= shortest*2.3 && (node.Position-_target).Length < 10)
+                    TurnInPlace(node,m,false);
+                if (carry!=0 && !m.Path.Definition.IsTeleportation && (m.Price<shortest*3 || lane%2==1))
+                {
+                    if (chained && m.Price<=shortest*2.6)
+                    {
+                        var path=m.Path.Full;
+                        var offset=_world.Physics.Offset.Rotate(node.Angle);
+                        foreach (var gate in _world.Map.Vortexes)
+                        {
+                            var radius=gate.ColliderRadius+_world.Physics.Radius-.037f;
+                            var delta=gate.ColliderCenter-p-offset;
+                            if (delta.Length>path.Length+radius) continue;
+                            var center=delta.Rotate(-carry);
+                            if (!path.Bounds.Expand(radius).Contains(center)) continue;
+                            InsideDisk(path,center,radius,.017f,path.Length-.028f,t=>
+                            {
+                                Offer(node,m,1,gate.ExitCenter,gate,t,keep:true,carry:carry);
+                                if (arcs) Offer(node,m,1,p+path.AtDistance(t).Rotate(carry),cut:t,keep:true,carry:carry);
+                                return false;
+                            });
+                        }
+                    }
+                    foreach (var sample in m.Path.Templates)
+                        Offer(node,m,sample.Grind,p+sample.Path.End.Rotate(carry),carry:carry);
+                    var aligned=Project(m.Path,(aim-p).Rotate(-carry));
+                    if (aligned>.001f && aligned<.999f)
+                        Offer(node,m,aligned,p+m.Path.EndAtGrind(aligned).Rotate(carry),carry:carry);
+                    if (near && _order.TerminalMaterialsSatisfied(node.Used.Add(m.Id)) &&
+                        WorthTrying(node.Depth+1,node.Cost+m.Price,pool)) CloseQueue(node,m,carry);
+                }
+                if (turns!=null && (steerCount || node.Depth==0 || m.Price<shortest*3.4 || m.Path.Definition.IsTeleportation))
+                {
+                    var heading=lane%2==1 ? aim : _target;
+                    turns.Suggest(node,m,heading,lane%4!=2,(grind,stop,spin)=>Offer(node,m,grind,stop,spin:spin),steerCount);
+                    if (steerCount && near && node.Depth>0 && deltaTarget.Length<=m.Path.Full.Length &&
+                        _order.TerminalMaterialsSatisfied(node.Used.Add(m.Id))) AimStroke(node,m,deltaTarget);
+                }
+                if ((_lane.Count==1 || lane%4==1 || lane%7==0) &&
+                    (node.Depth<2 || m.Price<shortest*2.4 && lane%4==1) && node.Angle==_world.BaseAngle)
+                {
+                    var toward=lane%2==0 ? _target : aim;
+                    WaterChoices(node,m,toward,(arc,end,hold,draw)=>Offer(node,m,1,end,cut:arc,keep:hold,water:draw));
+                }
+                if (fresh && (frugal || m.Price<=shortest*2.8))
+                {
+                    // Move the whole downstream stroke by varying the grind
+                    // of its predecessor, including between fixed templates.
+                    var u=(float)random.NextDouble();
+                    Offer(node,m,u,p+m.Path.EndAtGrind(u));
+                }
+                foreach (var template in m.Path.Templates)
+                    Offer(node, m, template.Grind, p + template.Path.End);
+                if (eraser!=null && !m.Path.Definition.IsTeleportation && lane%3==1)
+                {
+                    var path=m.Path.Full;
+                    var limit=path.Length*m.Path.Definition.UngroundFraction;
+                    foreach (var k in m.WaterCuts)
+                    {
+                        var arc=path.ArcAt(k);
+                        if (arc>=limit-.006f) break;
+                        if (arc>.05f) Offer(node,m,1,p+path.Points[k],cut:arc,keep:true);
+                    }
+                }
+                var g = Project(m.Path, aim - p);
+                if (g > .001f && g < .999f) Offer(node, m, g, p + m.Path.EndAtGrind(g));
+                if (_request.AllowVortex)
+                {
+                    var bounds = m.Path.Full.Bounds.Translate(p);
+                    foreach (var portal in _world.Map.Vortexes)
+                    {
+                        if (!bounds.Overlaps(portal.ColliderBounds.Expand(_world.Physics.Radius))) continue;
+                        if (!m.Path.Definition.IsTeleportation && (node.Depth == 0 || lane % 3 != 2))
+                        {
+                            var path = m.Path.Full;
+                            var margin = portal.ColliderRadius + _world.Physics.Radius - .025f;
+                            var next = .03f;
+                            if (chained && (lane%2==1 || _lane.Count==1))
+                            {
+                                // Enter just inside the first/last contact, even
+                                // if an entire crossing lies between two samples.
+                                var center=portal.ColliderCenter-p-_world.Physics.Offset.Rotate(node.Angle);
+                                InsideDisk(path,center,margin,.012f,path.Length-.015f,cut =>
+                                {
+                                    Offer(node,m,1,portal.ExitCenter,portal,cut,keep:true);
+                                    if (arcs) Offer(node,m,1,p+path.AtDistance(cut),cut:cut,keep:true);
+                                    return false;
+                                });
+                            }
+                            for (int i=1; i<path.Points.Count-1; i++)
+                            {
+                                var cut = path.ArcAt(i);
+                                if (cut < next) continue;
+                                var entry = p + path.Points[i];
+                                if (entry.DistanceTo(portal.ColliderCenter) > margin) continue;
+                                var link=chained && (node.Depth==0 || m.Price <= shortest*2.2);
+                                next = cut + (link ? .32f : node.Depth == 0 ? .52f : 1.45f);
+                                var tail = path.End - path.Points[i];
+                                if (tail.Length < .05f) continue;
+                                // Take the jump and retain the suffix in one edge.
+                                // A bad entry point may lead to an excellent exit.
+                                if (link)
+                                {
+                                    Offer(node,m,1,portal.ExitCenter,portal,cut,keep:true);
+                                    if (arcs) Offer(node,m,1,entry,cut:cut,keep:true);
+                                }
+                                else
+                                {
+                                    if (controls) Offer(node,m,1,entry,cut:cut,keep:true);
+                                    Offer(node,m,1,portal.ExitCenter+tail,portal,cut);
+                                }
+                                if (!arcs) continue;
+                                foreach (var theta in BendAngles)
+                                    if (PredictArc(entry,portal,theta,out var stop,out var travel))
+                                        Offer(node,m,1,stop+tail,portal,cut,travel);
+                            }
+                        }
+                        g = Project(m.Path, portal.EntryCenter - p);
+                        if (g > .001f && g < .999f) Offer(node, m, g, p + m.Path.EndAtGrind(g));
+                    }
+                }
+            }
+        }
+
+        if (!wave.Started)
+        {
+            // Re-open the source only if a previous slice ended during expansion.
+            wave.Seen.Clear(); wave.History.Clear();
+            Expand(root);
+            wave.Started = true;
+        }
+        while (wave.Open.TryPeek(out var edge, out _))
+        {
+            Check();
+            stats.FrontierBytes = Math.Max(stats.FrontierBytes, wave.Open.Count * 200L + wave.Seen.Count * 96L);
+            var src = edge.Source;
+            var depth = src.Depth + (edge.Ingredient == null ? 0 : 1);
+            var paid = src.Cost + (edge.Ingredient?.Price ?? 0)+edge.Spin.Price;
+            if (Competitive(depth,paid) &&
+                (turns!=null || edge.KeepTail || src.Tail != null || signatures || _hasSwamp || !wave.Seen.TryGetValue(Cell(edge.End,1,src.Used), out var old) || old > Spent(paid,depth)))
+            {
+                var child = edge.Water.Distance>0 ? WaterStroke(edge) :
+                    edge.Carry!=0 ? ExtendQueue(edge) :
+                    edge.Spin.Salt!=null ? TurnAndAdvance(edge) :
+                    edge.Portal != null ? Bend(edge, edge.Portal) :
+                    edge.Cut > 0 ? AdvanceTail(edge) :
+                    edge.Ingredient != null ? Advance(src, edge.Ingredient, edge.Grind) : Pull(src, edge.End);
+                wave.Open.TryPop(out _, out _);
+                if (child != null) Expand(child);
+            }
+            else wave.Open.TryPop(out _, out _);
+        }
+    }
+}

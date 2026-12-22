@@ -1,6 +1,7 @@
 Local.props
 **/bin/
 **/obj/
+__pycache__/
 .vs/
 *.user
 *.log

@@ -6,5 +6,6 @@
   </PropertyGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="GeometryChecks" />
+    <InternalsVisibleTo Include="RouteAudit" />
   </ItemGroup>
 </Project>

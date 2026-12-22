@@ -140,6 +140,10 @@ public sealed class ObstaclePotential
     private readonly MapObstacleGrid _grid;
     private readonly int _winMinX, _winMinY, _winWidth, _winHeight;
     private readonly float[] _distance;
+    // Physical distance along the same predecessor chain. Paying the danger
+    // penalty every time a lane ranks a state can starve every later approach
+    // to a narrow passage after the first, expensive crossing succeeds.
+    private readonly float[] _motion;
 
     private ObstaclePotential(MapObstacleGrid grid, int winMinX, int winMinY, int winWidth, int winHeight)
     {
@@ -149,6 +153,8 @@ public sealed class ObstaclePotential
         _winWidth = winWidth;
         _winHeight = winHeight;
         _distance = new float[winWidth * winHeight];
+        _motion = new float[_distance.Length];
+        Array.Fill(_motion,float.PositiveInfinity);
         for (var i = 0; i < _distance.Length; i++) _distance[i] = float.PositiveInfinity;
     }
 
@@ -208,6 +214,7 @@ public sealed class ObstaclePotential
                 var lid = (ay - minY) * winWidth + (ax - minX);
                 if (float.IsInfinity(grid.Costs[gid]) || field._distance[lid] == 0 || grid.Centre(ax, ay).DistanceTo(point) > cell * 0.85f) continue;
                 field._distance[lid] = 0;
+                field._motion[lid] = 0;
                 queue.Push(lid, 0);
                 field.SeedCount++;
             }
@@ -292,6 +299,7 @@ public sealed class ObstaclePotential
                 var value = distance + step;
                 if (value >= dists[next]) continue;
                 dists[next] = value;
+                field._motion[next] = field._motion[current]+cell*(dx!=0 && dy!=0 ? 1.41421356f : 1);
                 queue.Push(next, value);
             }
 
@@ -303,7 +311,11 @@ public sealed class ObstaclePotential
                 if(px>=0&&py>=0&&px<winWidth&&py<winHeight)
                 {
                     var gid=(py+minY)*gridWidth+px+minX;var lid=py*winWidth+px;var value=distance+crystalCost;
-                    if(!float.IsInfinity(gridCosts[gid])&&value<dists[lid]){dists[lid]=value;queue.Push(lid,value);}
+                    if(!float.IsInfinity(gridCosts[gid])&&value<dists[lid]){
+                        dists[lid]=value;
+                        field._motion[lid]=field._motion[current]+crystalJump.Value.Length;
+                        queue.Push(lid,value);
+                    }
                 }
             }
 
@@ -325,6 +337,7 @@ public sealed class ObstaclePotential
                         var vlid = (vay - minY) * winWidth + (vax - minX);
                         if (jumpVal >= dists[vlid]) continue;
                         dists[vlid] = jumpVal;
+                        field._motion[vlid] = field._motion[current]+.8f;
                         queue.Push(vlid, jumpVal);
                     }
                 }
@@ -336,7 +349,9 @@ public sealed class ObstaclePotential
         return field;
     }
 
-    public float DistanceAt(Point2 point)
+    public float DistanceAt(Point2 point) => DistanceAt(point,1);
+
+    internal float DistanceAt(Point2 point,float risk)
     {
         if (!Complete) return float.PositiveInfinity;
         var cell = _grid.CellSize;
@@ -347,7 +362,13 @@ public sealed class ObstaclePotential
         {
             var lx = gx + dx; var ly = gy + dy;
             if (lx >= 0 && ly >= 0 && lx < _winWidth && ly < _winHeight)
-                best = Math.Min(best, _distance[ly * _winWidth + lx] + Centre(lx, ly).DistanceTo(point));
+            {
+                var id=ly*_winWidth+lx;
+                var cost=_distance[id];
+                if (risk<1 && float.IsFinite(cost))
+                    cost=_motion[id]+(cost-_motion[id])*risk;
+                best=Math.Min(best,cost+Centre(lx,ly).DistanceTo(point));
+            }
         }
         return best;
     }

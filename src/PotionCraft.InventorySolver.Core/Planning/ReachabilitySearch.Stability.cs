@@ -1,0 +1,290 @@
+using System;
+using System.Linq;
+using PotionCraftInventorySolver.Core.Simulation;
+using PotionCraftInventorySolver.Core.Model;
+
+namespace PotionCraftInventorySolver.Core.Planning;
+
+internal sealed partial class ReachabilitySearch
+{
+    // A slow-regeneration base carries contact phase errors into the next
+    // stroke. Allow a second native tick for a shifted crossing or exit.
+    internal static float HealthReserve(PhysicsSettings p) =>
+        p.ColdStirArc*Math.Abs(p.Strong)*(p.InstantRegeneration ? 1 : 2);
+
+    // Teleportation sets the position but does not reset a paid tail or
+    // a heading modified by earlier pours. Drop earlier controls only
+    // after landing with an empty queue and no previous salt rotations.
+    internal static int DriftStart(RecipePlan plan)
+    {
+        int start=0;
+        for (int i=0;i<plan.Steps.Count;i++)
+        {
+            var s=plan.Steps[i];
+            if (s.Action==RecipeAction.Salt) break;
+            if (s.Action==RecipeAction.Vortex && s.ExpectedRemainingPathLength is <=.00001f)
+                start=i+1;
+        }
+        return start;
+    }
+
+    // A finite stress screen, independent of the interval certificate. Use
+    // fixed-distance pours even when replay could automatically re-aim one.
+    internal static bool ToleratesDrift(SearchRequest request, RecipePlan plan, Func<bool> expired,
+        BrewingSimulator? simulator = null, Action? checkpoint = null,
+        Action<RecipeReplayResult>? rejected = null)
+    {
+        // Reserve health against contact-order drift.
+        // This is a candidate filter; an in-progress brew is never stopped here.
+        var reserve = HealthReserve(request.World.Physics);
+        if (plan.MinimumHealth <= reserve)
+        {
+            rejected?.Invoke(new RecipeReplayResult(false,default,0,plan.MinimumHealth,0,"Reserve"));
+            return false;
+        }
+        float low=plan.MinimumHealth;
+        bool Safe(RecipeReplayResult result)
+        {
+            low=Math.Min(low,result.MinimumHealth);
+            if (result.Success && result.Tier==plan.PredictedTier && result.MinimumHealth>reserve) return true;
+            rejected?.Invoke(result);
+            return false;
+        }
+        var steps = plan.Steps;
+        bool swamp=false;
+        if (request.World.Physics.UseTriggerUpdates && request.World.Physics.FixedDeltaTime>0 &&
+            steps.Any(s=>s.Action==RecipeAction.Ingredient && !s.IsTeleportation || s.Action==RecipeAction.Stir))
+        {
+            simulator ??= new BrewingSimulator(request.World.Map,request.World.Physics,
+                allowVortex:request.AllowVortex,useAtlas:false);
+            foreach (var hz in new[] {30,60,144,90,120,165})
+            foreach (var phase in new[] {0f,.35f,.7f})
+            {
+                if (expired()) return false;
+                bool TestFrame(BrewingSimulator probe,int fps)
+                {
+                    var result=RecipeReplay.Run(request,plan,simulator:probe,checkpoint:checkpoint,
+                        pulseDelta:(_,_)=>1f/fps,correctFinalPour:false);
+                    swamp|=probe.SwampFrames>0;
+                    return Safe(result);
+                }
+                if (!TestFrame(simulator.WithRenderCadence(hz,phase),hz) || expired() ||
+                    !TestFrame(simulator.WithSpoonFrames(hz,phase),hz)) return false;
+                // Keep the vortex time step consistent with the frame that
+                // supplies the spoon movement, including zero-tick frames.
+                int fast=hz switch { 30=>240,60=>360,90=>200,120=>300,_=>0 };
+                if (fast>0 && (expired() || !TestFrame(simulator.WithSpoonFrames(fast,phase),fast))) return false;
+            }
+        }
+        // A small position shift can remove a single clear frame between
+        // two bone patches. Probe a wider contact band on a separate
+        // simulator, especially at low FPS with several ticks per frame.
+        var physics=request.World.Physics;
+        if (simulator!=null && physics.UseTriggerUpdates && physics.InstantRegeneration &&
+            low<.14f && steps.Count>4)
+        {
+            float margin=Math.Min(.005f,.001f+.00016f*plan.IngredientCount);
+            foreach (int hz in new[] {30,60,144,240})
+            for (int phase=0;phase<5;phase++)
+            {
+                if (expired()) return false;
+                var probe=simulator.WithBoneMargin(hz,(phase+.25f)/5,margin);
+                var stressed=RecipeReplay.Run(request,plan,simulator:probe,checkpoint:checkpoint,
+                    pulseDelta:(_,_)=>1f/hz,pulseTiming:phase%2==0 ? PulseTiming.AfterCooling : PulseTiming.WithCooling,
+                    correctFinalPour:false);
+                if (!Safe(stressed)) return false;
+            }
+        }
+        var g = new float[steps.Count];
+        for (var trial = 0; trial < 6; trial++)
+        {
+            for (var i = 0; i < steps.Count; i++)
+            {
+                int mask = trial < 2 ? 0 : trial < 4 ? i : i >> 1;
+                g[i] = Math.Clamp(steps[i].GrindFraction + (((mask ^ trial) & 1) == 0 ? .0001f : -.0001f), 0, 1);
+            }
+            if (expired()) return false;
+            var result = RecipeReplay.Run(request, plan, g, simulator:simulator, checkpoint:checkpoint, correctFinalPour:false);
+            if (!Safe(result)) return false;
+        }
+        var bends = steps.Any(s => s.Action is RecipeAction.VortexArc or RecipeAction.Vortex);
+        if (bends)
+        {
+            foreach (int fps in new[] { 30, 60, 90, 120, 144, 165, 240 })
+            foreach (var timing in new[] {PulseTiming.WithCooling, PulseTiming.AfterCooling})
+            {
+                if (expired()) return false;
+                var moved = RecipeReplay.Run(request, plan, simulator:simulator, checkpoint:checkpoint,
+                    pulseDelta:(_,_) => 1f/fps, pulseTiming:timing, correctFinalPour:false);
+                if (!Safe(moved)) return false;
+            }
+        }
+        // A high refresh rate can change the very last cooling tick
+        // while an arc is still moving. Require a small positional margin
+        // at the actual final angle, including turns made before the stop.
+        bool hot=bends && steps.Any(s=>s.Action==RecipeAction.VortexArc);
+        if (hot && plan.PredictedTier==3 && steps[^1].ExpectedPosition is {} at)
+        {
+            var angle=steps[^1].ExpectedAngle;
+            if (request.World.Tiers.RawPower(at.DistanceTo(request.Target.Position)+.004f,
+                TierRules.DeltaAngle(angle,request.Target.Rotation))<1)
+            {
+                rejected?.Invoke(new RecipeReplayResult(false,at,angle,plan.MinimumHealth,0,"Collect"));
+                return false;
+            }
+        }
+        bool Sensitive(RecipeStep s) => s.Action is RecipeAction.Pour or RecipeAction.VortexArc ||
+            s.Action is RecipeAction.Stir or RecipeAction.Ingredient && !s.StirToEnd && !s.QueueOnly;
+        RecipeStep Shift(RecipeStep s, float delta) => new RecipeStep(s.IngredientId,s.Name,s.GrindFraction,s.Instruction,
+            s.ExpectedPosition,s.Action,s.ExpectedAngle,Math.Max(0,s.TravelDistance+delta),s.StirToEnd,
+            s.MinimumGrind,s.IsTeleportation,s.Amount,s.TargetHeat,s.ExpectedRemainingPathLength,s.GrindInterval,
+            s.PositionTolerance,s.AdaptiveStir,s.QueueOnly);
+        bool fragileHealth=request.World.Physics.UseTriggerUpdates &&
+            !request.World.Physics.InstantRegeneration && low<.20f;
+        if (swamp || fragileHealth || steps.Any(Sensitive))
+        {
+            var altered = steps.ToArray();
+            // Every queued grind can shorten the available stroke while
+            // every partial stir consumes more of it. A random joint draw
+            // rarely reaches this corner, even after hundreds of replays.
+            if (steps.Any(s=>s.Action is RecipeAction.Ingredient or RecipeAction.Stir &&
+                !s.QueueOnly && !s.StirToEnd && !s.IsTeleportation))
+            {
+                for (int i=0;i<steps.Count;i++)
+                {
+                    var step=steps[i];
+                    g[i]=Math.Max(0,step.GrindFraction-.0001f);
+                    if (step.Action is RecipeAction.Ingredient or RecipeAction.Stir &&
+                        !step.StirToEnd && !step.QueueOnly && !step.IsTeleportation)
+                        altered[i]=Shift(step,.0005f);
+                }
+                if (expired()) return false;
+                var shortQueue=new RecipePlan(plan.SnapshotSequence,plan.TargetId,altered,plan.Consumption,plan.PredictedTier);
+                if (!Safe(RecipeReplay.Run(request,shortQueue,g,simulator:simulator,
+                    checkpoint:checkpoint,correctFinalPour:false))) return false;
+            }
+            bool Test(int fps, PulseTiming timing, int seed, BrewingSimulator? probe=null)
+            {
+                var other = new RecipePlan(plan.SnapshotSequence,plan.TargetId,altered,plan.Consumption,plan.PredictedTier);
+                var result = RecipeReplay.Run(request,other,g,simulator:probe ?? simulator,checkpoint:checkpoint,
+                    pulseTiming:timing,correctFinalPour:false,
+                    pulseDelta:!bends ? null : (step,frame) =>
+                        (1 + .16f * MathF.Sin(step*3.31f+frame*1.61f+seed)) / fps);
+                if (!Safe(result)) return false;
+                if (probe==null || plan.PredictedTier!=3) return true;
+                var allowance=swamp ? .006f : .002f;
+                if (request.World.Tiers.RawPower(result.Position.DistanceTo(request.Target.Position)+allowance,
+                    TierRules.DeltaAngle(result.Angle,request.Target.Rotation))>=1) return true;
+                rejected?.Invoke(new RecipeReplayResult(false,result.Position,result.Angle,result.MinimumHealth,0,"Collect"));
+                return false;
+            }
+            var rand = new Random(152401);
+            int ordinary=bends || plan.SaltGrains>0 ? 32 : 8;
+            // Changing the input phase can move the exact point where a
+            // swamp starts deleting path. Perturb it jointly with the grind
+            // and travel controls. The audit uses a separate random stream.
+            int frames=swamp ? 192 : fragileHealth ? 96 : hot && request.World.Physics.UseTriggerUpdates ? 24 : 0;
+            if (frames!=0) simulator??=new BrewingSimulator(request.World.Map,request.World.Physics,
+                allowVortex:request.AllowVortex,useAtlas:false);
+            for (int k=0; k<ordinary+frames; k++)
+            {
+                if (expired()) return false;
+                for (int i=0; i<steps.Count; ++i)
+                {
+                    var s = steps[i];
+                    g[i] = Math.Clamp(s.GrindFraction + (float)(rand.NextDouble()*2-1)*.0001f,0,1);
+                    if (Sensitive(s))
+                        altered[i] = Shift(s,(k<2 ? 2*k-1 : (float)(rand.NextDouble()*2-1))*.0005f);
+                }
+                var timing=k%2==0 ? PulseTiming.AfterCooling : PulseTiming.WithCooling;
+                if (k<ordinary)
+                {
+                    if (!Test((k%3) switch { 0=>30, 1=>144, _=>240 },timing,k)) return false;
+                }
+                else
+                {
+                    var hz=(k%9) switch { 0=>30,1=>60,2=>90,3=>120,4=>144,5=>165,6=>240,7=>360,_=>rand.Next(30,361) };
+                    if (hot && !swamp && !fragileHealth)
+                        hz=(k%6) switch { 0=>30,1=>144,2=>210,3=>260,4=>300,_=>360 };
+                    var phase=(k*.618034f)%1;
+                    if (!Test(hz,timing,k,simulator!.WithSpoonFrames(hz,phase))) return false;
+                }
+            }
+            if (bends || plan.SaltGrains > 0)
+            {
+                for (int i=0; i<steps.Count; ++i) { g[i] = steps[i].GrindFraction; altered[i] = steps[i]; }
+                for (int i=0; i<steps.Count; ++i)
+                {
+                    if (!Sensitive(steps[i])) continue;
+                    foreach (float delta in new[] {-.0005f,.0005f})
+                    {
+                        if (expired()) return false;
+                        altered[i] = Shift(steps[i],delta);
+                        var input = new RecipePlan(plan.SnapshotSequence,plan.TargetId,altered,plan.Consumption,plan.PredictedTier);
+                        var replay = RecipeReplay.Run(request,input,simulator:simulator,checkpoint:checkpoint,correctFinalPour:false);
+                        if (!Safe(replay)) return false;
+                    }
+                    altered[i] = steps[i];
+                }
+            }
+        }
+        // Opposite local errors can cancel in the all-positive test. Near
+        // a grade boundary, measure the response of each input in isolation,
+        // then align the errors along several axes and replay those corners.
+        var end = steps[^1];
+        var longTail=steps.Count>14 && (steps.Count(s=>s.Action==RecipeAction.Salt)>=4 ||
+            steps.Any(s=>s.Action==RecipeAction.Vortex && s.ExpectedRemainingPathLength is >.0001f));
+        if (end.ExpectedPosition is { } center && plan.PredictedTier==3 &&
+            (longTail || request.World.Tiers.RawPower(center.DistanceTo(request.Target.Position)+.016f,
+                TierRules.DeltaAngle(end.ExpectedAngle,request.Target.Rotation))<1))
+        {
+            var changes=new Point2[steps.Count];
+            var distances=new Point2[steps.Count];
+            var altered=steps.ToArray();
+            var variant=new RecipePlan(plan.SnapshotSequence,plan.TargetId,altered,plan.Consumption,plan.PredictedTier);
+            for (int i=0;i<steps.Count;i++) g[i]=steps[i].GrindFraction;
+            RecipeReplayResult Run(bool modify) => RecipeReplay.Run(request,modify ?
+                    new RecipePlan(plan.SnapshotSequence,plan.TargetId,altered,plan.Consumption,plan.PredictedTier) : variant,
+                    g,simulator:simulator,checkpoint:checkpoint,correctFinalPour:false);
+            var nominal=Run(false);
+            if (!Safe(nominal)) return false;
+            int start=DriftStart(plan);
+            for (int i=start;i<steps.Count;i++)
+            {
+                if (expired()) return false;
+                var step=steps[i];
+                if (step.Action==RecipeAction.Ingredient)
+                {
+                    var sign=step.GrindFraction>=.5f ? -1 : 1;
+                    g[i]=step.GrindFraction+sign*.0001f;
+                    var shifted=Run(false);
+                    g[i]=step.GrindFraction;
+                    if (!Safe(shifted)) return false;
+                    changes[i]=(shifted.Position-nominal.Position)*sign;
+                }
+                if (Sensitive(step))
+                {
+                    altered[i]=Shift(step,.0005f);
+                    var shifted=Run(true);
+                    altered[i]=step;
+                    if (!Safe(shifted)) return false;
+                    distances[i]=shifted.Position-nominal.Position;
+                }
+            }
+            for (int k=0;k<8;k++)
+            {
+                if (expired()) return false;
+                var d=new Point2(1,0).Rotate(k*45);
+                for (int i=start;i<steps.Count;i++)
+                {
+                    if (steps[i].Action==RecipeAction.Ingredient)
+                        g[i]=Math.Clamp(steps[i].GrindFraction+Math.Sign(Point2.Dot(d,changes[i]))*.0001f,0,1);
+                    if (Sensitive(steps[i]))
+                        altered[i]=Shift(steps[i],Math.Sign(Point2.Dot(d,distances[i]))*.0005f);
+                }
+                if (!Safe(Run(true))) return false;
+            }
+        }
+        return true;
+    }
+}

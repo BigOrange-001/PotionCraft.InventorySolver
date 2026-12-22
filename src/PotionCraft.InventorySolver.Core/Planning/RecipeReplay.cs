@@ -27,7 +27,7 @@ public static class RecipeReplay
         IList<RecipeStep>? trace = null, Action? checkpoint = null, Point2? nominalStart = null,
         Action<int, Point2, float, float, float>? observe = null,
         Func<int, int, float>? pulseDelta = null, PulseTiming pulseTiming = PulseTiming.WithCooling,
-        Action<float, PendingSegment[]>? onCollect = null)
+        Action<float, PendingSegment[]>? onCollect = null, bool correctFinalPour = true,bool followArcMarkers=true)
     {
         var profiles = capturedProfiles ?? MakeProfiles(request);
         request = CustomerBonuses.Apply(request);
@@ -114,26 +114,11 @@ public static class RecipeReplay
                     if (distance > segment.Path.Length + 0.0001f) return Fail();
                     var prefix = s.StirToEnd ? segment.Path : segment.Path.Prefix(distance);
                     travel = prefix.Length;
-                    if (simulator.IsContactFree(position, prefix.Bounds, angle))
-                    {
-                        var moved = simulator.MoveContactFree(prefix.Length, health);
-                        if (!moved.Success) return Fail(moved.Reason); position += prefix.End; health = moved.Health; minimum = Math.Min(minimum, moved.Minimum);
-                    }
-                    else if (request.World.Physics.ColdStirArc > 0 || request.World.Physics.SwampPathDeletion > 0)
-                    {
-                        // Sample the trigger before a frame and delete the lost arc only once.
-                        var moved = simulator.StirPhysical(position, prefix, angle, health, checkpoint);
-                        minimum = Math.Min(minimum, moved.Minimum);
-                        position = moved.EndPosition;
-                        health = moved.Health;
-                        if (!moved.Success) return Fail(moved.Reason);
-                    }
-                    else for (var i = 1; i < prefix.Points.Count; i++)
-                    {
-                        if ((i & 31) == 0) checkpoint?.Invoke();
-                        var moved = simulator.StirSegment(position, prefix.Points[i] - prefix.Points[i - 1], angle, health);
-                        if (!moved.Success) return Fail(moved.Reason); position = moved.EndPosition; health = moved.Health; minimum = Math.Min(minimum, moved.Minimum);
-                    }
+                    var moved = Stir(request.World.Physics, simulator, position, prefix, angle, health, checkpoint);
+                    minimum = Math.Min(minimum, moved.Minimum);
+                    position = moved.EndPosition;
+                    health = moved.Health;
+                    if (!moved.Success) return Fail(moved.Reason);
                     var tail = s.StirToEnd ? Polyline.Empty : segment.Path.TailRelative(distance);
                     if (tail.Length > 0.0001f) pending.Insert(0, new PendingSegment(tail, false));
                 }
@@ -149,7 +134,7 @@ public static class RecipeReplay
                     fraction = Math.Min(1, s.TravelDistance / actualTotal);
                 var end = position + (basePosition - position) * fraction;
                 var last = index + 1 == (compound == null ? plan.Steps.Count - 1 : nextCollect) && plan.Steps[index + 1].Action == RecipeAction.Collect;
-                if (last && total > 1e-6f && actualTotal > 1e-6f && Math.Abs(TierRules.DeltaAngle(angle, request.World.BaseAngle)) < 0.00001f)
+                if (correctFinalPour && last && total > 1e-6f && actualTotal > 1e-6f && Math.Abs(TierRules.DeltaAngle(angle, request.World.BaseAngle)) < 0.00001f)
                 {
                     var delta = basePosition - nominalPosition;
                     var f = Math.Max(0, Math.Min(1, Point2.Dot(target.Position - nominalPosition, delta) / Point2.Dot(delta, delta)));
@@ -173,10 +158,30 @@ public static class RecipeReplay
             else if (s.Action == RecipeAction.Salt)
             {
                 var salts = request.World.Salts;
-                if (!request.AllowRotationSalts || constraints.ForbidsSalts || s.Amount <= 0 ||
-                    s.IngredientId != salts.SunId && s.IngredientId != salts.MoonId ||
+                if (constraints.ForbidsSalts || s.Amount <= 0 ||
                     !stock.TryGetValue(s.IngredientId, out var count) || count < s.Amount) return Fail();
                 stock[s.IngredientId] = count - s.Amount;
+                var extra=request.World.ExtraSalts;
+                if (extra!=null && s.IngredientId==extra.LifeId)
+                {
+                    health=extra.Refill(health,s.Amount);
+                    Record();
+                    nominalPosition=s.ExpectedPosition ?? position;
+                    continue;
+                }
+                if (extra!=null && s.IngredientId==extra.VoidId)
+                {
+                    // The experiment only erases the entire final ordinary
+                    // hint. Keep crystal and partial-erasure semantics separate.
+                    if (pending.Count!=1 || pending[0].IsTeleportation ||
+                        s.Amount*extra.Erasure<pending[0].Path.Length-.00001f) return Fail("Void remainder");
+                    pending.Clear();
+                    Record();
+                    nominalPosition=s.ExpectedPosition ?? position;
+                    continue;
+                }
+                if (!request.AllowRotationSalts || s.IngredientId!=salts.SunId && s.IngredientId!=salts.MoonId)
+                    return Fail();
                 var delta = s.Amount * (s.IngredientId == request.World.Salts.SunId ? request.World.Salts.SunDeltaDegrees : request.World.Salts.MoonDeltaDegrees);
                 var moved = simulator.RotateInPlace(position, angle, delta, health);
                 if (!moved.Success) return Fail(moved.Reason); health = moved.Health; minimum = Math.Min(minimum, moved.Minimum); angle += delta;
@@ -186,8 +191,20 @@ public static class RecipeReplay
             {
                 var vortex = simulator.TouchingVortex(position, angle, extraClearance: 0);
                 if (!request.AllowVortex || vortex == null || "vortex:" + vortex.Id != s.IngredientId) return Fail();
-                var moved = simulator.SimulateVortex(vortex, position, angle, health, s.TargetHeat, out _);
+                var moved = simulator.SimulateVortex(vortex, position, angle, health, s.TargetHeat, out _,
+                    pulseDelta==null ? null : frame=>pulseDelta(index,frame),checkpoint);
                 if (!moved.Success) return Fail(moved.Reason); health = moved.Health; minimum = Math.Min(minimum, moved.Minimum); position = vortex.ExitCenter;
+            }
+            else if (s.Action == RecipeAction.VortexArc)
+            {
+                var v = simulator.TouchingVortex(position, angle, 0);
+                if (!request.AllowVortex || v == null || "vortex:" + v.Id != s.IngredientId) return Fail("Arc entry");
+                var moved = simulator.FollowArc(v, position, angle, health, s.TravelDistance,
+                    pulseDelta == null ? null : frame => pulseDelta(index,frame), checkpoint,
+                    coolBeforeMotion: pulseTiming == PulseTiming.WithCooling,
+                    marker:followArcMarkers ? s.ExpectedPosition : null);
+                if (!moved.Success) return Fail(moved.Reason);
+                position = moved.EndPosition; health = moved.Health; minimum = Math.Min(minimum,moved.Minimum);
             }
             else if (s.Action == RecipeAction.VortexPulse)
             {
@@ -232,6 +249,30 @@ public static class RecipeReplay
     }
 
     private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<WorldSnapshot,Dictionary<string,IngredientPathProfile>> ProfileMaps=new();
+    // Both incremental expansion and the final replay use exactly the same stroke.
+    internal static StirResult Stir(PhysicsSettings physics, BrewingSimulator simulator, Point2 start,
+        Polyline path, float angle, float health, Action? checkpoint)
+    {
+        if (simulator.IsContactFree(start, path.Bounds, angle))
+        {
+            var free = simulator.MoveContactFree(path.Length, health);
+            return new StirResult(free.Success, start + path.End, free.Health, free.Minimum, free.Reason);
+        }
+        if (physics.ColdStirArc > 0 || physics.SwampPathDeletion > 0)
+            return simulator.StirPhysical(start, path, angle, health, checkpoint);
+        var minimum = health;
+        for (var i = 1; i < path.Points.Count; i++)
+        {
+            if ((i & 31) == 0) checkpoint?.Invoke();
+            var moved = simulator.StirSegment(start, path.Points[i] - path.Points[i - 1], angle, health);
+            if (!moved.Success) return moved;
+            start = moved.EndPosition;
+            health = moved.Health;
+            minimum = Math.Min(minimum, moved.Minimum);
+        }
+        return new StirResult(true, start, health, minimum);
+    }
+
     private static Dictionary<string,IngredientPathProfile> MakeProfiles(SearchRequest request)=>ProfileMaps.GetValue(request.World,BuildProfiles);
     private static Dictionary<string, IngredientPathProfile> BuildProfiles(WorldSnapshot world)
     {

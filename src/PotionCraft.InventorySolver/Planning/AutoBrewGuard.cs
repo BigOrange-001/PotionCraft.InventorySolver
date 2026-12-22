@@ -65,7 +65,7 @@ internal sealed class AutoBrewGuard
     {
         if (completed <= 0 || completed >= _plan.Steps.Count || brew.Motion == null || !(brew.Health > 0)) return false;
         var last = _plan.Steps[completed - 1];
-        if (last.Action != RecipeAction.Vortex && last.Action != RecipeAction.VortexPulse) return false;
+        if (last.Action != RecipeAction.Vortex && last.Action != RecipeAction.VortexPulse && last.Action != RecipeAction.VortexArc) return false;
         var next = _plan.Steps[completed];
         if (next.Action == RecipeAction.Collect)
             return brew.Motion.InVortex || next.IngredientId != "effect:" + brew.TouchingEffectId || brew.LiveTier != Tier(next);

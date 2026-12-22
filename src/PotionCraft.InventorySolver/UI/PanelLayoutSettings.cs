@@ -57,7 +57,7 @@ internal sealed class PanelLayoutSettings
             }
             migrated.Value = true;
         }
-        _expanded = config.Bind("LayoutV2", "ExpandedMode", PanelMode.Compact, "Last expanded view: Full or Compact. F8 folds/restores it.");
+        _expanded = config.Bind("LayoutV2", "ExpandedMode", PanelMode.Compact, "Last expanded view: Full or Compact.");
         var fullMigrated = config.Bind("LayoutV4", "HorizontalFullDefaultApplied", false, "Move the old untouched full-panel default below the map. Preserve custom drag coordinates.");
         if (!fullMigrated.Value)
         {
