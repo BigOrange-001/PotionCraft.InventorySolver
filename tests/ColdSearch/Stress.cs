@@ -100,8 +100,13 @@ internal static class Stress
             Check("spoon"+hz,plan,hz,alternate:simulator.WithSpoonFrames(hz,phase));
         }
 
+        foreach (int hz in new[]{200,240,300,360})
+        foreach (float phase in new[]{0f,.35f,.7f})
+            Check("spoon"+hz,plan,hz,alternate:simulator.WithSpoonFrames(hz,phase));
+
         // Independent random stream and timings, no lane can read the test outcomes.
         var timingRandom=new Random(809311);
+        var fastRandom=new Random(791992);
         for (int j = 0; j < samples; ++j)
         {
             foreach (var i in active) grinds[i] = Math.Clamp(steps[i].GrindFraction +
@@ -114,6 +119,12 @@ internal static class Stress
             var hz2=new[]{30,60,90,120,144,165}[j%6];
             Check("combinedSpoon",mixed,hz2,j%12<6 ? PulseTiming.AfterCooling : PulseTiming.WithCooling,
                 (_,_) => (.86f+.28f*timingRandom.NextSingle())/hz2,simulator.WithSpoonFrames(hz2,timingRandom.NextSingle()));
+            if (j%3==0)
+            {
+                int fast=new[]{210,240,260,300,360}[(j/3)%5];
+                Check("fastSpoon",mixed,fast,(j/3)%2==0 ? PulseTiming.AfterCooling : PulseTiming.WithCooling,
+                    (_,_) => (.86f+.28f*fastRandom.NextSingle())/fast,simulator.WithSpoonFrames(fast,fastRandom.NextSingle()));
+            }
         }
         return new {
             cost = plan.MaterialCost?.Added, count = plan.IngredientCount, salt = plan.SaltGrains,

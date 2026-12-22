@@ -92,8 +92,11 @@ public sealed partial class BrewingSimulator
         var offset = _settings.Offset.Rotate(angle);
         var deletion = _settings.SwampPathDeletion;
         var ratio = _settings.SwampSpeed / (1 - deletion);
-        var ticksPerFrame=_spoonFrames ? Math.Max(1,1/(_renderHz*dt)) : 1;
+        var ticksPerFrame=_spoonFrames ? 1/(_renderHz*dt) : 1;
+        if (ticksPerFrame<=0 || !float.IsFinite(ticksPerFrame))
+            throw new ArgumentOutOfRangeException(nameof(fixedDeltaTime));
         var maxStep = tick * Math.Max(1, ratio)*MathF.Ceiling(ticksPerFrame)*1.2f;
+        if (ticksPerFrame<1) maxStep=Math.Max(maxStep,tick*Math.Max(1,ratio)*2);
         var guard = _settings.Radius + _settings.Clearance;
         var reach = _settings.Radius + Math.Max(_settings.Clearance, _settings.BoxSkin);
         var origin = path.Points[0];
@@ -144,6 +147,15 @@ public sealed partial class BrewingSimulator
             var left = path.Length - cursor;
             var inputTicks=_spoonFrames ? Math.Min(ticksPerFrame,EdgeTicks(center,_brakeAtWalls)) : 1;
             queued = Math.Min(left, queued + tick*inputTicks * (swamp ? ratio : 1));
+            // Above the physics frequency there can be Update calls with
+            // no FixedUpdate. These enqueue input but cannot advance a path
+            // or sample contact. Only the driver's final residue may flush.
+            if (ticks==0 && (queued>.001f || left>.00101f))
+            {
+                if (fraction+ticksPerFrame==fraction)
+                    throw new InvalidOperationException("render cadence cannot advance physics");
+                continue;
+            }
             var consumed=0f;
             for (int k=0;k<ticks && queued>.001f;k++)
             {

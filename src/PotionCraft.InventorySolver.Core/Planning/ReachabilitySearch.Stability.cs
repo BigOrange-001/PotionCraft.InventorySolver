@@ -52,6 +52,8 @@ internal sealed partial class ReachabilitySearch
                 }
                 if (!TestFrame(simulator.WithRenderCadence(hz,phase)) || expired() ||
                     !TestFrame(simulator.WithSpoonFrames(hz,phase))) return false;
+                if ((hz==30 || hz==60) && (expired() ||
+                    !TestFrame(simulator.WithSpoonFrames(hz==30 ? 240 : 360,phase)))) return false;
             }
         }
         var g = new float[steps.Count];
@@ -129,7 +131,7 @@ internal sealed partial class ReachabilitySearch
                 }
                 else
                 {
-                    var hz=(k%8) switch { 0=>30,1=>60,2=>90,3=>120,4=>144,5=>165,_=>rand.Next(30,196) };
+                    var hz=(k%9) switch { 0=>30,1=>60,2=>90,3=>120,4=>144,5=>165,6=>240,7=>360,_=>rand.Next(30,361) };
                     var phase=(k*.618034f)%1;
                     if (!Test(hz,timing,k,simulator!.WithSpoonFrames(hz,phase))) return false;
                 }

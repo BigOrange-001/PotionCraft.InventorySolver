@@ -623,10 +623,18 @@ Check(Probe(Make(new[]{east}, new(10,0), portals:new[]{portal}), 1)?.Plan.UsesVo
     });
     Check(Math.Abs(firstStep-4f/30*(1-MathF.Pow(.9f,6)))<.00001f,
         "one spoon input is drained by six fixed ticks before the first render");
+    float firstMove=-1;
+    var quick=sim.WithSpoonFrames(400).StirPhysical(new(-1,3),stroke,0,1,observe:(arc,_,_)=>
+    {
+        if (firstMove<0) firstMove=arc;
+    });
+    Check(quick.Success && Math.Abs(firstMove-.002f)<.0000001f &&
+        quick.EndPosition.DistanceTo(new(4,3))<.00001f,
+        "two render inputs queue before the first physics tick at 400 Hz");
     Check(!batch.Success,"the driver cannot assume a regeneration frame in a narrow gap");
     Check(sim.SpoonScale(new(-1,0),0,1f/30)==1 && sim.SpoonScale(new(-.2f,0),0,1f/30)<.16f,
         "precision is localized to the approach to the bone wall");
-    foreach (var rate in new[]{30,60,90,120,144,165,200})
+    foreach (var rate in new[]{30,60,90,120,144,165,200,210,240,300,360})
     foreach (var phase in new[]{0f,.35f,.7f})
     {
         var clean=sim.WithSpoonFrames(rate,phase).StirPhysical(new(-1,3),stroke,0,1);
