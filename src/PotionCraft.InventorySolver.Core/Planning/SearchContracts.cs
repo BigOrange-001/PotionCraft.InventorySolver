@@ -229,6 +229,11 @@ public sealed class SearchDiagnostics
     public int DoseTests { get; internal set; }
     public int DoseReplays { get; internal set; }
     public int DoseWins { get; internal set; }
+    public int GateTests { get; internal set; }
+    public int GateArrivals { get; internal set; }
+    public int GateWins { get; internal set; }
+    public int GateSurvivals { get; internal set; }
+    public int GateLandings { get; internal set; }
     public int BalanceTests { get; internal set; }
     public int BalanceWins { get; internal set; }
     public int RecastTests { get; internal set; }
@@ -308,6 +313,11 @@ public sealed class SearchDiagnostics
         DoseTests+=other.DoseTests;
         DoseReplays+=other.DoseReplays;
         DoseWins+=other.DoseWins;
+        GateTests+=other.GateTests;
+        GateArrivals+=other.GateArrivals;
+        GateWins+=other.GateWins;
+        GateSurvivals+=other.GateSurvivals;
+        GateLandings+=other.GateLandings;
         BalanceTests+=other.BalanceTests;
         BalanceWins+=other.BalanceWins;
         RecastTests+=other.RecastTests;
