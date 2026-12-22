@@ -18,7 +18,14 @@ internal sealed class IngredientUsage : IReadOnlyDictionary<string,int>
         var reserve=new int[_ids.Length];Array.Fill(reserve,SharedParetoPool.MaxCount);_added=new PackedInventory(reserve);
     }
     private IngredientUsage(IngredientUsage source,int slot)
-    {_ids=source._ids;_initial=source._initial;_slots=source._slots;_added=source._added.Take(slot);Count=source.Count+(source.Value(slot)==0?1:0);}
+    {
+        _ids=source._ids;_initial=source._initial;_slots=source._slots;_added=source._added.Take(slot);
+        Count=source.Count+(source.Value(slot)==0?1:0);
+        AddedKinds=source.AddedKinds+(source._added[slot]==SharedParetoPool.MaxCount?1:0);
+    }
+    // Order checks include materials already in the cauldron. Ranking
+    // compares only the additions made by the proposed route.
+    internal int AddedKinds { get; }
     public IngredientUsage Add(string id)=>new IngredientUsage(this,_slots[id]);
     private int Value(int slot)=>_initial[slot]+SharedParetoPool.MaxCount-_added[slot];
     public int Count{get;}

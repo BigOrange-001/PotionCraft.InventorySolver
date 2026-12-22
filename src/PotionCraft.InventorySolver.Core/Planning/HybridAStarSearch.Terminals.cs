@@ -183,7 +183,8 @@ public sealed partial class HybridAStarSearch
             if (previous.Plan.PredictedTier != tier) continue;
             count++; worst = previous;
             if (previous.Plan.IngredientCount == node.Cost && previous.Plan.SaltGrains == node.SaltGrains &&
-                (previous.Plan.MaterialCost?.Added ?? double.PositiveInfinity) <= node.RawCost + 1e-8 &&
+                (previous.Plan.RankedCost < node.RawCost ||
+                    previous.Plan.RankedCost == node.RawCost && previous.Plan.IngredientKinds <= node.Used.AddedKinds) &&
                 previous.Plan.Steps.Count == node.Steps.Count + 1 && previous.Position.DistanceTo(node.Position) < 0.0001f &&
                 Math.Abs(TierRules.DeltaAngle(previous.Angle, node.Angle)) < 0.01f && previous.Plan.MinimumHealth >= node.Minimum &&
                 _certified.TryGetValue(previous, out var certifiedPrevious) && certifiedPrevious.Plan.GrindCertificate?.HasNarrowStep == false) return;
@@ -196,14 +197,13 @@ public sealed partial class HybridAStarSearch
             worst != null && _certified.TryGetValue(worst, out var certifiedWorst) && certifiedWorst.Plan.GrindCertificate?.HasNarrowStep == true;
         if (!allowWiderAlternative && count >= 4 && worst != null && BoundCost(node) >
             (_optimization == OptimizationMode.CountFirst ? worst.Plan.IngredientCount : worst.Plan.MaterialCost?.Added ?? worst.Plan.IngredientCount)) return;
-        if (_optimization == OptimizationMode.CostFirst && !allowWiderAlternative && count >= 4 && worst?.Plan.MaterialCost is { } prices &&
-            node.RawCost == prices.Added && node.ProtectedCost >= prices.ProtectionAdded && node.Cost >= worst.Plan.IngredientCount &&
-            node.SaltGrains >= worst.Plan.SaltGrains && node.Distance > worst.Plan.TravelDistance + 0.0001f && (tier != 3 || power <= worst.Power)) return;
-        if (_optimization == OptimizationMode.CountFirst && !allowWiderAlternative && count >= 4 && worst != null && (node.Cost > worst.Plan.IngredientCount ||
-            node.Cost == worst.Plan.IngredientCount && node.RawCost > (worst.Plan.MaterialCost?.Added ?? double.PositiveInfinity) + 1e-8 ||
-            node.Cost == worst.Plan.IngredientCount && Math.Abs(node.RawCost - (worst.Plan.MaterialCost?.Added ?? node.RawCost)) <= 1e-8 && node.SaltGrains > worst.Plan.SaltGrains ||
-            node.Cost == worst.Plan.IngredientCount && Math.Abs(node.RawCost - (worst.Plan.MaterialCost?.Added ?? node.RawCost)) <= 1e-8 && node.SaltGrains == worst.Plan.SaltGrains && node.Distance > worst.Plan.TravelDistance + 0.0001f &&
-                (tier != 3 || power <= worst.Power))) return;
+        if (!allowWiderAlternative && count >= 4 && worst?.Plan.MaterialCost is { Complete: true } prices)
+        {
+            if (node.RawCost == prices.Added && node.Cost > worst.Plan.IngredientCount) return;
+            if (node.Cost == worst.Plan.IngredientCount && node.RawCost > prices.Added + 1e-8) return;
+            if (node.Cost == worst.Plan.IngredientCount && node.RawCost == prices.Added &&
+                node.Used.AddedKinds > worst.Plan.IngredientKinds) return;
+        }
         var steps = new List<RecipeStep>(node.Steps);
         if (steps.Count > 0)
         {
@@ -237,15 +237,6 @@ public sealed partial class HybridAStarSearch
         {
             var ca = _certified.TryGetValue(a, out var certifiedA) ? certifiedA : a;
             var cb = _certified.TryGetValue(b, out var certifiedB) ? certifiedB : b;
-            if (ca.Plan.GrindCertificate == null && cb.Plan.GrindCertificate == null &&
-                ca.Plan.PredictedTier == cb.Plan.PredictedTier && ca.Plan.MeetsOrder == cb.Plan.MeetsOrder &&
-                (ca.Plan.MaterialCost?.Complete != true || cb.Plan.MaterialCost?.Complete != true ||
-                 Math.Abs(ca.Plan.MaterialCost.Added-cb.Plan.MaterialCost.Added)<0.000001) &&
-                Math.Abs(CandidateVerification.PrimaryCost(ca.Plan) - CandidateVerification.PrimaryCost(cb.Plan)) < 0.00001)
-            {
-                var hardStops = InteriorStops(ca.Plan).CompareTo(InteriorStops(cb.Plan));
-                if (hardStops != 0) return hardStops;
-            }
             return CandidateVerification.Compare(ca, cb);
         });
         // Reserve native-verification alternatives at every reachable tier. A near-threshold
@@ -268,8 +259,6 @@ public sealed partial class HybridAStarSearch
     }
 
     private static bool DirectExecution(RecipePlan plan) => DirectExecution(plan.Steps);
-    private static int InteriorStops(RecipePlan plan) => plan.Steps.Count(s => s.Action == RecipeAction.Ingredient &&
-        !s.MinimumGrind && s.GrindFraction > 0 && s.GrindFraction < 1);
     private static bool DirectExecution(IEnumerable<RecipeStep> steps)
     {
         var stopped = false;

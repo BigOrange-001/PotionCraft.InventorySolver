@@ -437,11 +437,7 @@ public static partial class CompoundPlanner
             frontier.Cursor = (index + 1) % ranked.Length;
             if (results.Count >= 32 + round * 16) break;
         }
-        results.Sort((a, b) => {
-            var cost = Nullable.Compare(a.Plan.MaterialCost?.Added, b.Plan.MaterialCost?.Added);
-            return spec.Auto && request.Optimization == OptimizationMode.CostFirst && cost != 0
-                ? cost : CandidateVerification.Compare(a, b);
-        });
+        results.Sort(CandidateVerification.Compare);
         return results.Count == 0 ? Finish(SolverStatus.BudgetExhausted, "未找到完整多效方案，可继续扩大搜索。") :
             Finish(SolverStatus.OrderPlanReady, $"多效首解 {firstMs} ms，候选宽度 {width}，按顺序收效并等待冷却。");
     }
