@@ -226,6 +226,9 @@ public sealed class SearchDiagnostics
     public int TripleWins { get; internal set; }
     public int TripleChains { get; internal set; }
     public int ChainWins { get; internal set; }
+    public int DoseTests { get; internal set; }
+    public int DoseReplays { get; internal set; }
+    public int DoseWins { get; internal set; }
     public int BalanceTests { get; internal set; }
     public int BalanceWins { get; internal set; }
     public int RecastTests { get; internal set; }
@@ -302,6 +305,9 @@ public sealed class SearchDiagnostics
         TripleWins+=other.TripleWins;
         TripleChains+=other.TripleChains;
         ChainWins+=other.ChainWins;
+        DoseTests+=other.DoseTests;
+        DoseReplays+=other.DoseReplays;
+        DoseWins+=other.DoseWins;
         BalanceTests+=other.BalanceTests;
         BalanceWins+=other.BalanceWins;
         RecastTests+=other.RecastTests;

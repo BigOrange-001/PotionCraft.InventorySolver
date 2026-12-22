@@ -1067,6 +1067,24 @@ using (var session = new SearchSession())
         new RecipeStep("base:Water","",0,"",new(4,4),RecipeAction.Pour,82)).ToArray(),before.Used,10,1,82,1);
     Check(ReachabilitySearch.QueueSalt(wet)<0,"pour must not leave an obsolete queue orientation");
 }
+{
+    var first=Herb("bendA",5,0,.5f);
+    var second=Herb("bendB",0,6,.5f);
+    var request=Make(new[]{first,second},new(3,2),salt:90);
+    var held=new IngredientUsage(new Dictionary<string,int>(),new[]{first.Id,second.Id});
+    var axis=new Point2(.6f,.8f);
+    var a=new ReachabilitySearch.Material(first,request.Snapshot.Inventory[0],held,axis);
+    var b=new ReachabilitySearch.Material(second,request.Snapshot.Inventory[1],held,axis);
+    foreach (var (alpha,beta) in new[]{(2.16f,0f),(0f,-3.6f),(-24.12f,-24.12f),(45f,72f)})
+    {
+        var need=new Point2(3.2345f,0).Rotate(alpha)+new Point2(0,1.211f).Rotate(beta);
+        Check(ReachabilitySearch.DoseIntersection(a,b,axis,need,alpha,beta,
+            (u,v)=>Math.Abs(u-3.2345f)<.00002f && Math.Abs(v-1.211f)<.00002f),
+            "two variable distances remain continuous in a rotated frame");
+    }
+    Check(!ReachabilitySearch.DoseIntersection(a,b,axis,new(1,1),0,0,(u,v)=>true),
+        "a partial final stir does not unlock a sub-minimum initial grind");
+}
 var firstCount = new RecipePlan(1, "Water/Test", new[] { new RecipeStep("a","",1,"",default(Point2)) },
     "", materialCost:new MaterialCost(0,8), optimization:OptimizationMode.CountFirst);
 var firstMoney = new RecipePlan(1, "Water/Test", new[] { new RecipeStep("b","",1,"",default(Point2)),
