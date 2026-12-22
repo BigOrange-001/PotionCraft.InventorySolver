@@ -1102,6 +1102,26 @@ using (var session = new SearchSession())
         ReachabilitySearch.CoalescePours(new[]{start,WaterStep(.005f,4.995f),end})==null,
         "only propose omitting a tiny pull before independent physical replay");
 }
+{
+    var herb=Herb("east-passage",5,0);
+    var id=herb.Id;
+    float CrossBelt(float halfWidth,bool allow)
+    {
+        var gate=new VortexDefinition("bypass",new(2,0),new(2,0),.54f,new(10,0),
+            new Polyline(new Point2[]{default,new(8,0)}));
+        var wall=ZoneShape.Box(ZoneKind.Strong,new(6,0),new(1,0),new(0,1),new(halfWidth,8));
+        var req=Make(new[]{herb},new(12,0),walls:new[]{wall},portals:new[]{gate});
+        var used=new IngredientUsage(new Dictionary<string,int>(),new[]{id});
+        var item=new ReachabilitySearch.Material(herb,req.Snapshot.Inventory[0],used,new(1,0));
+        var field=new ReachabilitySearch.PassageField(req.World,req.Target.Position,allow,new[]{item},()=>{});
+        return field.At(default);
+    }
+    var narrow=CrossBelt(.52f,false);
+    var thickBelt=CrossBelt(1.9f,false);
+    var flown=CrossBelt(1.9f,true);
+    Check(float.IsFinite(thickBelt) && thickBelt>narrow+2 && flown<narrow,
+        "price the safe detour around a lethal belt and the cheaper portal shortcut");
+}
 var firstCount = new RecipePlan(1, "Water/Test", new[] { new RecipeStep("a","",1,"",default(Point2)) },
     "", materialCost:new MaterialCost(0,8), optimization:OptimizationMode.CountFirst);
 var firstMoney = new RecipePlan(1, "Water/Test", new[] { new RecipeStep("b","",1,"",default(Point2)),

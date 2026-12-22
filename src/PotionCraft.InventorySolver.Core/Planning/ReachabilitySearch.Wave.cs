@@ -105,8 +105,22 @@ internal sealed partial class ReachabilitySearch
             economyOnly=true;
             priceWeight=Sample(.15f,.62f);
         }
+        PassageField? passage=null;
+        if (_lane.Count>=6 && _options.BudgetSeconds>=2 && _options.MemoryMiB>=512 &&
+            !_hasSwamp && _world.Physics.InstantRegeneration && _world.Map.Zones.Count>0 &&
+            _target.DistanceTo(_world.BasePosition)>15 && (lane%6==4 || lane%9==5))
+        {
+            lock (_lane.Shared.PassageGate)
+            {
+                Check();
+                passage=_lane.Shared.Passages ??= new PassageField(_world,_target,
+                    _request.AllowVortex,_materials,Check);
+            }
+            priceWeight=fresh ? Sample(.26f,.55f) : lane%4==0 ? .30f : .45f;
+            economyOnly=true;
+        }
         EconomyField? prices=null;
-        var terrainPrices=costLane && (fresh ? variant%2==1 : lane%6==4 || lane==7 || lane==14) &&
+        var terrainPrices=passage==null && costLane && (fresh ? variant%2==1 : lane%6==4 || lane==7 || lane==14) &&
             _options.BudgetSeconds>=1 && _materials.Length>=3;
         if (terrainPrices)
         {
@@ -116,7 +130,7 @@ internal sealed partial class ReachabilitySearch
                 prices=_lane.Shared.TerrainPrices ??= new EconomyField(this,true);
             }
         }
-        else if (costLane && (lane%5==2 || lane%5==4) && _options.BudgetSeconds>=1 && _materials.Length>=3)
+        else if (passage==null && costLane && (lane%5==2 || lane%5==4) && _options.BudgetSeconds>=1 && _materials.Length>=3)
         {
             lock (_lane.Shared.FieldGate)
             {
@@ -132,7 +146,7 @@ internal sealed partial class ReachabilitySearch
             if (_request.AllowVortex) Arrive(root);
         }
         var arcs = _lane.Count == 1 || lane % 5 != 0;
-        var chained=(_lane.Count==1 || lane%3==1 || lane%5==3) && _request.AllowVortex;
+        var chained=(passage!=null || _lane.Count==1 || lane%3==1 || lane%5==3) && _request.AllowVortex;
         var controls = _request.AllowVortex && _world.Map.Vortexes.Count > 0 &&
             Math.Abs(TierRules.DeltaAngle(root.Angle,_world.BaseAngle)) < .00001f &&
             (_lane.Count == 1 || lane % 5 != 3);
@@ -163,6 +177,7 @@ internal sealed partial class ReachabilitySearch
         // ingredients as its own portfolio. All other workers stay unrestricted.
         var frugal=_lane.Count>=8 && _materials.Length>17 && !signatures && lane%6==1;
         if (fresh) frugal=costLane && !signatures && variant%3!=0;
+        if (passage!=null && !signatures && lane%3==1) frugal=true;
         var shortlist=frugal ? _materials.Take(fresh ? random.Next(8,25) : 8+lane/6*3).ToArray() : _materials;
         var shortest = (float)_materials.Min(m => m.Price);
         var maxReach = _materials.Max(m => m.Path.Full.Length);
@@ -176,6 +191,12 @@ internal sealed partial class ReachabilitySearch
         float Guide(Point2 end)
         {
             var gap = RayGap(end);
+            if (passage!=null)
+            {
+                var estimate=passage.At(end);
+                if (float.IsFinite(estimate)) return .57f*estimate+.036f*gap;
+                return 45+gap;
+            }
             var d = _field?.DistanceAt(end,risk) ?? gap;
             if (prices!=null)
             {
@@ -313,6 +334,7 @@ internal sealed partial class ReachabilitySearch
             }
             var aim = terrainPrices ? prices!.Waypoint(p,reachAhead,_target) :
                 _field?.TurningWaypoint(p,reachAhead) ?? _target;
+            if (passage!=null) aim=passage.Aim(p,node.Health,reachAhead,aim);
             if (vitality!=null) aim=vitality.Waypoint(p,node.Health,reachAhead,aim);
             if (fresh && RayGap(p)>6f)
                 aim=p+(aim-p).Rotate(tilt);
