@@ -1230,6 +1230,25 @@ using (var session = new SearchSession())
     var axis=new Point2(.6f,.8f);
     var a=new ReachabilitySearch.Material(first,request.Snapshot.Inventory[0],held,axis);
     var b=new ReachabilitySearch.Material(second,request.Snapshot.Inventory[1],held,axis);
+    foreach (float angle in new[]{-73.44f,0f,15.12f,90f})
+    {
+        var advance=new Point2(8,1);
+        var cut=1.125f;
+        var stop=2.177f;
+        var aim=(advance-a.Path.Full.AtDistance(cut)+b.Path.Full.AtDistance(stop)).Rotate(angle);
+        Check(ReachabilitySearch.TransitCuts(a,b,axis,advance,aim,angle,
+            (x,y)=>Math.Abs(x-cut)<.00005f && Math.Abs(y-stop)<.00005f),
+            "a portal consumes no stir and the remaining queue retains its rotation");
+        var pivot=a.Path.Full.AtDistance(.43f);
+        var entry=pivot+(a.Path.Full.AtDistance(cut)-pivot).Rotate(angle);
+        Check(ReachabilitySearch.TransitPivots(a.Path.Full,cut,angle,entry,.01f,u=>{
+            var p=a.Path.Full.AtDistance(u);
+            var reached=p+(a.Path.Full.AtDistance(cut)-p).Rotate(angle);
+            return u<cut && reached.DistanceTo(entry)<.0101f;
+        }),"invert the opening rotation through a small portal disk");
+        Check(!ReachabilitySearch.TransitPivots(a.Path.Full,cut,angle,new(50,0),.03f,_=>true),
+            "an unreachable portal does not accept a geometrically valid tail");
+    }
     foreach (var (alpha,beta) in new[]{(2.16f,0f),(0f,-3.6f),(-24.12f,-24.12f),(45f,72f)})
     {
         var need=new Point2(3.2345f,0).Rotate(alpha)+new Point2(0,1.211f).Rotate(beta);

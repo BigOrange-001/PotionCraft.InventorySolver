@@ -266,6 +266,9 @@ public sealed class SearchDiagnostics
     public int FanWins { get; internal set; }
     public int FanPullHits { get; internal set; }
     public int FanPullWins { get; internal set; }
+    public int TransitPairs { get; internal set; }
+    public int TransitStarts { get; internal set; }
+    public int TransitWins { get; internal set; }
     public int BalanceTests { get; internal set; }
     public int BalanceWins { get; internal set; }
     public int RecastTests { get; internal set; }
@@ -382,6 +385,9 @@ public sealed class SearchDiagnostics
         FanWins+=other.FanWins;
         FanPullHits+=other.FanPullHits;
         FanPullWins+=other.FanPullWins;
+        TransitPairs+=other.TransitPairs;
+        TransitStarts+=other.TransitStarts;
+        TransitWins+=other.TransitWins;
         BalanceTests+=other.BalanceTests;
         BalanceWins+=other.BalanceWins;
         RecastTests+=other.RecastTests;
