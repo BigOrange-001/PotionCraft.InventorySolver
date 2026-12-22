@@ -261,6 +261,9 @@ public sealed class SearchDiagnostics
     public int OffsetFinishes { get; internal set; }
     public int RelayStarts { get; internal set; }
     public int RelayWins { get; internal set; }
+    public int FanFamilies { get; internal set; }
+    public int FanHits { get; internal set; }
+    public int FanWins { get; internal set; }
     public int BalanceTests { get; internal set; }
     public int BalanceWins { get; internal set; }
     public int RecastTests { get; internal set; }
@@ -372,6 +375,9 @@ public sealed class SearchDiagnostics
         OffsetFinishes+=other.OffsetFinishes;
         RelayStarts+=other.RelayStarts;
         RelayWins+=other.RelayWins;
+        FanFamilies+=other.FanFamilies;
+        FanHits+=other.FanHits;
+        FanWins+=other.FanWins;
         BalanceTests+=other.BalanceTests;
         BalanceWins+=other.BalanceWins;
         RecastTests+=other.RecastTests;

@@ -1176,6 +1176,21 @@ using (var session = new SearchSession())
     Check(ReachabilitySearch.QueueSalt(wet)<0,"pour must not leave an obsolete queue orientation");
 }
 {
+    var span=new Polyline(new Point2[]{default,new(10,0)});
+    var answers=new List<(float stop,float heading)>();
+    bool CollectHit(float t,float a) { answers.Add((t,a)); return false; }
+    ReachabilitySearch.FanAngles(span,new(-5,0),0,new(0,2),CollectHit);
+    Check(answers.Count==2 && answers.Any(a=>Math.Abs(a.stop-7)<.0001f && Math.Abs(a.heading-90)<.001f)
+        && answers.Any(a=>Math.Abs(a.stop-3)<.0001f && Math.Abs(a.heading+90)<.001f),
+        "both intersections can be inside one segment even when both ends lie outside the circle");
+    answers.Clear();
+    ReachabilitySearch.FanAngles(span,new(-5,0),4,new(0,2),CollectHit);
+    Check(answers.Count==1 && Math.Abs(answers[0].stop-7)<.0001f,"a turn cannot stir backwards");
+    answers.Clear();
+    ReachabilitySearch.FanAngles(span,new(-5,2),0,new(0,2),CollectHit);
+    Check(answers.Count==1 && Math.Abs(answers[0].stop-5)<.0001f,"a tangent contact is one solution");
+}
+{
     var first=Herb("bendA",5,0,.5f);
     var second=Herb("bendB",0,6,.5f);
     var request=Make(new[]{first,second},new(3,2),salt:90);

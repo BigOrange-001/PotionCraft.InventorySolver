@@ -62,6 +62,7 @@ internal sealed partial class ReachabilitySearch
         var jobs=new List<Action>(15);
         bool rotate=request.AllowRotationSalts && !order.ForbidsSalts;
         if (lane.Index%3==0 && rotate && request.AllowVortex) jobs.Add(pass.ResumeTransfer);
+        if (lane.Index%3==2 && rotate) jobs.Add(()=>pass.FanQueue(token));
         if (lane.Index%4==3 && rotate) jobs.Add(pass.ReduceSteering);
         if (lane.Index%4==1 && rotate && !pass._hasSwamp) jobs.Add(pass.PriceDraws);
         if (lane.Index%2==0 && !request.World.Physics.InstantRegeneration) jobs.Add(pass.SearchMixtures);
