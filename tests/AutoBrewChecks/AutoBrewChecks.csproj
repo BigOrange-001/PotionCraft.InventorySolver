@@ -11,5 +11,6 @@
     <Compile Include="../../src/PotionCraft.InventorySolver/Integrations/GrindAssistPolicy.cs" Link="GrindAssistPolicy.cs" />
     <Compile Include="../../src/PotionCraft.InventorySolver/Integrations/ProbeInput.cs" Link="ProbeInput.cs" />
     <Compile Include="../../src/PotionCraft.InventorySolver/Integrations/CrystalTransfer.cs" Link="CrystalTransfer.cs" />
+    <Compile Include="../../src/PotionCraft.InventorySolver/Integrations/GardenPolicy.cs" Link="GardenPolicy.cs" />
   </ItemGroup>
 </Project>

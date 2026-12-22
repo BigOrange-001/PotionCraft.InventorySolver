@@ -25,7 +25,7 @@ public sealed class Plugin : BaseUnityPlugin
 {
     public const string PluginGuid = "dev.potioncraft.inventorysolver";
     public const string PluginName = "Potion Craft Inventory Solver";
-    public const string PluginVersion = "0.9.3";
+    public const string PluginVersion = "0.9.4";
     private readonly NativeAssets _assets = new NativeAssets();
     private readonly RuntimeStartupGate _startup = new RuntimeStartupGate();
     private GameSnapshotReader _reader = null!;
@@ -35,6 +35,10 @@ public sealed class Plugin : BaseUnityPlugin
     private ConfigEntry<bool> _logSnapshots = null!;
     private PointerInputGuard? _inputGuard;
     private InventoryPanel? _panel;
+    private GardenToolbar? _garden;
+    private float _nextGardenAttempt;
+    private GameObject? _ownedEventSystem;
+    private InputSystemUIInputModule? _addedInputModule;
     private TraderStockTooltips? _traderTooltips;
     private AutoHaggleController? _autoHaggle;
     private ExactGrindAssist? _grindAssist;
@@ -72,7 +76,8 @@ public sealed class Plugin : BaseUnityPlugin
         _grindAssist ??= new ExactGrindAssist(message => Logger.LogWarning(message));
         _solver ??= new SolverController(_reader, message => Logger.LogInfo(message),
             System.IO.Path.Combine(Paths.ConfigPath, "PotionCraft.InventorySolver.routes"), _grindAssist);
-        _inputGuard ??= new PointerInputGuard(PluginGuid, point => _panel?.HitTest(point) ?? false);
+        _inputGuard ??= new PointerInputGuard(PluginGuid, point =>
+            _garden?.HitTest(point) == true || _panel?.HitTest(point) == true);
         _guardReady = _inputGuard.Install(Logger);
         _traderTooltips ??= new TraderStockTooltips(() => _layout.TraderStock, message => Logger.LogWarning(message));
         _traderTooltips.Install();
@@ -83,6 +88,7 @@ public sealed class Plugin : BaseUnityPlugin
     private void Update()
     {
         var inputReady = RuntimeReadiness.InputReady;
+        if (!inputReady || !Application.isFocused) _garden?.Hide();
         if (_runtimeActive && _solver.AutoBrewActive)
         {
             if (!inputReady && RuntimeReadiness.GameReady)
@@ -152,10 +158,38 @@ public sealed class Plugin : BaseUnityPlugin
             }
         }
         _panel?.RefreshRendering();
+        UpdateGarden();
         var module = EventSystem.current != null ? EventSystem.current.GetComponent<InputSystemUIInputModule>() : null;
-        _inputGuard?.SetUiInputReady(Application.isFocused && _panel != null && _panel.IsRenderingReady && module != null && module.isActiveAndEnabled);
-        if (Application.isFocused) _panel?.UpdateInteraction(_inputGuard?.AllowUi ?? false, _guardReady);
+        if (module == null && (_panel != null || _garden != null)) EnsureEventSystem();
+        bool ready = Application.isFocused && (_panel?.IsRenderingReady == true || _garden?.Ready == true)
+            && module != null && module.isActiveAndEnabled;
+        _inputGuard?.SetUiInputReady(ready);
+        bool allow = ready && _inputGuard?.AllowUi == true;
+        if (_garden?.Ready == true) _garden.AllowInput(allow && _guardReady);
+        if (Application.isFocused) _panel?.UpdateInteraction(allow, _guardReady);
         else _panel?.SuspendInteraction();
+    }
+
+    private void UpdateGarden()
+    {
+        if (Time.unscaledTime < _nextGardenAttempt) return;
+        try
+        {
+            if (!GardenActions.Available) { _garden?.Hide(); return; }
+            if (_garden == null)
+            {
+                var skin = RuntimeSkin.TryResolve();
+                if (skin == null) { _nextGardenAttempt = Time.unscaledTime + 1; return; }
+                _garden = new GardenToolbar(skin, message => Logger.LogInfo(message));
+            }
+            _garden.Show();
+        }
+        catch (Exception ex)
+        {
+            _garden?.Dispose(); _garden = null;
+            _nextGardenAttempt = Time.unscaledTime + 5;
+            Logger.LogWarning("Garden toolbar unavailable: " + ex);
+        }
     }
 
     private void LateUpdate()
@@ -189,7 +223,36 @@ public sealed class Plugin : BaseUnityPlugin
         _runtimeActive = false;
         if (_panel != null) _startCollapsed = _panel.Mode == PanelMode.Bookmark;
         _solver?.Attach(null); _panel?.Dispose(); _panel = null; _assets.Clear();
+        _garden?.Dispose(); _garden = null;
+        ReleaseEventSystem();
         _snapshot = GameSnapshot.Waiting(0, "等待游戏输入与场景就绪。"); _nextCapture = 0;
+    }
+
+    private void EnsureEventSystem()
+    {
+        var system = EventSystem.current ?? Resources.FindObjectsOfTypeAll<EventSystem>().FirstOrDefault(e => e != null && e.isActiveAndEnabled);
+        if (system == null)
+        {
+            _ownedEventSystem = new GameObject("InventorySolver.EventSystem", typeof(EventSystem));
+            UnityEngine.Object.DontDestroyOnLoad(_ownedEventSystem);
+            system = _ownedEventSystem.GetComponent<EventSystem>();
+        }
+        // The researched build already supplies this module. Leave its actions and player bindings untouched.
+        if (system.GetComponent<InputSystemUIInputModule>() == null)
+        {
+            _addedInputModule = system.gameObject.AddComponent<InputSystemUIInputModule>();
+            _addedInputModule.AssignDefaultActions();
+        }
+    }
+
+    private void ReleaseEventSystem()
+    {
+        if (_addedInputModule != null)
+        {
+            _addedInputModule.UnassignActions(); UnityEngine.Object.Destroy(_addedInputModule);
+        }
+        if (_ownedEventSystem != null) UnityEngine.Object.Destroy(_ownedEventSystem);
+        _ownedEventSystem = null; _addedInputModule = null;
     }
 
     private void TryCreatePanel()
@@ -260,6 +323,7 @@ public sealed class Plugin : BaseUnityPlugin
 
     private void OnDisable()
     {
+        _garden?.Hide();
         _solver?.StopAutoBrew("模组已停用");
         if (_solver?.AutoProbeActive == true) _solver.EndProbe();
     }
@@ -271,6 +335,8 @@ public sealed class Plugin : BaseUnityPlugin
         _solver?.Dispose();
         _inputGuard?.Dispose(); _inputGuard = null;
         _panel?.Dispose(); _panel = null;
+        _garden?.Dispose(); _garden = null;
+        ReleaseEventSystem();
         _assets.Clear();
     }
 }

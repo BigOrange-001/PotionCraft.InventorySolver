@@ -424,4 +424,18 @@ using (var session = new SearchSession())
     session.Start(fixture, new SearchOptions(5));
     Check(session.DeadlineReached && session.Poll() == null && !session.IsRunning, "expired search cannot start");
 }
-Console.WriteLine($"PASS {passed} checks including {budgetBefore - crystalsBefore} crystal/queue, {recoveryChecks} grind/vortex and {passed - budgetBefore - recoveryChecks} budget/UI checks.");
+int gardenBefore = passed;
+foreach (var id in new[] { "WildGrowth", "StoneSkin" })
+{
+    Check(GardenPolicy.PureFertilizer(3, id, id, id), "pure tier III");
+    Check(!GardenPolicy.PureFertilizer(4, id, id, id), "protect extra effects");
+    Check(!GardenPolicy.PureFertilizer(2, id, id, null), "protect lower tier");
+}
+Check(!GardenPolicy.PureFertilizer(3, "WildGrowth", "StoneSkin", "WildGrowth"), "mixed potion");
+Check(!GardenPolicy.PureFertilizer(3, "Healing", "Healing", "Healing"), "unrelated potion");
+Check(!GardenPolicy.CanIncreaseYield(0, 5, false, false), "too early for bonus");
+Check(GardenPolicy.CanIncreaseYield(1, 5, false, false), "exactly three phases left");
+Check(GardenPolicy.CanIncreaseYield(4, 5, false, false), "mature without bonus");
+Check(!GardenPolicy.CanIncreaseYield(4, 5, true, false), "already fertilized");
+Check(!GardenPolicy.CanIncreaseYield(4, 5, false, true), "no second bottle today");
+Console.WriteLine($"PASS {passed} checks including {budgetBefore - crystalsBefore} crystal/queue, {recoveryChecks} grind/vortex, {gardenBefore - budgetBefore - recoveryChecks} budget/UI and {passed - gardenBefore} garden checks.");
