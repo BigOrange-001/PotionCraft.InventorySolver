@@ -47,9 +47,12 @@ internal sealed partial class ReachabilitySearch
     // Arc length of an Archimedean spiral. This ranks moves; only replay
     // with the actual update, collision and heat kernels accepts one.
     private bool PredictArc(Point2 start, VortexDefinition vortex, float theta, out Point2 end, out float distance)
+        => PredictArc(_world.Physics.Vortex, start, vortex, theta, out end, out distance);
+
+    internal static bool PredictArc(VortexSettings settings, Point2 start, VortexDefinition vortex, float theta,
+        out Point2 end, out float distance)
     {
         var radial = start - vortex.EntryCenter;
-        var settings = _world.Physics.Vortex;
         var k = settings.SpiralStep / (2*MathF.PI);
         var a = radial.Length;
         var b = a - theta*k;

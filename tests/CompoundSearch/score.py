@@ -13,12 +13,14 @@ def main():
     p = argparse.ArgumentParser()
     p.add_argument("out", type=Path)
     p.add_argument("runs", nargs="+", type=Path)
-    p.add_argument("--all", action="store_true", help="include all precursors to the stone")
+    scope = p.add_mutually_exclusive_group()
+    scope.add_argument("--all", action="store_true", help="include all precursors to the stone")
+    scope.add_argument("--compound", action="store_true", help="only multi-effect vessels across the chain")
     args = p.parse_args()
     chosen = {}
     spec = read(args.runs[0] / "manifest.json")
     stages = spec["stages"]
-    if not args.all:
+    if not args.all and not args.compound:
         stages = {"PhilosophersSalt": stages["PhilosophersSalt"]}
     for directory in args.runs:
         meta = read(directory / "manifest.json")
@@ -54,9 +56,15 @@ def main():
                  arguments=dict(stock="full", tier=1, no_vortex=False, mode="CostFirst"), cases=[])
     summary = dict(grains=spec["grains"], vessels={}, missing=[], stages={})
     materials = Counter()
+    actions = Counter()
+    crystals = 0
     for stage, slots in stages.items():
         costs = []
+        expected = 0
         for i, (slot, targets) in enumerate(slots.items(), 1):
+            if args.compound and len(targets) < 2:
+                continue
+            expected += 1
             if (stage, slot) not in chosen:
                 summary["missing"].append(f"{stage}-{i:02d}")
                 continue
@@ -66,13 +74,19 @@ def main():
             result = dict(data, tier=int(grade), effect=effect, vortex=True, plans=[plan], firstPlan=None)
             (args.out / (key + ".json")).write_text(json.dumps(result), encoding="utf-8")
             for s in plan["steps"]:
+                actions[s["action"]] += 1
+                if s["action"] == "Ingredient" and s["IsTeleportation"]:
+                    crystals += 1
                 if s["action"] in ("Ingredient", "Salt"):
                     materials[s["id"]] += s["Amount"] if s["action"] == "Salt" else 1
             costs.append(plan["cost"])
             summary["vessels"][key] = dict(slot=slot, targets=targets, cost=plan["cost"], count=plan["count"],
                                            seconds=data["seconds"], source=str(path))
-        summary["stages"][stage] = round(sum(costs), 3) if len(costs)==len(slots) else None
+        if expected:
+            summary["stages"][stage] = round(sum(costs), 3) if len(costs)==expected else None
     summary["materials"] = materials
+    summary["actions"] = actions
+    summary["crystals"] = crystals
     if not summary["missing"]:
         total = sum(summary["stages"].values())
         summary["cost"] = round(total, 3)
