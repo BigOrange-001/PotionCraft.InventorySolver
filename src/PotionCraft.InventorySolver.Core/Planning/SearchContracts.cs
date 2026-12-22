@@ -239,6 +239,10 @@ public sealed class SearchDiagnostics
     public int ExitStates { get; internal set; }
     public int ExitReplays { get; internal set; }
     public int ExitWins { get; internal set; }
+    public int MixtureSets { get; internal set; }
+    public int MixtureStates { get; internal set; }
+    public int MixtureReplays { get; internal set; }
+    public int MixtureWins { get; internal set; }
     public int BalanceTests { get; internal set; }
     public int BalanceWins { get; internal set; }
     public int RecastTests { get; internal set; }
@@ -328,6 +332,10 @@ public sealed class SearchDiagnostics
         ExitStates+=other.ExitStates;
         ExitReplays+=other.ExitReplays;
         ExitWins+=other.ExitWins;
+        MixtureSets+=other.MixtureSets;
+        MixtureStates+=other.MixtureStates;
+        MixtureReplays+=other.MixtureReplays;
+        MixtureWins+=other.MixtureWins;
         BalanceTests+=other.BalanceTests;
         BalanceWins+=other.BalanceWins;
         RecastTests+=other.RecastTests;
