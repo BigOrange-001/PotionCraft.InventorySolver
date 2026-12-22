@@ -1485,6 +1485,28 @@ if (index >= 0)
     Check(!ReachabilitySearch.GateChord(track,5,new(2,1),.01f,out _,out _),"respect minimum grind after reset");
 }
 
+{
+    var path=new Polyline(new Point2[]{default,new(2,0),new(2,3)});
+    var verts=path.Points.Select((p,i)=>new PourRayTrack.Vertex(p,new(1,0),path.ArcAt(i))).ToList();
+    var tree=PourRayTrack.FromArc(verts);
+    Check(ReachabilitySearch.ResetChords(tree,tree,new(1.2f,2.3f),
+        (u,v)=>Math.Abs(u-4.3f)<.00001f && Math.Abs(v-.8f)<.00001f),"two independent interior cuts on source contour");
+    Check(!ReachabilitySearch.ResetChords(tree,tree,new(-1.2f,-2.3f),(_,_)=>true),"reset must precede the final grind");
+}
+
+{
+    var scouting=new ReachabilitySearch.Wave { Started=true, BestDistance=20 };
+    scouting.Open.Push(default,1,1);
+    Check(!scouting.ChangeApproach(0,8) && !scouting.ChangeApproach(2,8) &&
+        !scouting.ChangeApproach(1,2),"preserve search queues on small or reserved lanes");
+    Check(scouting.ChangeApproach(1,8),"try a new approach on a fast scout");
+    var searching=new ReachabilitySearch.Wave { Started=true, BestDistance=10 };
+    searching.Open.Push(default,1,1);
+    Check(!searching.ChangeApproach(3,8),"preserve unexplored continuation");
+    searching.BestDistance=8;
+    Check(!searching.ChangeApproach(3,8) && searching.ChangeApproach(3,8),"change ranking on stagnation");
+}
+
 Console.WriteLine($"PASS {passed} geometry and search checks.");
 
 void Bench(string label, SearchRequest request)

@@ -77,6 +77,7 @@ internal sealed partial class ReachabilitySearch
         if (lane.Index%3==2 && rotate) jobs.Add(pass.DosePairs);
         if (lane.Index%4==2) jobs.Add(pass.Recast);
         if (lane.Index%3==1 && request.AllowVortex) jobs.Add(pass.MatchRim);
+        if (lane.Index%3==0 && request.AllowVortex) jobs.Add(pass.OrbitQueue);
         if (lane.Index%2==1 && rotate) jobs.Add(()=>pass.TurnBatch(token));
         if (lane.Index%2==1) jobs.Add(()=>pass.ReplanWindow(token));
         if (lane.Index%3==0 && request.AllowVortex) jobs.Add(pass.Reenter);

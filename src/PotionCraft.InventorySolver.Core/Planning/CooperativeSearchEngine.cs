@@ -108,6 +108,18 @@ public sealed class CooperativeSearchEngine
                 .Where(c => (c.Plan.MaterialCost?.Added ?? double.PositiveInfinity) <= options.GoldLimit).ToArray();
         }
         var haveGoal = continuing && !double.IsPositiveInfinity(_pool.GoalGold(goal, options.MaxIngredients));
+        if (!haveGoal && continuing && !options.EnableHybridAStar && goal==3 &&
+            options.Checkpoint && options.BudgetSeconds>=1 && request.Compound==null)
+        {
+            foreach (var lane in _geometry)
+                if (lane.Work is { } work && work.ChangeApproach(lane.Index,lane.Count))
+                {
+                    int attempt=work.Exploration+1;
+                    lane.Work=new ReachabilitySearch.Wave { Exploration=attempt,
+                        Variant=attempt%3==1 ? 0 : attempt };
+                    diagnostics.DiversifiedLanes++;
+                }
+        }
         if (haveGoal && !options.EnableHybridAStar && goal==3 && options.BudgetSeconds>=1)
         {
             var gold=_pool.GoalGold(goal,options.MaxIngredients);

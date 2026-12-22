@@ -33,6 +33,28 @@ internal sealed partial class ReachabilitySearch
         internal float BestDistance = float.PositiveInfinity;
         internal int Expanded;
         internal int Variant;
+        internal int Exploration;
+        private float _lastGuide=float.PositiveInfinity;
+        private int _quietSlices;
+
+        // Before the first goal, a worker with a blocked approach can
+        // try another ranking. Even lanes retain their queues. An odd
+        // lane still gaining ground gets more time before it is rotated.
+        internal bool ChangeApproach(int lane,int workers)
+        {
+            if (workers<3 || lane%2==0 || !Started) return false;
+            if (Open.Count==0) return true;
+            bool progress=BestDistance+.15f<_lastGuide;
+            if (progress)
+            {
+                _lastGuide=BestDistance;
+                _quietSlices=0;
+            }
+            else _quietSlices++;
+            // Keep one fast scout per four lanes. Other scouts must
+            // first stall on their current contact and terrain policy.
+            return lane%4==1 || _quietSlices>=1+(lane/4)%2;
+        }
         private double _lastGold=double.PositiveInfinity;
         private int _lastCount=int.MaxValue, _stagnant;
 
@@ -86,7 +108,9 @@ internal sealed partial class ReachabilitySearch
         var extra=_order.ForbidsSalts ? null : _world.ExtraSalts;
         var eraser=extra==null ? null : _request.Snapshot.Inventory.FirstOrDefault(i=>i.Id==extra.VoidId && i.Count>0);
         var cap = Math.Min(_options.MaxIngredients, SharedParetoPool.MaxCount);
-        var lane = _lane.Index;
+        // Use a stride coprime to the independent opening, risk, price,
+        // and vortex policy periods. Keep the policy fixed for this heap.
+        var lane = _lane.Index+11*wave.Exploration;
         var costLane = lane % 3 != 0;
         var variant=wave.Variant;
         var random=new Random(unchecked(5171+lane*19+variant*7207));
@@ -392,7 +416,7 @@ internal sealed partial class ReachabilitySearch
             var near = RayGap(p) <= maxReach + .1f;
             // Different heuristics need access to low-cost openings even when
             // they did not own the corresponding initial pair-intersection job.
-            var sharedStart = fresh || frugal || turns!=null || _lane.Count > 2 && _materials.Length >= 8 &&
+            var sharedStart = wave.Exploration>0 || fresh || frugal || turns!=null || _lane.Count > 2 && _materials.Length >= 8 &&
                 (lane%5==0 || (_target-root.Position).Length<24 && lane%3!=0);
             // The final two trajectories give continuous freedom even after
             // a long prefix. Do this before merging their intermediate cells.

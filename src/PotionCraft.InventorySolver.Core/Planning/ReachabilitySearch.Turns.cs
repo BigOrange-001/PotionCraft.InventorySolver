@@ -48,8 +48,13 @@ internal sealed partial class ReachabilitySearch
             }
         }
 
-        internal float Due(float angle) =>
-            Math.Max(0,Math.Abs(TierRules.DeltaAngle(angle,_goal))-_slack)*_unit;
+        internal float Due(float angle)
+        {
+            // No rotation at all costs zero, also with an empty salt
+            // inventory where the marginal price is positive infinity.
+            float need=Math.Abs(TierRules.DeltaAngle(angle,_goal))-_slack;
+            return need<=0 ? 0 : need*_unit;
+        }
 
         internal void Suggest(Prefix node,Material m,Point2 aim,bool tight,Action<float,Point2,Turn> offer,bool freeHeading=false)
         {

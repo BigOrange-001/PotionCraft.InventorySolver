@@ -280,6 +280,9 @@ public sealed class SearchDiagnostics
     public int GateChords { get; internal set; }
     public int GateQueues { get; internal set; }
     public int GateQueueWins { get; internal set; }
+    public int OrbitCuts { get; internal set; }
+    public int OrbitTrials { get; internal set; }
+    public int OrbitWins { get; internal set; }
     public int BalanceTests { get; internal set; }
     public int BalanceWins { get; internal set; }
     public int RecastTests { get; internal set; }
@@ -410,6 +413,9 @@ public sealed class SearchDiagnostics
         GateChords+=other.GateChords;
         GateQueues+=other.GateQueues;
         GateQueueWins+=other.GateQueueWins;
+        OrbitCuts+=other.OrbitCuts;
+        OrbitTrials+=other.OrbitTrials;
+        OrbitWins+=other.OrbitWins;
         BalanceTests+=other.BalanceTests;
         BalanceWins+=other.BalanceWins;
         RecastTests+=other.RecastTests;
