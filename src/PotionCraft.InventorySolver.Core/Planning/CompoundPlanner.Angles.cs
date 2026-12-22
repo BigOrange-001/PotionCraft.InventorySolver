@@ -68,6 +68,29 @@ public static partial class CompoundPlanner
 
         private sealed partial class LegSearch
         {
+            private float Unit(InventoryEntry salt) => salt.Id == _world.Salts.SunId
+                ? _world.Salts.SunDeltaDegrees : _world.Salts.MoonDeltaDegrees;
+
+            private static int Remaining(Stop from, InventoryEntry salt)
+            {
+                int left = salt.Count;
+                for (var s = from; s != null; s = s.Parent)
+                    if (s.Step?.Action == RecipeAction.Salt && s.Step.IngredientId == salt.Id)
+                        left -= s.Step.Amount;
+                return left;
+            }
+
+            private Stop? Turn(Stop from, InventoryEntry salt, int n)
+            {
+                if (n < 1 || n > Remaining(from, salt) || from.Cost + n * salt.BasePrice > _limit) return null;
+                var delta = n * Unit(salt);
+                var moved = _sim.RotateInPlace(from.At, from.Angle, delta, from.Health);
+                if (!moved.Success || moved.Minimum <= _reserve) return null;
+                return new Stop(from.At, moved.Health, from, new RecipeStep(salt.Id, salt.Name, 0,
+                    "旋转药瓶和剩余路径", from.At, RecipeAction.Salt, from.Angle + delta, amount: n),
+                    n * salt.BasePrice, from.Tail?.Rotate(delta));
+            }
+
             // Search the angular interval at the actual crossing. No rotation
             // is needed when distance alone yields the requested grade.
             private bool CollectAt(Stop p, EffectGoal goal, EffectGoal? next, List<Stop> hits,
@@ -80,39 +103,19 @@ public static partial class CompoundPlanner
                 Stop Mark(Stop at, float angle) => new Stop(at.At, at.Health, at,
                     new RecipeStep("effect:" + target.EffectId, "拉风箱收集 " + target.Name + " " + PlanSummary.Grade(goal.Tier),
                         0, "确认等级后拉风箱，待冷却再继续", at.At, RecipeAction.Collect, angle, amount: goal.Tier), tail: at.Tail);
-                if (Grade(_angle, distance) == goal.Tier && _sim.TouchingVortex(p.At, _angle) == null)
+                if (Grade(p.Angle, distance) == goal.Tier && _sim.TouchingVortex(p.At, p.Angle) == null)
                 {
-                    hits.Add(Mark(p, _angle));
+                    hits.Add(Mark(p, p.Angle));
                     return true;
                 }
                 if (!rotate) return false;
 
-                var settings = _world.Salts;
-                float Unit(InventoryEntry salt) => salt.Id == settings.SunId ? settings.SunDeltaDegrees : settings.MoonDeltaDegrees;
-                static int Remaining(Stop from, InventoryEntry salt)
-                {
-                    int left = salt.Count;
-                    for (var s = from; s != null; s = s.Parent)
-                        if (s.Step?.Action == RecipeAction.Salt && s.Step.IngredientId == salt.Id)
-                            left -= s.Step.Amount;
-                    return left;
-                }
-                Stop? Turn(Stop from, float angle, InventoryEntry salt, int n)
-                {
-                    if (n < 1 || n > Remaining(from, salt) || from.Cost + n * salt.BasePrice > _limit) return null;
-                    var delta = n * Unit(salt);
-                    var moved = _sim.RotateInPlace(from.At, angle, delta, from.Health);
-                    if (!moved.Success || moved.Minimum <= _reserve) return null;
-                    return new Stop(from.At, moved.Health, from, new RecipeStep(salt.Id, salt.Name, 0,
-                        "旋转药瓶和剩余路径", from.At, RecipeAction.Salt, angle + delta, amount: n),
-                        n * salt.BasePrice, from.Tail?.Rotate(delta));
-                }
                 int before = hits.Count;
                 foreach (var salt in _tour._salts)
                 {
                     var unit = Unit(salt);
                     if (Math.Abs(unit) < .00001f) continue;
-                    var delta = TierRules.DeltaAngle(_angle, target.Rotation);
+                    var delta = TierRules.DeltaAngle(p.Angle, target.Rotation);
                     if (unit * delta < 0) delta += Math.Sign(unit) * 360;
                     // Invert the monotone power curve, leaving room for
                     // stirring drift on both sides of a tier boundary.
@@ -135,14 +138,14 @@ public static partial class CompoundPlanner
                         if (Unit(other) * unit < 0 && Math.Abs(Unit(other)) * Remaining(p, other) >= 360 - Math.Abs(delta))
                             continue;
                     }
-                    float angle = _angle + n * unit;
+                    float angle = p.Angle + n * unit;
                     if (Grade(angle, distance) != goal.Tier || _sim.TouchingVortex(p.At, angle) != null ||
-                        Turn(p, _angle, salt, n) is not { } changed) continue;
+                        Turn(p, salt, n) is not { } changed) continue;
                     var hit = Mark(changed, angle);
-                    if (next == null) { hits.Add(hit); continue; }
-
-                    // The tour's handoff frame is the base angle. The
-                    // remainder rotates together with the bottle on return.
+                    // Keep the rotated tail. A later pour or deliberate
+                    // counter-turn competes with continuing as-is.
+                    hits.Add(hit);
+                    if (next == null) continue;
                     if (_world.PourDegreesPerUnit > 0 && (hit.Tail == null || _tour._request.RotatePathOnPour))
                     {
                         var homeDistance = hit.At.DistanceTo(_home);
@@ -158,10 +161,11 @@ public static partial class CompoundPlanner
                     foreach (var undo in _tour._salts)
                     {
                         var step = Unit(undo);
-                        if (unit * step >= 0) continue;
-                        int back = (int)Math.Round(-n * unit / step);
+                        float correction = TierRules.DeltaAngle(angle, _angle);
+                        if (step * correction <= 0) continue;
+                        int back = (int)Math.Round(correction / step);
                         if (Math.Abs(TierRules.DeltaAngle(angle + back * step, _angle)) < .0001f &&
-                            Turn(hit, angle, undo, back) is { } restored) hits.Add(restored);
+                            Turn(hit, undo, back) is { } restored) hits.Add(restored);
                     }
                 }
                 return hits.Count > before;

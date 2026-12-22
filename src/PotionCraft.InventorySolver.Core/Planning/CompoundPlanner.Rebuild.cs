@@ -27,10 +27,19 @@ public static partial class CompoundPlanner
             var order = goals.Cast<EffectGoal>().ToArray();
             var brew = _request.Snapshot.Brew!;
             var prefix = new Stop[steps.Length + 1];
-            prefix[0] = new Stop(brew.Position, brew.Health);
-            bool Clean(int n) => n == 0 || steps[n - 1].ExpectedRemainingPathLength is <= .0001f &&
-                Math.Abs(TierRules.DeltaAngle(_angle, steps[n - 1].ExpectedAngle)) < .0001f;
-            if (!RecipeReplay.Run(_request, winner, correctFinalPour: false, observe: (i, at, _, hp, _) =>
+            prefix[0] = new Stop(brew.Position, brew.Health, angle:brew.Angle);
+            bool Clean(int n) => n == 0 || steps[n - 1].ExpectedRemainingPathLength is <= .0001f;
+            // A collection can be in the middle of an already paid stroke.
+            // Recover that exact rotated suffix from replay. A queued crystal
+            // or a mixed queue cannot be represented by a single ordinary path.
+            int collection = 0;
+            if (!RecipeReplay.Run(_request, winner, correctFinalPour: false, onCollect: (_, pending) =>
+            {
+                int n = ends[collection++] + 1;
+                if (pending.Length != 1 || pending[0].IsTeleportation || Clean(n)) return;
+                var hit = prefix[n];
+                prefix[n] = new Stop(hit.At, hit.Health, hit.Parent, hit.Step, tail:pending[0].Path);
+            }, observe: (i, at, _, hp, _) =>
             {
                 var s = steps[i];
                 double price = s.Action == RecipeAction.Salt ? s.Amount * ledger.Price(s.IngredientId)
@@ -47,6 +56,8 @@ public static partial class CompoundPlanner
                 bool opening = true;
                 for (int j = first; j < ends[i]; ++j)
                 {
+                    if (j == first && prefix[j].Tail != null)
+                        cuts.Add((j, i, prefix[ends[i] + 1].Cost - prefix[j].Cost));
                     if (!Clean(j)) continue;
                     if (opening || steps[j].IsTeleportation || j + 3 < ends[i] && (j + round) % 5 == 0)
                         cuts.Add((j, i, prefix[ends[i] + 1].Cost - prefix[j].Cost));
@@ -56,6 +67,23 @@ public static partial class CompoundPlanner
             var priority = cuts.OrderByDescending(x => x.stake).ToArray();
             if (priority.Length == 0) return;
             var workers = Math.Min(_options.Workers, Math.Max(1, _options.MemoryMiB / 8));
+            // Spend the fine grid on expensive handoffs only, after a
+            // complete solution is in hand. Keep it across slices. Broad
+            // clearance can merge both sides of a narrow bend into a wall.
+            bool detours = order.Length >= 4 && order.All(g => g.Tier == 1) && _ordinary.Length != 0 &&
+                _options.MemoryMiB >= 512 && _options.BudgetSeconds >= 3;
+            if (detours && !stop())
+            {
+                var target = priority.Select(c => order[c.goal]).FirstOrDefault(g => !_cache.Fine.ContainsKey(g));
+                if (target != null)
+                {
+                    var grid = ObstaclePotentialCache.GetOrBuildGrid(_world);
+                    var field = ObstaclePotential.Build(_world.Map, _world.Physics, brew.Position,
+                        target.Target.Position, _home, _world.SpatialIndex, !_request.AllowVortex,
+                        _token.ThrowIfCancellationRequested, stop, grid, discountPour:true);
+                    if (field.Complete) _cache.Fine[target] = field;
+                }
+            }
             var best = incumbent;
             for (int batch = 0; batch < priority.Length * 2 && !stop(); batch++)
             {
@@ -67,10 +95,18 @@ public static partial class CompoundPlanner
                     if (stop()) return;
                     int ticket = batch * workers + i, seed = round * 31 + ticket;
                     var cut = priority[ticket % 3 == 0 ? seed % priority.Length : ticket / 3 % Math.Min(3, priority.Length)];
+                    bool bridge = detours && (ticket + round) % 3 == 0;
+                    if (bridge && batch == 0)
+                    {
+                        // Try replacing the entire final transfer, even if
+                        // an outward leg has the highest absolute cost.
+                        int start = ends[^2] + 1;
+                        cut = (start, ends.Length - 1, incumbent - prefix[start].Cost);
+                    }
                     var search = jobs[i] = new LegSearch(this, stop, 2 + round % 5, seed, best - .0001,
-                        seed % 5 == 1, seed % 3 != 0, repair: true);
+                        !bridge && seed % 5 == 1, bridge || seed % 3 != 0, repair: true, bridge:bridge);
                     var layer = new List<Stop> { prefix[cut.start] };
-                    if (cut.goal > 0 && seed % 3 != 1)
+                    if (cut.goal > 0 && seed % 3 != 1 && (!bridge || batch != 0))
                     {
                         int mask = 0;
                         for (int k = 0; k < cut.goal; ++k) mask |= _bits[order[k]];
@@ -80,7 +116,7 @@ public static partial class CompoundPlanner
                                 layer.AddRange(known.Take(3));
                     }
                     var suffix = order.Skip(cut.goal).ToArray();
-                    if (suffix.Length > 1 && seed % 4 >= 2)
+                    if (!_request.Compound!.FixedOrder && suffix.Length > 1 && seed % 4 >= 2)
                     {
                         int other = 1 + (seed / 4) % (suffix.Length - 1);
                         (suffix[0], suffix[other]) = (suffix[other], suffix[0]);
@@ -105,7 +141,15 @@ public static partial class CompoundPlanner
                     }
                 });
                 foreach (var job in jobs)
-                    if (job != null) { stats.GeometryPrefixes += job.Expanded; stats.FreeMoves += job.FreeMoves; }
+                    if (job != null)
+                    {
+                        stats.GeometryPrefixes += job.Expanded;
+                        stats.FreeMoves += job.FreeMoves;
+                        stats.ExitOptions += job.ExitOptions;
+                        stats.DrawTransfers += job.DrawTransfers;
+                        stats.SlideTransfers += job.SlideTransfers;
+                        stats.StirTransfers += job.StirTransfers;
+                    }
                 stats.RebuildTrials += jobs.Count(j => j != null);
                 foreach (var candidate in changes.Where(c => c != null).SelectMany(c => c).OrderBy(c => c.price))
                 {

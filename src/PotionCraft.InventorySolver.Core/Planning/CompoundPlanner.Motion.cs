@@ -62,10 +62,10 @@ public static partial class CompoundPlanner
                         var u = Point2.Cross(a,delta)/cross;
                         if (u >= lo && u <= hi) At(u);
                     }
-                    if (cut <= 0 || Travel(p, item, stop:cut) is not { Tail: { } rest } pivot) return;
+                    if (cut <= 0 || Travel(p, item, stop:cut) is not { Tail: not null } pivot) return;
                     var offset = _home - pivot.At;
                     if (offset.Length < .04f || Pour(pivot, pivot.At + offset * Math.Min(1,draw / offset.Length))
-                        is not { } moved) return;
+                        is not { Tail: { } rest } moved) return;
                     if ((moved.At + rest.End).DistanceTo(target) >= delta.Length - .015f) return;
                     FreeMoves++;
                     offer(moved);
@@ -77,11 +77,11 @@ public static partial class CompoundPlanner
 
             private Stop? Arc(Stop start, VortexDefinition gate, float travel)
             {
-                var arc = _sim.FollowArc(gate, start.At, _angle, start.Health, travel, coolBeforeMotion:true);
+                var arc = _sim.FollowArc(gate, start.At, start.Angle, start.Health, travel, coolBeforeMotion:true);
                 if (!arc.Success || arc.Minimum <= _reserve) return null;
                 FreeMoves++;
                 var step = new RecipeStep("vortex:" + gate.Id, "漩涡转向", 0, "沿漩涡转至标记处",
-                    arc.EndPosition, RecipeAction.VortexArc, _angle, travel);
+                    arc.EndPosition, RecipeAction.VortexArc, start.Angle, travel);
                 return new Stop(arc.EndPosition, arc.Health, start, step, tail:start.Tail);
             }
 
@@ -126,7 +126,7 @@ public static partial class CompoundPlanner
                         var pull = _tour.ClosestPour(spin.At,center) - spin.At;
                         if (Pour(spin, spin.At + pull * .78f) is not { } step ||
                             step.At.DistanceTo(center) >= r - .05f ||
-                            _sim.TouchingVortex(step.At, _angle, 0) != gate) continue;
+                            _sim.TouchingVortex(step.At, step.Angle, 0) != gate) continue;
                         pivot = step;
                         break;
                     }
@@ -139,11 +139,11 @@ public static partial class CompoundPlanner
 
             private Stop? Teleport(Stop start, VortexDefinition gate)
             {
-                var result = _sim.SimulateVortex(gate, start.At, _angle, start.Health, .45f, out _);
+                var result = _sim.SimulateVortex(gate, start.At, start.Angle, start.Health, .45f, out _);
                 if (!result.Success || result.Minimum <= _reserve) return null;
                 return new Stop(gate.ExitCenter, result.Health, start, new RecipeStep("vortex:" + gate.Id,
                     "漩涡传送", 0, "加热至传送，冷却后继续", gate.ExitCenter, RecipeAction.Vortex,
-                    _angle, targetHeat:.45f), tail:start.Tail);
+                    start.Angle, targetHeat:.45f), tail:start.Tail);
             }
         }
     }

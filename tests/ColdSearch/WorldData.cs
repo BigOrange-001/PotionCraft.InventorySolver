@@ -93,7 +93,13 @@ static class WorldData
         var radius = physics.Radius + points.Single(e => Id(e) == effect).GetProperty("radius").GetSingle();
         Dictionary<string,int>? limited = stock switch {
             "full" or "extended" or "nosalt" or "organic" => null,
-            // Stock immediately before the two-effect field report. No route or waypoints.
+            // Water, five resistances. Inventory only, without routes or waypoints.
+            "water5" => new() { ["Firebell"]=267, ["Goldthorn"]=34, ["Goodberry"]=19, ["HairyBanana"]=33,
+                ["Icefruit"]=6, ["Lifeleaf"]=14, ["Tangleweed"]=105, ["Terraria"]=334, ["ThunderThistle"]=29,
+                ["Waterbloom"]=222, ["Windbloom"]=82, ["DryadsSaddle"]=408, ["MadMushroom"]=166, ["Marshroom"]=33,
+                ["Mudshroom"]=189, ["ShadowChanterelle"]=11, ["StinkMushroom"]=353, ["SulphurShelf"]=174,
+                ["Weirdshroom"]=26, ["WitchMushroom"]=99 },
+            // Stock immediately before the two-effect field report.
             "paired" => new() { ["DreamBeet"]=9, ["Featherbloom"]=18, ["Firebell"]=347, ["Goldthorn"]=8,
                 ["Icefruit"]=32, ["Lifeleaf"]=116, ["Tangleweed"]=39, ["Terraria"]=286, ["Waterbloom"]=214,
                 ["Windbloom"]=293, ["DryadsSaddle"]=248, ["MadMushroom"]=67, ["Mudshroom"]=2,
