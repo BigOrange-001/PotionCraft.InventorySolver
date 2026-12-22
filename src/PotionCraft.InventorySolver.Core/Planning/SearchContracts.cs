@@ -274,6 +274,9 @@ public sealed class SearchDiagnostics
     public int DirectionPrograms { get; internal set; }
     public int DirectionTrials { get; internal set; }
     public int DirectionWins { get; internal set; }
+    public int SuffixPrograms { get; internal set; }
+    public int SuffixTrials { get; internal set; }
+    public int SuffixWins { get; internal set; }
     public int BalanceTests { get; internal set; }
     public int BalanceWins { get; internal set; }
     public int RecastTests { get; internal set; }
@@ -398,6 +401,9 @@ public sealed class SearchDiagnostics
         DirectionPrograms+=other.DirectionPrograms;
         DirectionTrials+=other.DirectionTrials;
         DirectionWins+=other.DirectionWins;
+        SuffixPrograms+=other.SuffixPrograms;
+        SuffixTrials+=other.SuffixTrials;
+        SuffixWins+=other.SuffixWins;
         BalanceTests+=other.BalanceTests;
         BalanceWins+=other.BalanceWins;
         RecastTests+=other.RecastTests;
