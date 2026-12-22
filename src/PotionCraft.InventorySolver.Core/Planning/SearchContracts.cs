@@ -232,6 +232,10 @@ public sealed class SearchDiagnostics
     public int MudSkips { get; internal set; }
     public int ArrangeTests { get; internal set; }
     public int ArrangeWins { get; internal set; }
+    public int PumpTests { get; internal set; }
+    public int PumpWins { get; internal set; }
+    public int RimPullTests { get; internal set; }
+    public int RimPullWins { get; internal set; }
     public int RimTests { get; internal set; }
     public int RimWins { get; internal set; }
     public int PullPairTests { get; internal set; }
@@ -302,6 +306,10 @@ public sealed class SearchDiagnostics
         MudSkips+=other.MudSkips;
         ArrangeTests+=other.ArrangeTests;
         ArrangeWins+=other.ArrangeWins;
+        PumpTests+=other.PumpTests;
+        PumpWins+=other.PumpWins;
+        RimPullTests+=other.RimPullTests;
+        RimPullWins+=other.RimPullWins;
         RimTests+=other.RimTests;
         RimWins+=other.RimWins;
         PullPairTests+=other.PullPairTests;

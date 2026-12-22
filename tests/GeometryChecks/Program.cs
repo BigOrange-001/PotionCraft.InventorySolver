@@ -841,6 +841,39 @@ Check(!bendSim.FollowArc(bend,default,0,1,1).Success,"arc must start inside the 
     Check(!ReachabilitySearch.FindOrder(3,1,2,Transit,_=>true,()=>true),
         "permutation search obeys its parent's deadline");
 }
+{
+    Check(ReachabilitySearch.PullInterval(new(4,0),new(8,0),2,out float lo,out float hi) &&
+        Math.Abs(lo-.25f)<.0001f && Math.Abs(hi-.75f)<.0001f,
+        "water can enter and leave a distant vortex before the dose is exhausted");
+    Check(ReachabilitySearch.PullInterval(new(1,0),new(2,0),2,out lo,out hi) &&
+        lo==0 && hi==1,"full pull segment inside the entry disk");
+    Check(!ReachabilitySearch.PullInterval(new(3,3),new(4,0),2,out _,out _) &&
+        !ReachabilitySearch.PullInterval(new(-3,0),new(4,0),2,out _,out _) &&
+        !ReachabilitySearch.PullInterval(new(3,0),new(0,0),2,out _,out _),
+        "missed, behind or zero-distance entry");
+}
+{
+    var pivot=new Point2(10,0);
+    var start=new Point2(10,-1.6f);
+    var finish=new Point2(10,1.45f);
+    float decay=1/(2*MathF.PI);
+    Point2 Rotate(Point2 p,float theta)
+    {
+        var d=p-pivot;
+        return pivot+d.Rotate(-theta*180/MathF.PI)*(1-decay*theta/d.Length);
+    }
+    Check(ReachabilitySearch.WaterJoint(start,finish,pivot,default,1.94f,decay,(a,d,b)=>
+    {
+        var x=Rotate(start,a);
+        var y=x*(1-d/x.Length);
+        return a>.1f && b>.1f && d>.1f && y.DistanceTo(pivot)<1.95f &&
+            Rotate(y,b).DistanceTo(finish)<.0002f;
+    },()=>false),"an intermediate pour restores radius and reaches an otherwise missed spiral exit");
+    Check(!ReachabilitySearch.WaterJoint(start,finish,pivot,default,1.94f,decay,
+        (_,_,_)=>true,()=>true),"spiral inverse honours cancellation");
+    Check(!ReachabilitySearch.WaterJoint(start,start,pivot,default,1.94f,decay,
+        (_,_,_)=>true,()=>false),"a zero-progress spiral loop is rejected");
+}
 var hooked = Herb("hook",4,2,native:new Point2[]{default,new(4,0),new(4,2)});
 var midway = Make(new[]{hooked},new(2,2));
 var split = new CooperativeSearchEngine().Search(midway,new SearchOptions(1,maxIngredients:1,workers:1));

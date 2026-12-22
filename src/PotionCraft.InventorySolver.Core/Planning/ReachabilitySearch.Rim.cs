@@ -44,6 +44,23 @@ internal sealed partial class ReachabilitySearch
         return false;
     }
 
+    // Clip the translated entry point q - f*d to the whirlpool disk.
+    // The vector d is from the base to an earlier point in this stroke.
+    internal static bool PullInterval(Point2 q,Point2 d,float radius,out float lo,out float hi)
+    {
+        lo=0; hi=0;
+        var length=d.Length;
+        if (length<.001f || radius<=0) return false;
+        var unit=d/length;
+        var side=Point2.Cross(unit,q);
+        var disc=radius*radius-side*side;
+        if (disc<=0) return false;
+        float at=Point2.Dot(unit,q),half=MathF.Sqrt(disc);
+        lo=Math.Clamp((at-half)/length,0,1);
+        hi=Math.Clamp((at+half)/length,0,1);
+        return hi>lo+.0001f;
+    }
+
     private void MatchRim()
     {
         var portals=_world.Map.Vortexes;
@@ -54,6 +71,8 @@ internal sealed partial class ReachabilitySearch
         var lane=_lane.Index/3;
         int round=_lane.Round;
         bool pair=lane%3==0 || bank==null;
+        bool spiral=(lane+round)%3!=0;
+        bool draw=(lane+round)%2!=0 && !_hasSwamp;
         bool lowCount=lane%3==2 || pair && (lane/3+round)%2==0;
         var fee=pool.GoalGold(_goal,lowCount ? 2 : cap);
         var brew=_request.Snapshot.Brew!;
@@ -63,6 +82,7 @@ internal sealed partial class ReachabilitySearch
         var timer=Stopwatch.StartNew();
         var seconds=Math.Min(.35,_options.BudgetSeconds*.062);
         bool Stop() { Check(); return timer.Elapsed.TotalSeconds>=seconds; }
+        bool Boost(Prefix node,VortexDefinition gate) => spiral && !Stop() && MatchPourArc(node,gate,Stop);
         var pivots=portals.OrderBy(p=>RayGap(p.EntryCenter)).Take(7).ToArray();
         var rng=new Random(104729*round+479*lane+113);
         var choices=_materials.Where(m=>!m.Path.Definition.IsTeleportation && m.Price<fee &&
@@ -101,11 +121,45 @@ internal sealed partial class ReachabilitySearch
                         tests++;
                         _stats.RimTests++;
                         var node=AdvanceTail(new Edge(before,m,1,at,null,cut,0,true));
-                        if (node==null || !SweepFinish(node,v)) return false;
+                        if (node==null || !(SweepFinish(node,v) || Boost(node,v))) return false;
                         _stats.RimWins++;
                         return true;
                     }
-                    if (Try(root)) return;
+                    bool WithDraw(Prefix before)
+                    {
+                        if (!draw || before.Tail!=null || !CanAdd(before.Used,m,before.Cost) ||
+                            before.Depth>=cap || !WorthTrying(before.Depth+1,before.Cost+m.Price,pool) ||
+                            Math.Abs(TierRules.DeltaAngle(before.Angle,_world.BaseAngle))>.0001f) return false;
+                        var relative=before.Position-_world.BasePosition;
+                        var radial=before.Position+lead-v.ColliderCenter+_world.Physics.Offset.Rotate(before.Angle);
+                        if (radial.Length<radius-.10f && rng.Next(4)!=0) return false;
+                        var side=0f;
+                        int probes=0;
+                        var limit=Math.Max(1,m.WaterCuts.Length/26);
+                        for (int i=-1;i<m.WaterCuts.Length;i+=limit)
+                        {
+                            var arc=i<0 ? 0 : path.ArcAt(m.WaterCuts[i]);
+                            if (arc>=cut-.03f) break;
+                            var vector=relative+path.AtDistance(arc);
+                            if (!PullInterval(radial,vector,radius,out var lo,out var hi)) continue;
+                            var f=((round+i+lane)%3) switch { 0=>lo+.013f*(hi-lo),1=>hi-.013f*(hi-lo),_=>.5f*(hi+lo) };
+                            float amount=vector.Length*f;
+                            if (amount<.025f || Math.Abs(amount-side)<.15f) continue;
+                            side=amount;
+                            if (Stop()) return true;
+                            if (probes++>=4) break;
+                            var first=i<0 ? before : AdvanceTail(new Edge(before,m,1,default,null,arc,0,true));
+                            if (first==null) continue;
+                            var after=Pull(first,first.Position-vector*f);
+                            if (after==null) continue;
+                            var node=AdvanceTail(new Edge(after,i<0 ? m : null,1,default,null,cut,0,true));
+                            if (node==null || _sim.TouchingVortex(node.Position,node.Angle,-.005f)!=v) continue;
+                            _stats.RimPullTests++;
+                            if (SweepFinish(node,v) || Boost(node,v)) { _stats.RimPullWins++; return true; }
+                        }
+                        return false;
+                    }
+                    if (Try(root) || WithDraw(root)) return;
                     if (pair)
                     {
                         var aim=center-root.Position-_world.Physics.Offset.Rotate(root.Angle);
@@ -119,12 +173,15 @@ internal sealed partial class ReachabilitySearch
                                 var before=Advance(root,item,item.Path.GrindAtArc(s));
                                 return before!=null && Try(before);
                             })) return;
+                            if (draw && a.End.DistanceTo(aim)<radius+3.5f && Advance(root,item,1) is {} full &&
+                                WithDraw(full)) return;
                             if (tests>12) break;
                         }
                         continue;
                     }
                     int ix=Approaches.Bin(center.X),iy=Approaches.Bin(center.Y);
-                    int pad=Approaches.Bin(radius+_world.Physics.Offset.Length)+1;
+                    var searchRadius=radius+_world.Physics.Offset.Length+(draw ? 2.5f : 0);
+                    int pad=Approaches.Bin(searchRadius)+1;
                     var nearby=new List<(Prefix p,double score)>();
                     for (int x=ix-pad;x<=ix+pad;x++)
                     for (int y=iy-pad;y<=iy+pad;y++)
@@ -132,11 +189,11 @@ internal sealed partial class ReachabilitySearch
                         var p=bank!.At(x,y);
                         if (p==null || p.Depth>=cap || p.Cost+m.Price>=fee || p.Tail!=null) continue;
                         var distance=p.Position.DistanceTo(center);
-                        if (distance>radius+_world.Physics.Offset.Length) continue;
-                        nearby.Add((p,(lowCount ? p.Depth*10 : 0)+p.Cost-distance*1.2+rng.NextDouble()*3));
+                        if (distance>searchRadius) continue;
+                        nearby.Add((p,(lowCount ? p.Depth*10 : 0)+p.Cost+(draw ? Math.Abs(distance-radius) : -distance*1.2)+rng.NextDouble()*3));
                     }
                     foreach (var (p,_) in nearby.OrderBy(t=>t.score).Take(10))
-                        if (Try(p)) return;
+                        if (Try(p) || WithDraw(p)) return;
                 }
             }
         }
