@@ -63,6 +63,8 @@ internal sealed partial class ReachabilitySearch
         internal bool Spare;
         internal List<Prefix>? Nodes;
         internal int Depth, Single, Pair;
+        internal float BestGap = float.PositiveInfinity, BestWalk = float.PositiveInfinity;
+        internal int Stagnant;
         internal bool PortalsChecked, ControlsChecked, PairsRotated, Joined;
         internal int Steering, GuidedSteering, Round, SteeringPass, Combinations;
         internal int OpeningPass, WaterPairs, MixPass, Discount, DrawRound, FanPass, TransitPass;
@@ -428,6 +430,21 @@ internal sealed partial class ReachabilitySearch
             foreach (var child in next)
                 if (child.Steps[^1].Action == RecipeAction.Vortex && _order.TerminalMaterialsSatisfied(child.Used) &&
                     Finish(child.Steps, child.Position, child.Steps[^1].ExpectedAngle)) return;
+            if (next.Count > 0)
+            {
+                float best = next.Min(p => RayGap(p.Position));
+                var field = _field;
+                float walk = field == null ? float.PositiveInfinity : next.Min(p => field.DistanceAt(p.Position));
+                if (best < _lane.BestGap - .05f || walk < _lane.BestWalk - .05f)
+                {
+                    _lane.BestGap = Math.Min(best, _lane.BestGap);
+                    _lane.BestWalk = Math.Min(walk, _lane.BestWalk);
+                    _lane.Stagnant = 0;
+                }
+                else _lane.Stagnant++;
+                _stats.BestRayGap = _lane.BestGap;
+                _stats.StagnantLayers = Math.Max(_stats.StagnantLayers, _lane.Stagnant);
+            }
             frontier = _lane.Nodes = next;
             _lane.Depth++;
             _lane.Single = _lane.Pair = 0;

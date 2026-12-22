@@ -196,6 +196,11 @@ public sealed class SearchDiagnostics
     public int JoinOffers { get; internal set; }
     public int JoinHits { get; internal set; }
     public int GeometryDepth { get; internal set; }
+    public float? BestRayGap { get; internal set; }
+    public int StagnantLayers { get; internal set; }
+    public int BeamLandings { get; internal set; }
+    public int RepeatedLandings { get; internal set; }
+    public int SkippedLandings { get; internal set; }
     public int GeometryIntersections { get; internal set; }
     public int GeometryReplays { get; internal set; }
     public double GeometryMilliseconds { get; internal set; }
@@ -347,6 +352,11 @@ public sealed class SearchDiagnostics
         JoinHits += other.JoinHits;
         GeometryWorkerSeconds += other.GeometryMilliseconds*.001;
         GeometryDepth = Math.Max(GeometryDepth, other.GeometryDepth);
+        if (other.BestRayGap is { } gap && (!BestRayGap.HasValue || gap < BestRayGap.Value)) BestRayGap = gap;
+        StagnantLayers = Math.Max(StagnantLayers, other.StagnantLayers);
+        BeamLandings += other.BeamLandings;
+        RepeatedLandings += other.RepeatedLandings;
+        SkippedLandings += other.SkippedLandings;
         GeometryIntersections += other.GeometryIntersections;
         GeometryReplays += other.GeometryReplays;
         StitchWins += other.StitchWins;

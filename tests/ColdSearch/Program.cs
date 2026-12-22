@@ -5,7 +5,7 @@ using PotionCraftInventorySolver.Core.Planning;
 using PotionCraftInventorySolver.Core.Simulation;
 
 CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
-if (args.Length < 6) throw new ArgumentException("maps base effect tier stock seconds [workers] [mode] [vortex] [memoryMiB]");
+if (args.Length < 6) throw new ArgumentException("maps base effect tier stock seconds [workers] [mode] [vortex] [memoryMiB] [segmented] [fixed|adaptive] [safeOnly]");
 var map = args[1];
 var effect = args[2];
 var tier = int.Parse(args[3]);
@@ -19,7 +19,8 @@ var memory = int.Parse(args.ElementAtOrDefault(9) ?? "4096");
 var segmented = bool.Parse(args.ElementAtOrDefault(10) ?? "false");
 if (segmented && (seconds < 1 || Math.Round(seconds) != seconds)) throw new ArgumentException("whole seconds required for segments");
 CooperativeSearchEngine.PreferredWorkers = workers;
-var request = WorldData.Load(args[0], map, effect, tier, stock, mode, vortex);
+var request = WorldData.Load(args[0], map, effect, tier, stock, mode, vortex,
+    bool.Parse(args.ElementAtOrDefault(12) ?? SearchPolicy.SafeOnlyByDefault.ToString()));
 ThreadPool.GetMinThreads(out var threads, out var io);
 ThreadPool.SetMinThreads(Math.Max(threads, workers), io);
 using var process = Process.GetCurrentProcess();
@@ -38,18 +39,24 @@ var result = engine.Search(request, opts);
 var slices = new List<object>();
 double? firstGoal = null;
 double start = 0;
-int round = 0;
+int round = 0, stalled = 0;
+long lastExpanded = -1;
 while (true)
 {
     var now = watch.Elapsed.TotalSeconds;
     var d = result.Diagnostics;
     if (d?.FirstGoalSeconds is { } first) firstGoal ??= start + first;
     var goals=result.Candidates.Select(c=>c.Plan).Where(p=>p.MeetsOrder && p.PredictedTier==tier).ToArray();
-    var more = budget.ShouldAdvance(now,result.Status,false,d?.DeferredEdges ?? 0,d?.GeometryTimedOut==true);
+    // Match SolverController when every lane has already exhausted its
+    // depth or inventory. Avoid timing thousands of empty continuations.
+    stalled = result.Seconds < .15 && result.Expanded == lastExpanded ? stalled + 1 : 0;
+    lastExpanded = result.Expanded;
+    var more = stalled < 3 && budget.ShouldAdvance(now,result.Status,false,d?.DeferredEdges ?? 0,d?.GeometryTimedOut==true);
     var choice = PlanAlternative.Select(result.Candidates,request.SafeOnly).FirstOrDefault()?.Plan;
     var stop = more && progress.Observe(budget,request,choice);
     slices.Add(new { start, now, reason=stop ? progress.Reason : null, d?.GeometryWorkerSeconds, opts.MaxIngredients, d?.CheckpointStates,d?.GeometryPrefixes,
-        d?.GeometryDepth,d?.JoinOffers,d?.JoinHits,d?.RefitTrials,d?.RefitWins,d?.DeferredEdges,d?.MemoryLimited,
+        d?.GeometryDepth,d?.BestRayGap,d?.StagnantLayers,d?.BeamLandings,d?.RepeatedLandings,d?.SkippedLandings,
+        d?.VortexSimulations,d?.GeometryReplays,d?.JoinOffers,d?.JoinHits,d?.RefitTrials,d?.RefitWins,d?.DeferredEdges,d?.MemoryLimited,
         d?.ReverseWindows,d?.ReverseAttempts,d?.ReverseWins,d?.BridgeAttempts,d?.BridgeWins,d?.SlideAttempts,d?.SlideWins,d?.HullFamilies,d?.HullWins,d?.RotatedPairWins,
         d?.SweepPairs,d?.SweepWins,
         d?.SingleReplays,d?.SingleNominal,d?.SingleFragile,
@@ -80,7 +87,7 @@ var firstPlan = firstCandidate == null ? null : Stress.Evaluate(request,firstCan
 var plans = result.Candidates.Where(c => c.Plan.MeetsOrder && c.Plan.PredictedTier == tier)
     .Select(c => Stress.Evaluate(request,c.Plan,tier,vortex)).ToArray();
 Console.WriteLine(JsonSerializer.Serialize(new {
-    map, effect, tier, stock, mode = mode.ToString(), vortex, seconds, opts.Workers, opts.MemoryMiB,
+    map, effect, tier, stock, safeOnly=request.SafeOnly, mode = mode.ToString(), vortex, seconds, opts.Workers, opts.MemoryMiB,
     process.Id, elapsed, cpu, peak, bytesAllocated, gcPaused, overrun = elapsed > seconds,
     status = result.Status.ToString(), result.Detail, stats?.GeometryDepth, stats?.GeometryIntersections,
     stats?.GeometryReplays, stats?.GeometryPrefixes, stats?.VortexSimulations, FirstGoalSeconds = firstGoal, segmented, slices,
