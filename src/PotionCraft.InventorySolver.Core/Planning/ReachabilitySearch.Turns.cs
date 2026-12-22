@@ -180,28 +180,61 @@ internal sealed partial class ReachabilitySearch
     // The queued contour is still only a proposal. Insert new ingredients
     // before the existing salt action so the entire tail turns once. The
     // bottle does not turn again, and there is no extra charge for salt.
+    // Ordinary hints are concatenated before the turn. A vortex moves
+    // the bottle without consuming queued distance. Keep the old boundary
+    // as a partial stir even after the concatenation has moved the end.
+    internal static int QueueSalt(Prefix node)
+    {
+        if (node.Tail!=null) return -1;
+        var steps=node.Steps;
+        int i=steps.Length-1;
+        while (i>=0 && steps[i].Action is RecipeAction.Vortex or RecipeAction.VortexArc) i--;
+        if (i<2 || steps[i].Action!=RecipeAction.Stir || !steps[i].StirToEnd ||
+            steps[i].TravelDistance<=0) return -1;
+        while (--i>0)
+        {
+            var s=steps[i];
+            if (s.Action is RecipeAction.Vortex or RecipeAction.VortexArc) continue;
+            if (s.Action==RecipeAction.Stir && !s.StirToEnd) continue;
+            if (s.Action==RecipeAction.Salt && steps[i-1].Action==RecipeAction.Ingredient &&
+                steps[i-1].QueueOnly && !steps[i-1].IsTeleportation) return i;
+            break;
+        }
+        return -1;
+    }
+
     private float QueuedHeading(Prefix node)
     {
-        var steps=node.Steps;
-        if (steps.Length<3 || steps[^1].Action!=RecipeAction.Stir || !steps[^1].StirToEnd ||
-            steps[^2].Action!=RecipeAction.Salt || steps[^3].Action!=RecipeAction.Ingredient ||
-            !steps[^3].QueueOnly || steps[^3].IsTeleportation) return 0;
-        var salt=steps[^2];
+        var index=QueueSalt(node);
+        if (index<0) return 0;
+        var salt=node.Steps[index];
         if (salt.IngredientId!=_world.Salts.SunId && salt.IngredientId!=_world.Salts.MoonId) return 0;
         return salt.Amount*(salt.IngredientId==_world.Salts.SunId ?
             _world.Salts.SunDeltaDegrees : _world.Salts.MoonDeltaDegrees);
     }
 
-    private static RecipeStep[] EnlargeQueue(Prefix node,Material m,float grind,float arc,Point2 end,bool finish)
+    internal static RecipeStep[] EnlargeQueue(Prefix node,Material m,float grind,float arc,Point2 end,bool finish)
     {
         var steps=node.Steps;
-        var next=new RecipeStep[steps.Length+1];
-        Array.Copy(steps,next,steps.Length-2);
-        next[^3]=new RecipeStep(m.Id,m.Path.Definition.Name,grind,"一并投料后再转向",steps[^3].ExpectedPosition,
-            expectedAngle:steps[^3].ExpectedAngle,queueOnly:true);
-        next[^2]=steps[^2];
+        int index=QueueSalt(node);
+        bool merge=steps[^1].Action==RecipeAction.Stir;
+        var next=new RecipeStep[steps.Length+(merge ? 1 : 2)];
+        Array.Copy(steps,next,index);
+        var before=steps[index-1];
+        next[index]=new RecipeStep(m.Id,m.Path.Definition.Name,grind,"一并投料后再转向",before.ExpectedPosition,
+            expectedAngle:before.ExpectedAngle,queueOnly:true);
+        Array.Copy(steps,index,next,index+1,steps.Length-index);
+        if (merge) arc+=steps[^1].TravelDistance;
+        else
+        {
+            int i=steps.Length-1;
+            while (steps[i].Action!=RecipeAction.Stir) i--;
+            var old=steps[i];
+            next[i+1]=new RecipeStep(old.IngredientId,old.Name,0,"搅至漩涡入口",old.ExpectedPosition,
+                RecipeAction.Stir,old.ExpectedAngle,old.TravelDistance,stirToEnd:false);
+        }
         next[^1]=new RecipeStep(m.Id,m.Path.Definition.Name,0,"沿旋转后的组合路径搅拌",end,
-            RecipeAction.Stir,node.Angle,steps[^1].TravelDistance+arc,finish);
+            RecipeAction.Stir,node.Angle,arc,finish);
         return next;
     }
 
@@ -210,11 +243,15 @@ internal sealed partial class ReachabilitySearch
         var m=edge.Ingredient!;
         var node=edge.Source;
         var path=m.Path.AtGrind(edge.Grind).Rotate(edge.Carry);
+        if (edge.KeepTail) path=path.Prefix(edge.Cut);
         var moved=RecipeReplay.Stir(_world.Physics,_routing,node.Position,path,node.Angle,node.Health,Check);
         if (!moved.Success || !_sim.InitialPositionAllowed(moved.EndPosition)) return null;
-        var steps=EnlargeQueue(node,m,edge.Grind,path.Length,moved.EndPosition,true);
-        return new Prefix(moved.EndPosition,steps,node.Used.Add(m.Id),node.Cost+m.Price,
-            moved.Health,node.Angle,node.Depth+1);
+        var steps=EnlargeQueue(node,m,edge.Grind,path.Length,moved.EndPosition,!edge.KeepTail);
+        var tail=edge.KeepTail ? new Remainder(m,QueueSalt(node),edge.Cut,edge.Carry) : null;
+        var result=new Prefix(moved.EndPosition,steps,node.Used.Add(m.Id),node.Cost+m.Price,
+            moved.Health,node.Angle,node.Depth+1,tail);
+        if (edge.Portal!=null) return ThroughPortal(result,edge.Portal);
+        return result;
     }
 
     private void CloseQueue(Prefix node,Material m,float carry)

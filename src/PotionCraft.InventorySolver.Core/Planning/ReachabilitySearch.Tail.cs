@@ -48,7 +48,7 @@ internal sealed partial class ReachabilitySearch
             var old = steps[index];
             var grind = m.Path.GrindAtArc(cut);
             steps[index] = new RecipeStep(m.Id,m.Path.Definition.Name,grind,old.Instruction,old.ExpectedPosition,
-                expectedAngle:old.ExpectedAngle,travelDistance:old.TravelDistance,stirToEnd:old.StirToEnd);
+                expectedAngle:old.ExpectedAngle,travelDistance:old.TravelDistance,stirToEnd:old.StirToEnd,queueOnly:old.QueueOnly);
         }
         return new Prefix(stroke.EndPosition,steps,first ? source.Used.Add(m.Id) : source.Used,
             source.Cost+(first ? m.Price : 0),stroke.Health,source.Angle,source.Depth+(first ? 1 : 0),
@@ -72,14 +72,14 @@ internal sealed partial class ReachabilitySearch
         while (last>first && original[last].Action is RecipeAction.Vortex or RecipeAction.VortexArc or RecipeAction.Pour)
             --last;
         if (original[first].Action!=RecipeAction.Ingredient || original[first].IngredientId!=m.Id ||
-            original[first].QueueOnly || original[last].StirToEnd ||
+            original[last].StirToEnd ||
             last>first && original[last].Action!=RecipeAction.Stir) return null;
         var grind=profile.GrindAtArc(tail.Cursor);
         if (Math.Abs(profile.AtGrind(grind).Length-tail.Cursor)>.0001f) return null;
         var steps=(RecipeStep[])original.Clone();
         var put=steps[first];
         steps[first]=new RecipeStep(m.Id,put.Name,grind,first==last?"冷锅搅到底":put.Instruction,
-            put.ExpectedPosition,expectedAngle:put.ExpectedAngle,travelDistance:put.TravelDistance,stirToEnd:first==last);
+            put.ExpectedPosition,expectedAngle:put.ExpectedAngle,travelDistance:put.TravelDistance,stirToEnd:first==last || put.QueueOnly,queueOnly:put.QueueOnly);
         if (last>first)
         {
             var stir=steps[last];

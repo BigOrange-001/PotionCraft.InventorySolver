@@ -234,14 +234,14 @@ internal sealed partial class ReachabilitySearch
                 var path = pending.Path.Full;
                 var cursor = cut > 0 ? cut : node.Tail!.Cursor;
                 var residual = path.End - path.AtDistance(cursor);
-                var turn=(node.Tail?.Rotation ?? 0)+(_request.RotatePathOnPour ? angle-node.Angle : 0);
+                var turn=(node.Tail?.Rotation ?? queued)+(_request.RotatePathOnPour ? angle-node.Angle : 0);
                 var predicted=end+(Math.Abs(turn)<1e-6f ? residual : residual.Rotate(turn));
                 // The unused tail has already been paid for. Estimate its most
                 // useful displacement without treating that estimate as a hit.
                 score = Math.Min(score, spent + Guide(predicted) + .22f);
                 if (chained && (portal!=null || node.Tail!=null) && path.Length-cursor>.8f)
                 {
-                    var moving=node.Tail?.Oriented ?? path;
+                    var moving=node.Tail?.Oriented ?? (queued!=0 ? path.Rotate(queued) : path);
                     var at=end-moving.AtDistance(cursor);
                     var step=Math.Max(.52f,(moving.Length-cursor)/12);
                     for (var arc=cursor+step;arc<moving.Length;arc+=step)
@@ -395,6 +395,25 @@ internal sealed partial class ReachabilitySearch
                     TurnInPlace(node,m,false);
                 if (carry!=0 && !m.Path.Definition.IsTeleportation && (m.Price<shortest*3 || lane%2==1))
                 {
+                    if (chained && m.Price<=shortest*2.6)
+                    {
+                        var path=m.Path.Full;
+                        var offset=_world.Physics.Offset.Rotate(node.Angle);
+                        foreach (var gate in _world.Map.Vortexes)
+                        {
+                            var radius=gate.ColliderRadius+_world.Physics.Radius-.037f;
+                            var delta=gate.ColliderCenter-p-offset;
+                            if (delta.Length>path.Length+radius) continue;
+                            var center=delta.Rotate(-carry);
+                            if (!path.Bounds.Expand(radius).Contains(center)) continue;
+                            InsideDisk(path,center,radius,.017f,path.Length-.028f,t=>
+                            {
+                                Offer(node,m,1,gate.ExitCenter,gate,t,keep:true,carry:carry);
+                                if (arcs) Offer(node,m,1,p+path.AtDistance(t).Rotate(carry),cut:t,keep:true,carry:carry);
+                                return false;
+                            });
+                        }
+                    }
                     foreach (var sample in m.Path.Templates)
                         Offer(node,m,sample.Grind,p+sample.Path.End.Rotate(carry),carry:carry);
                     var aligned=Project(m.Path,(aim-p).Rotate(-carry));

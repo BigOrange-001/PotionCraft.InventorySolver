@@ -1039,6 +1039,34 @@ using (var session = new SearchSession())
     }),"");
     Check(RecipeReplay.Run(r,plan).Success,"next ingredient starts with the earlier stroke exhausted");
 }
+{
+    var gate=new VortexDefinition("carry",new(0,2.18f),new(0,2.18f),.36f,new(5,5),
+        new Polyline(new Point2[]{default,new(5,2.82f)}));
+    var first=Herb("east1",2,0);
+    var second=Herb("east2",4,0,.5f);
+    var request=Make(new[]{first,second},new(5,8),salt:90,rotation:90,portals:new[]{gate});
+    var held=new IngredientUsage(new Dictionary<string,int>(),new[]{first.Id,second.Id});
+    var item=new ReachabilitySearch.Material(second,request.Snapshot.Inventory[1],held,new(0,1));
+    var before=new ReachabilitySearch.Prefix(new(5,5),new[]{
+        new RecipeStep(first.Id,"",1,"",default(Point2),queueOnly:true),
+        new RecipeStep("Moon","",0,"",default(Point2),RecipeAction.Salt,90,amount:90),
+        new RecipeStep(first.Id,"",0,"",new(0,2),RecipeAction.Stir,90,2),
+        new RecipeStep("vortex:carry","",0,"",new(5,5),RecipeAction.Vortex,90,isTeleportation:true,targetHeat:.8f)
+    },held.Add(first.Id),10,1,90,1);
+    var expanded=ReachabilitySearch.EnlargeQueue(before,item,1,3,new(5,8),false);
+    var heldTail=new ReachabilitySearch.Prefix(new(5,8),expanded,before.Used.Add(second.Id),12,1,90,2,new(item,1,3,90));
+    var done=ReachabilitySearch.SettleTail(heldTail)!;
+    Check(ReachabilitySearch.QueueSalt(heldTail)<0 && ReachabilitySearch.QueueSalt(done)==2 &&
+        !done.Steps[3].StirToEnd && done.Steps[3].TravelDistance==2 && done.Steps[1].QueueOnly &&
+        done.Steps[1].GrindFraction==.5f && done.Steps[^1].StirToEnd && before.Steps[2].StirToEnd,
+        "one shared turn can carry the next ingredient past a vortex without consuming the next hint");
+    var carriedPlan=new RecipePlan(1,"Water/Test",done.Steps.Append(
+        new RecipeStep("Test","",0,"",new(5,8),RecipeAction.Collect,90)),"");
+    Check(RecipeReplay.Run(request,carriedPlan).Success,"regrind a queued herb behind a portal and replay both halves");
+    var wet=new ReachabilitySearch.Prefix(new(5,5),before.Steps.Append(
+        new RecipeStep("base:Water","",0,"",new(4,4),RecipeAction.Pour,82)).ToArray(),before.Used,10,1,82,1);
+    Check(ReachabilitySearch.QueueSalt(wet)<0,"pour must not leave an obsolete queue orientation");
+}
 var firstCount = new RecipePlan(1, "Water/Test", new[] { new RecipeStep("a","",1,"",default(Point2)) },
     "", materialCost:new MaterialCost(0,8), optimization:OptimizationMode.CountFirst);
 var firstMoney = new RecipePlan(1, "Water/Test", new[] { new RecipeStep("b","",1,"",default(Point2)),
