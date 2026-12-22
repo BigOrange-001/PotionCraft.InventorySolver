@@ -36,7 +36,7 @@ internal sealed partial class ReachabilitySearch
 
     // A lower-cost or shorter route can be hidden behind a bend. Search
     // orientation and remaining contour together, paying only for actual salt.
-    private void SearchChords(Prefix root, bool replacing=false,int retry=0)
+    private void SearchChords(Prefix root, bool replacing=false,int retry=0,double allowance=double.PositiveInfinity)
     {
         if (_field == null || !_request.AllowRotationSalts || _order.ForbidsSalts || _options.MaxIngredients < 1) return;
         var salts = _world.Salts;
@@ -61,7 +61,7 @@ internal sealed partial class ReachabilitySearch
         int index = _lane.Index - _lane.Index / 6 + retry*7;
         var n = Math.Max(1,_lane.Count - _lane.Count / 6);
         var stopwatch = Stopwatch.StartNew();
-        var seconds = Math.Min(_options.BudgetSeconds*(retry>0 ? .52 : .32),6);
+        var seconds = Math.Min(allowance, Math.Min(_options.BudgetSeconds*(retry>0 ? .52 : .32),6));
         int work = pair || replacing ? 1 : Math.Min(available.Length, Math.Max(1,(available.Length+n-1)/n));
         for (int attempt=0; attempt<work && stopwatch.Elapsed.TotalSeconds < seconds; attempt++)
         {
@@ -266,8 +266,13 @@ internal sealed partial class ReachabilitySearch
                     Suggest(delta,next,delta.Rotate(from.Spin));
                 }
             }
+            bool bridge=pair && !replacing && range>32 && root.Depth+3<=_options.MaxIngredients &&
+                double.IsPositiveInfinity(pool.GoalGold(_goal,chain.Count+1)) &&
+                _materials.Any(m=>m.Path.Definition.IsTeleportation);
+            var ledges=new Dictionary<(int,int,int),Joint>();
+            double limit=bridge ? until*.56 : until;
             Expand(search);
-            while (queue.TryPop(out var s,out _) && stopwatch.Elapsed.TotalSeconds < until)
+            while (queue.TryPop(out var s,out _) && stopwatch.Elapsed.TotalSeconds < limit)
             {
                 Check();
                 if (!WorthTrying(count,s.Cost,pool)) continue;
@@ -343,8 +348,25 @@ internal sealed partial class ReachabilitySearch
                 }
                 if (visited.Count > capacity/2) break;
                 if (strokeCost.Count > capacity*3) strokeCost.Clear();
-                if (pos.DistanceTo(_target) > .01f)
-                    Expand(new Joint(pos,s.Arc,s.Spin,moved.Health,total,steps));
+                var pivot=new Joint(pos,s.Arc,s.Spin,moved.Health,total,steps);
+                if (bridge && gap<range-10 && gap>4 && pivot.Health>.22f)
+                {
+                    var bin=((int)Math.Floor(pos.X),(int)Math.Floor(pos.Y),item);
+                    if (!ledges.TryGetValue(bin,out var previous) || gap<RayGap(previous.P))
+                        ledges[bin]=pivot;
+                }
+                if (pos.DistanceTo(_target) > .01f) Expand(pivot);
+            }
+            if (bridge && ledges.Count>0 && double.IsPositiveInfinity(pool.GoalGold(_goal,chain.Count+1)))
+            {
+                var jump=CrossBarrier(root,chain,ledges.Values,index);
+                var time=until-stopwatch.Elapsed.TotalSeconds;
+                if (jump!=null && time>.02)
+                {
+                    _stats.BarrierStarts++;
+                    _stats.BarrierGap=Math.Min(_stats.BarrierGap ?? float.MaxValue,RayGap(jump.Position));
+                    SearchChords(jump,true,retry,time);
+                }
             }
 
             (int,int,int,int) Cell(Point2 p, float arc, float health) =>

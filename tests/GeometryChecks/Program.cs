@@ -681,6 +681,17 @@ Check(Probe(Make(new[]{east}, new(10,0), portals:new[]{portal}), 1)?.Plan.UsesVo
         new("one","",0,"",new(0,1),RecipeAction.Stir,90,1,false),
         new("one","",0,"",new(0,3),RecipeAction.Stir,90,2,false)
     };
+    var shortPath=ReachabilitySearch.TrimQueue(joinedStrokes[..^1],0,profiles,1,out var paid);
+    Check(shortPath!=null && paid==1 && shortPath.Length==3 && shortPath[^1].StirToEnd &&
+        Math.Abs(profiles[0].AtGrind(shortPath[0].GrindFraction).Length-1)<.0001f,
+        "cut at the real cursor before a crystal and discard the unpaid tail");
+    var mid=ReachabilitySearch.TrimQueue(joinedStrokes,0,profiles,3,out paid);
+    Check(mid!=null && paid==2 && mid[0].GrindFraction==1 && mid[^1].StirToEnd &&
+        Math.Abs(profiles[1].AtGrind(mid[1].GrindFraction).Length-1)<.0001f,
+        "keep full first item and cut inside the second");
+    Check(ReachabilitySearch.TrimQueue(joinedStrokes,0,profiles,2.01f,out _)==null &&
+        ReachabilitySearch.TrimQueue(joinedStrokes,0,profiles,4.1f,out _)==null,
+        "cannot trim below minimum grind or past end");
     var separate=ReachabilitySearch.SeparateStrokes(q,joinedStrokes,0,0,profiles)!;
     Check(separate.Length==7 && separate[3].StirToEnd && separate[4].IngredientId=="two" &&
         separate[5].Amount==90 && separate[6].TravelDistance==1,
