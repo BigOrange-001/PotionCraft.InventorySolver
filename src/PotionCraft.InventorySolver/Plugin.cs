@@ -25,7 +25,7 @@ public sealed class Plugin : BaseUnityPlugin
 {
     public const string PluginGuid = "dev.potioncraft.inventorysolver";
     public const string PluginName = "Potion Craft Inventory Solver";
-    public const string PluginVersion = "0.9.6";
+    public const string PluginVersion = "0.9.7";
     private bool _quitting;
     private readonly NativeAssets _assets = new NativeAssets();
     private readonly RuntimeStartupGate _startup = new RuntimeStartupGate();
@@ -67,7 +67,7 @@ public sealed class Plugin : BaseUnityPlugin
             "搜索并行度。0 自动使用约 80% 逻辑处理器，正数指定上限（最多 32）。").Value;
         _layout = new PanelLayoutSettings(Config);
         _superGarden = Config.Bind("Garden", "SuperGarden", false,
-            "缩小作物的贴图和种植半径至原来的 1/3。关闭不移动已种植的作物，密植区域可能重叠。");
+            "仅将种植碰撞半径缩至原来的 1/3，植物保持原大小。密植时贴图可能重叠，关闭后保留种植位置。");
         _logSnapshots = Config.Bind("Diagnostics", "LogSnapshots", true, "Log customer/inventory changes and a bottle-position sample every two seconds.");
         Logger.LogInfo(PluginName + " " + PluginVersion + ": waiting for Unity PlayerInput and loaded game; native hooks deferred.");
     }

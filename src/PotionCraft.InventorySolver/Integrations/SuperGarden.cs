@@ -21,14 +21,12 @@ internal static class SuperGarden
     public static bool Enabled { get; private set; }
 
     // The scene owns the plants. Retaining a baseline must not retain unloaded saves.
-    private sealed class Original
+    private sealed class OriginalRadius
     {
         public readonly float Radius;
-        public readonly Vector3 Anchor;
-        public Original(CircleCollider2D circle, Transform anchor)
-        { Radius = circle.radius; Anchor = anchor.localScale; }
+        public OriginalRadius(CircleCollider2D circle) => Radius = circle.radius;
     }
-    private static readonly ConditionalWeakTable<GrowingSpotController, Original> Originals = new();
+    private static readonly ConditionalWeakTable<GrowingSpotController, OriginalRadius> Originals = new();
 
     private static class Zones
     {
@@ -54,9 +52,6 @@ internal static class SuperGarden
                 "PotionCraft.Assemblies.BuildModeColliderSnapSystem.Entities.SlidingSurface", throwOnError: true);
             harmony.Patch(AccessTools.Method(surface, "CreateCandidates"),
                 transpiler: new HarmonyMethod(typeof(SuperGarden), nameof(IncludeShortSegments)));
-            harmony.Patch(AccessTools.Method(typeof(BuildableItemFromInventoryVisualObject),
-                nameof(BuildableItemFromInventoryVisualObject.UpdateScale)),
-                postfix: new HarmonyMethod(typeof(SuperGarden), nameof(AfterScale)));
             harmony.Patch(AccessTools.Method(typeof(GrowingSpotController),
                 nameof(GrowingSpotController.OnBuildableItemFromInventoryInit)),
                 postfix: new HarmonyMethod(typeof(SuperGarden), nameof(AfterInit)));
@@ -82,26 +77,15 @@ internal static class SuperGarden
             code[i].operand = AccessTools.Method(typeof(SuperGarden), nameof(SnapThreshold));
             matches++;
         }
-        if (matches != 1) throw new InvalidOperationException("无法识别种植吸附阈值，已取消缩小作物");
+        if (matches != 1) throw new InvalidOperationException("无法识别种植吸附阈值，已取消缩小种植半径");
         return code;
     }
-
-    // Native UpdateScale always starts from the unmodified mirrored and animated scale.
-    // Only scale the sprite subtree (including its hit and watering polygons), never its parent position.
-    private static void AfterScale(BuildableItemFromInventoryVisualObject __instance)
-    {
-        if (!Enabled || __instance.GetComponent<GrowingSpotVisualObjectExtender>() == null) return;
-        __instance.transform.localScale = Small(__instance.transform.localScale);
-    }
-
-    private static Vector3 Small(Vector3 original) =>
-        new Vector3(original.x * GardenPolicy.SmallScale, original.y * GardenPolicy.SmallScale, original.z);
 
     private static void AfterInit(GrowingSpotController __instance)
     {
         if (!Enabled) return;
         try { Resize(__instance, null); }
-        catch (Exception ex) { _warn?.Invoke("New plant scale failed: " + ex); }
+        catch (Exception ex) { _warn?.Invoke("New plant collider resize failed: " + ex); }
     }
 
     private static void Resize(GrowingSpotController spot, HashSet<BuildZoneRoomActualCollider>? dirty)
@@ -109,16 +93,16 @@ internal static class SuperGarden
         if (spot == null || spot.buildableItem == null || spot.buildableItem.markedAsDestroyed) return;
         var item = spot.buildableItem;
         var view = item.visualObjectController;
-        if (view == null || view.visualObject == null || view.buildCollider is not CircleCollider2D circle) return;
+        if (view == null || view.buildCollider is not CircleCollider2D circle || circle == null) return;
         if (!Originals.TryGetValue(spot, out var original))
         {
             if (!Enabled) return;
-            original = new Original(circle, view.slotAnchor);
+            original = new OriginalRadius(circle);
             Originals.Add(spot, original);
         }
-        float radius = Enabled ? original.Radius * GardenPolicy.SmallScale : original.Radius;
-        // The planting preview reads radius directly. A placed plant also owns a separate
-        // circle in the room's composite, which is not affected by transform scaling.
+        float radius = GardenPolicy.PlantingRadius(original.Radius, Enabled);
+        // Keep the preview and the room's copy in sync. Leave sprites, hit areas
+        // and watering targets under the game's own growth and animation controls.
         if (dirty != null && item.CurrentRoomBuildZoneSet?.actualCollider is { } zone && zone != null)
         {
             var state = (BuildColliderState)Zones.State.GetValue(item);
@@ -132,9 +116,6 @@ internal static class SuperGarden
             }
         }
         circle.radius = radius;
-        view.slotAnchor.localScale = Enabled ? Small(original.Anchor) : original.Anchor;
-        view.visualObject.UpdateScale();
-        view.visualObject.onPositionUpdated?.Invoke();
         if (dirty != null && Managers.BuildMode.snapSystemManager.IsBuildableItemInitialized(item.GetInstanceID()))
             item.SetItemToSnapSystem(item.GetInstanceID());
         if (!Enabled) Originals.Remove(spot);
