@@ -29,7 +29,7 @@ internal sealed partial class InventoryPanel : IDisposable
     private readonly MapWaypointOverlay _waypoints;
     private readonly MapAidOverlay _aids;
     private readonly RectTransform _settings;
-    private readonly Toggle _hybrid, _minerals;
+    private readonly Toggle _hybrid, _minerals, _saltedRainbowCap;
     private WorldSnapshot? _mapWorld;
     private readonly PanelLayoutSettings _layout;
     private readonly PanelModeState _mode;
@@ -113,6 +113,7 @@ internal sealed partial class InventoryPanel : IDisposable
     public bool AllowRotationSalts => _allowRotationSalts.interactable && _allowRotationSalts.isOn;
     public bool AllowVortex => _allowVortex.isOn;
     public bool AllowMinerals => _layout.AllowMinerals;
+    public bool AllowSaltedRainbowCap => _layout.AllowSaltedRainbowCap;
     public bool SafeOnly => _safeOnly.isOn;
     public int BrewSpeedTenths => _layout.BrewSpeedTenths;
     public bool FastCooling => _layout.FastCooling;
@@ -214,7 +215,7 @@ internal sealed partial class InventoryPanel : IDisposable
             _targetLabel = _ui.Label(target, "TargetDetail", "", 14, 34);
             UguiControls.FitText(_targetLabel, 12, 14);
             _targetLabel.color = RuntimeSkin.Muted;
-            _settings = BuildSettings(target, out _hybrid, out _minerals);
+            _settings = BuildSettings(target, out _hybrid, out _minerals, out _saltedRainbowCap);
 
             var steps = UguiControls.Rect("Recipe", body);
             UguiControls.Size(steps, PanelDocking.BodyHeight, PanelDocking.ColumnWidth(false));
@@ -424,7 +425,7 @@ internal sealed partial class InventoryPanel : IDisposable
         _timeProgress.parent.gameObject.SetActive(calculating);
         _timeSlider.SetEnabled(!calculating); _memorySlider.SetEnabled(!calculating); _segmented.interactable = !calculating;
         _hybrid.interactable = !calculating;
-        _minerals.interactable = !calculating && !_autoBrewing;
+        _minerals.interactable = _saltedRainbowCap.interactable = !calculating && !_autoBrewing;
         _continueButton.interactable = !_autoBrewing && PlanSummary.CanContinue(_solverStatus);
         _hud.Render(_snapshot, SelectedTarget, _plan, _progress, _automatic.IsManualPending(_progress.ActiveIndex),
             _layout.EnableExactGrindAssist, _brewPhase, actions, calculating, Time.unscaledTime < _noticeUntil ? _notice : "",
@@ -471,7 +472,7 @@ internal sealed partial class InventoryPanel : IDisposable
     private void SyncWaypoints() => _waypoints.Sync(_snapshot, _plan, _progress, ShowMapMarkers && _sceneVisible && GameUiState.InAlchemy);
     public void SetMapWorld(WorldSnapshot? world) { _mapWorld = world; }
 
-    private RectTransform BuildSettings(Transform parent, out Toggle hybrid, out Toggle minerals)
+    private RectTransform BuildSettings(Transform parent, out Toggle hybrid, out Toggle minerals, out Toggle saltedRainbowCap)
     {
         var rect = UguiControls.Rect("SettingsDrawer", parent); UguiControls.Stretch(rect, 2);
         rect.gameObject.AddComponent<LayoutElement>().ignoreLayout = true;
@@ -487,6 +488,9 @@ internal sealed partial class InventoryPanel : IDisposable
         _ui.Label(list, "SpeedHelp", "加盐、倒基底和漩涡移动。锁帧步骤使用原速。", 13);
         minerals = AddSetting(list, "允许使用矿物（晶体）", AllowMinerals,
             value => { _layout.AllowMinerals = value; ResetSelection(); });
+        saltedRainbowCap = AddSetting(list, "允许盐腌彩虹盖", AllowSaltedRainbowCap,
+            value => { _layout.AllowSaltedRainbowCap = value; ResetSelection(); });
+        _ui.Label(list, "RainbowHelp", "关闭时优先不用彩虹盖，必要时只用无盐方案。", 13);
         hybrid = AddSetting(list, "同时启用原版 Hybrid A*", Budget.EnableHybridAStar, _layout.SetHybrid);
         AddSetting(list, "分段搜索无改善时提前停止", Budget.AdaptiveStop, _layout.SetAdaptiveStop);
         AddSetting(list, "自动执行时快速冷却", FastCooling, value => _layout.FastCooling = value);

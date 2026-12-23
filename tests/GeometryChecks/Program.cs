@@ -81,7 +81,7 @@ static SearchRequest Make(IngredientDefinition[] items, Point2 goal, int stock =
     RequirementSnapshot[]? rules = null, int tier = 3, float rotation = 0, int salt = 0, bool allowSalt = true,
     Point2 start = default, Point2 origin = default, bool pending = false, VortexDefinition[]? portals = null,
     bool allowVortex = true, PhysicsSettings? settings=null, AuxiliarySaltSettings? extra=null, bool safeOnly=true,
-    int sun=0)
+    int sun=0, RainbowCapMode rainbowCap=RainbowCapMode.Avoid)
 {
     var target = new EffectTarget("Water/Test", "Test", "Test", goal, rotation, EffectDiscovery.Known);
     var distance = new CurveModel(new[] { new CurveKey(0, .7f), new CurveKey(.015f, .7f), new CurveKey(.4f, 0) });
@@ -103,7 +103,7 @@ static SearchRequest Make(IngredientDefinition[] items, Point2 goal, int stock =
     var state = new GameSnapshot(1, SnapshotAvailability.Ready, "", "Water", "Water", order, brew, inventory, new[] { target });
     return new SearchRequest(world, state, target, .4f,
         pending ? new Polyline(new Point2[] { default, new(.2f,0) }) : Polyline.Empty, true, order != null, "fixture",
-        allowSalt, allowVortex && portals != null, maxTargetTier: tier, safeOnly: safeOnly);
+        allowSalt, allowVortex && portals != null, maxTargetTier: tier, safeOnly: safeOnly, rainbowCap:rainbowCap);
 }
 
 {
@@ -777,6 +777,41 @@ SearchCandidate? Probe(SearchRequest r, int max = 15, double gold = double.Posit
     Check(SearchPolicy.ForSearch(original,true)==original,"mineral opt-in preserves full inventory");
 }
 {
+    var setup=Make(new[]{Herb("leaf",0,1),Herb("RainbowCap",3,0)},new(3,0),stock:2,salt:60,rainbowCap:RainbowCapMode.Salted);
+    var state=setup.Snapshot;
+    var none=Array.Empty<RequirementSnapshot>();
+    SearchRequest Request(RainbowCapMode mode,bool salts=true) => new(setup.World,state,setup.Target,setup.ContactRadius,
+        Polyline.Empty,true,false,"rainbow",allowRotationSalts:salts,rainbowCap:mode);
+    var initial=SearchPolicy.RainbowMode(state,none,SearchPolicy.AllowSaltedRainbowCapByDefault,false);
+    var normal=Request(initial);
+    Check(initial==RainbowCapMode.Avoid && normal.AllowRotationSalts &&
+        normal.Snapshot.Inventory.Select(i=>i.Id).OrderBy(x=>x,StringComparer.Ordinal).SequenceEqual(new[]{"Moon","leaf"}) &&
+        normal.Snapshot.Brew==state.Brew && state.Inventory.Count==3,"default avoids caps without removing other salt options");
+    var plain=Request(SearchPolicy.RainbowMode(state,none,false,true));
+    Check(plain.RainbowCap==RainbowCapMode.Plain && !plain.AllowRotationSalts && plain.Snapshot==state,
+        "plain fallback brings caps back without enabling rotation");
+    Check(plain.MatchesSaltSettings(true,false) && plain.MatchesSaltSettings(false,false) &&
+        !plain.MatchesSaltSettings(true,true) && !normal.MatchesSaltSettings(false,false),
+        "automation accepts the unsalted fallback even when the main salt option stays checked");
+    var allow=SearchPolicy.RainbowMode(state,none,true,false);
+    Check(allow==RainbowCapMode.Salted && Request(allow).Snapshot==state && Request(allow).AllowRotationSalts &&
+        !Request(allow,false).AllowRotationSalts,"cap opt-in still respects rotation setting");
+    var must=new RequirementSnapshot("QuestRequirementMainIngredient","",true,true,"RainbowCap",1);
+    var ban=new RequirementSnapshot("QuestRequirementNoParticularIngredient","",true,true,"RainbowCap",1);
+    Check(SearchPolicy.RainbowMode(state,new[]{must},false,false)==RainbowCapMode.Plain &&
+        SearchPolicy.RainbowMode(state,new[]{ban},false,true)==RainbowCapMode.Avoid,"cap orders and exclusions");
+    var only=Make(new[]{Herb("RainbowCap",3,0)},new(3,0),stock:1,salt:60,rainbowCap:RainbowCapMode.Salted).Snapshot;
+    Check(SearchPolicy.RainbowMode(only,none,false,false)==RainbowCapMode.Plain,"cap-only inventory does not waste a search");
+    var budget=new SearchBudget(20);
+    Check(!SearchPolicy.TryPlainCapInRemainingTime(budget,5,true) && SearchPolicy.TryPlainCapInRemainingTime(budget,15,true) &&
+        SearchPolicy.TryPlainCapInRemainingTime(budget,1,false) && !SearchPolicy.TryPlainCapInRemainingTime(budget,20,false),
+        "plain retry uses the remaining search budget only");
+    var options=new SearchOptions(1,maxIngredients:1,workers:1,enableReachability:true,enableHybridAStar:false);
+    var answer=new BonusAwareSearch().Search(plain,options);
+    Check(answer.Candidates.Any(c=>c.Plan.Steps.Any(s=>s.Action==RecipeAction.Ingredient && s.IngredientId=="RainbowCap") &&
+        c.Plan.SaltGrains==0 && RecipeReplay.Run(plain,c.Plan,correctFinalPour:false).Success),"plain cap fallback can finish a brew");
+}
+{
     static VortexDefinition Portal(string id,float x,float y) =>
         new(id,new(x,0),new(x,0),.3f,new(y,0),new Polyline(new Point2[]{default,new(y-x,0)}));
     var lowerBoundGates=new[]{Portal("first",3,12),Portal("second",14,28)};
@@ -947,7 +982,7 @@ SearchCandidate? Probe(SearchRequest r, int max = 15, double gold = double.Posit
     var curve=Herb("curl",0,-1,native:new Point2[]{default,new(1,0),new(1,-1),new(0,-1)});
     var setup=Make(new[]{curve},new(6,0),stock:2,salt:360);
     var req=new SearchRequest(setup.World,setup.Snapshot,setup.Target,setup.ContactRadius,
-        Polyline.Empty,true,false,"tangent-chain",optimization:OptimizationMode.CountFirst);
+        Polyline.Empty,true,false,"tangent-chain",optimization:OptimizationMode.CountFirst,rainbowCap:RainbowCapMode.Salted);
     var answer=new CooperativeSearchEngine().Search(req,new SearchOptions(1,maxIngredients:2,workers:1,
         enableReachability:true,enableHybridAStar:false));
     Check(answer.Diagnostics!.TangentPlans>0 && answer.Candidates.Any(c=>c.Plan.IngredientCount==2 &&

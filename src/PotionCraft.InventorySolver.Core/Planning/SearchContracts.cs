@@ -110,11 +110,12 @@ public sealed class SearchRequest
         bool rotatePathOnPour, bool respectOrder, string revision, bool allowRotationSalts = true, bool allowVortex = SearchPolicy.AllowVortexByDefault,
         IEnumerable<PendingSegment>? pendingSegments = null, OptimizationMode optimization = OptimizationMode.CostFirst,
         IEnumerable<string>? selectedBonuses = null, int maxTargetTier = 3, CompoundSpec? compound = null,
-        bool safeOnly = SearchPolicy.SafeOnlyByDefault)
+        bool safeOnly = SearchPolicy.SafeOnlyByDefault, RainbowCapMode rainbowCap = RainbowCapMode.Avoid)
     {
-        World = world; Snapshot = snapshot; Target = target; ContactRadius = contactRadius; RemainingPath = remainingPath;
+        World = world; Snapshot = SearchPolicy.ForRainbowMode(snapshot, rainbowCap); Target = target; ContactRadius = contactRadius; RemainingPath = remainingPath;
         RotatePathOnPour = rotatePathOnPour; RespectOrder = respectOrder; Revision = revision;
-        AllowRotationSalts = allowRotationSalts; AllowVortex = allowVortex;
+        RainbowCap = rainbowCap;
+        AllowRotationSalts = allowRotationSalts && rainbowCap != RainbowCapMode.Plain; AllowVortex = allowVortex;
         SafeOnly = safeOnly;
         Optimization = optimization;
         SelectedBonuses = Frozen.Copy(selectedBonuses ?? Array.Empty<string>());
@@ -132,6 +133,10 @@ public sealed class SearchRequest
     public bool RespectOrder { get; }
     public string Revision { get; }
     public bool AllowRotationSalts { get; }
+    public RainbowCapMode RainbowCap { get; }
+    public bool MatchesSaltSettings(bool allowRotationSalts, bool allowSaltedRainbowCap) =>
+        allowSaltedRainbowCap == (RainbowCap == RainbowCapMode.Salted) &&
+        AllowRotationSalts == (allowRotationSalts && RainbowCap != RainbowCapMode.Plain);
     public bool AllowVortex { get; }
     public bool SafeOnly { get; }
     public IReadOnlyList<PendingSegment> PendingSegments { get; }

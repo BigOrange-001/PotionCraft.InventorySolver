@@ -140,6 +140,8 @@ static class WorldData
         var snapshot = new GameSnapshot(1,SnapshotAvailability.Ready,"",mapId,mapId,null,brew,inventory,targets);
         if (stock == "nominerals") snapshot = SearchPolicy.ForSearch(snapshot, false);
         return new SearchRequest(world,snapshot,target,radius,Polyline.Empty,true,false,$"{target.Id}/{tier}/{stock}/{mode}",
-            allowRotationSalts:fromFile || stock is "full" or "extended" or "nominerals" or "rainbow" or "caps",allowVortex:allowVortex,optimization:mode,maxTargetTier:tier,safeOnly:safeOnly);
+            allowRotationSalts:fromFile || stock is "full" or "extended" or "nominerals" or "rainbow" or "caps",allowVortex:allowVortex,optimization:mode,maxTargetTier:tier,safeOnly:safeOnly,
+            // Offline fixtures use exactly the supplied inventory, including the full-stock and cap-only benchmarks.
+            rainbowCap: RainbowCapMode.Salted);
     }
 }

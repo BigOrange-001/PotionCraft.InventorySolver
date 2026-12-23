@@ -303,7 +303,7 @@ public static partial class CompoundPlanner
                     var segment = new SearchRequest(request.World, snapshot, goal.Target, goal.Radius,
                         pending.Length == 0 ? Polyline.Empty : pending[0].Path, request.RotatePathOnPour, true, request.Revision + key,
                         request.AllowRotationSalts, request.AllowVortex, pending, request.Optimization, maxTargetTier: goal.Tier,
-                        safeOnly: request.SafeOnly);
+                        safeOnly: request.SafeOnly, rainbowCap: request.RainbowCap);
                     var start = current.Brew!;
                     bool Accept(IReadOnlyList<RecipeStep> proposal)
                     {

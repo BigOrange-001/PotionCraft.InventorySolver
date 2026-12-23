@@ -399,7 +399,7 @@ public static partial class CompoundPlanner
                         var query = new SearchRequest(_world, start.Snapshot, order[0].Target, order[0].Radius,
                             Polyline.Empty, start.RotatePathOnPour, false, start.Revision, allowVortex:start.AllowVortex,
                             allowRotationSalts:start.AllowRotationSalts, maxTargetTier:order[0].Tier,
-                            compound:new CompoundSpec(order.Take(i + 1)));
+                            compound:new CompoundSpec(order.Take(i + 1)), rainbowCap: start.RainbowCap);
                         var probe = start.SafeOnly ? _sim.WithSpoonFrames(30,.35f) : _sim;
                         var other = _sim.WithRenderCadence(30, .7f);
                         int saved = 0;

@@ -29,6 +29,6 @@ public static class CustomerBonuses
         return new SearchRequest(request.World, snapshot, request.Target, request.ContactRadius, request.RemainingPath,
             request.RotatePathOnPour, request.RespectOrder, request.Revision + "/bonus", request.AllowRotationSalts,
             request.AllowVortex, request.PendingSegments, request.Optimization, maxTargetTier: request.MaxTargetTier, compound: request.Compound,
-            safeOnly: request.SafeOnly);
+            safeOnly: request.SafeOnly, rainbowCap: request.RainbowCap);
     }
 }

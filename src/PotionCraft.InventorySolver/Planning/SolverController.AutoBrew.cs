@@ -141,7 +141,8 @@ internal sealed partial class SolverController
             {
                 if (!_map.TryCreateRequest(now, request.Target, request.RespectOrder, request.AllowRotationSalts,
                     request.AllowVortex, out var live, out var failure, request.Optimization, request.SelectedBonuses,
-                    request.MaxTargetTier, request.Compound?.Goals, request.SafeOnly, panel.AllowMinerals))
+                    request.MaxTargetTier, request.Compound?.Goals, request.SafeOnly, panel.AllowMinerals,
+                    panel.AllowSaltedRainbowCap, request.RainbowCap == RainbowCapMode.Plain))
                     throw new InvalidOperationException("漩涡落点重算失败：" + failure);
                 var step = plan.Steps[index];
                 var frame = Mathf.Clamp(Time.smoothDeltaTime, .0001f, .25f);
