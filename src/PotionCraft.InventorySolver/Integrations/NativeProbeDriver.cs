@@ -22,7 +22,7 @@ using UnityEngine;
 
 namespace PotionCraftInventorySolver.Integrations;
 
-// Shared by player-initiated brewing and diagnostic probes. Only the timed experiment overrides the clock.
+// Shared by player-initiated brewing and diagnostic probes. Only marked steps and timed probes own a temporary clock.
 // Every action is a native game input. Bottle, path geometry, HP and effects are observations.
 internal sealed class NativeProbeDriver
 {
@@ -30,7 +30,7 @@ internal sealed class NativeProbeDriver
     private Phase _phase;
     private int _step = -1;
     private Point2 _arcLast;
-    private float _arcLeft, _arcStall;
+    private float _arcLeft, _arcStall, _recentFrame;
     private int _stackId;
     internal bool IngredientInFlight => _phase == Phase.Dropped;
     internal string PhaseInfo => $"phase={_phase} stack={_stackId} elapsed={Time.unscaledTime - _since:F3}";
@@ -69,7 +69,8 @@ internal sealed class NativeProbeDriver
     private TeleportationFixedHint? _crystal;
     private CrystalTransfer? _transfer;
     private Salt? _salt;
-    private int _saltStock, _saltUsed, _delivered;
+    private int _saltStock, _saltUsed, _delivered, _saltCredit;
+    private int _speedTenths = 10;
 
     private readonly int _pulseHz;
     private readonly PulseTiming _timing;
@@ -80,24 +81,36 @@ internal sealed class NativeProbeDriver
     private bool _ownsClock;
     private readonly System.Diagnostics.Stopwatch _elapsed = new System.Diagnostics.Stopwatch();
 
-    // Only the optional two-rate experiment owns the clock, only during its pulse.
+    private int _clockHz;
     // The wall-clock limiter and the actual Unity simulation step are distinct.
-    private bool PrepareClock()
+    private bool PrepareClock(int hz)
     {
-        if (_pulseHz == 0) return true;
+        if (hz == 0) return true;
         if (!_ownsClock)
         {
-            if (Time.timeScale != 1 || Time.captureDeltaTime != 0)
+            if (_beforeAction == null && (Time.timeScale != 1 || Time.captureDeltaTime != 0))
                 throw new InvalidOperationException("请先恢复正常游戏速度并停止录制定步");
             _oldCap = Application.targetFrameRate;
             _oldSync = QualitySettings.vSyncCount;
             _oldDelta = Time.captureDeltaTime;
             _clockStarted = Time.frameCount;
+            _clockHz = hz;
             _ownsClock = true;
             QualitySettings.vSyncCount = 0;
-            Application.targetFrameRate = _pulseHz;
-            Time.captureDeltaTime = 1f / _pulseHz;
+            Application.targetFrameRate = hz;
+            Time.captureDeltaTime = 1f / hz / Time.timeScale;
+            if (_beforeAction != null) _log($"[AutoBrew] frame-lock step={_step + 1} hz={hz}");
             return false;
+        }
+        if (_beforeAction != null)
+        {
+            var delta = 1f / hz / Time.timeScale;
+            if (Math.Abs(Time.captureDeltaTime - delta) > .000001f)
+            {
+                Time.captureDeltaTime = delta;
+                return false;
+            }
+            return Time.frameCount > _clockStarted;
         }
         if (Time.frameCount - _clockStarted < 12) return false;
         _elapsed.Restart();
@@ -116,6 +129,11 @@ internal sealed class NativeProbeDriver
         {
             _previous.SetValue(_coals, _restorePrevious.Value);
             _restorePrevious = null;
+        }
+        if (_beforeAction != null)
+        {
+            _log($"[AutoBrew] frame-lock restored step={_step + 1} hz={_clockHz}");
+            return;
         }
         var seconds = _elapsed.Elapsed.TotalSeconds;
         var fps = seconds > 0 ? _timedFrames / seconds : 0;
@@ -173,6 +191,8 @@ internal sealed class NativeProbeDriver
 
     private void Enter(Phase phase)
     {
+        if (_beforeAction != null && phase != Phase.Arc && phase != Phase.Vortex) BrewMotionSpeed.Reset();
+        if (_beforeAction != null && phase is Phase.Settling or Phase.Done) RestoreClock();
         _phase = phase; _since = Time.unscaledTime; _readySince = -1;
     }
 
@@ -191,8 +211,12 @@ internal sealed class NativeProbeDriver
             Mathf.Abs(Mathf.DeltaAngle(_map.indicatorRotation.Value, _map.indicatorRotation.VisualValue)) < .01f;
     }
 
-    internal bool Tick(int index, RecipeStep s, bool fastCooling = false)
+    internal bool Tick(int index, RecipeStep s, bool fastCooling = false, int speedTenths = 10, int frameRate = 0)
     {
+        // A critical crossing was validated at native speed. Keep that
+        // exact cadence for this step; the next one reads the slider again.
+        _speedTenths = _beforeAction == null || frameRate > 0 ? 10 : Math.Clamp(speedTenths, 5, 30);
+        if (_speedTenths != 10) BrewMotionSpeed.Install();
         if (_beforeAction == null && (!RuntimeReadiness.InputReady || !Application.isFocused || !GameUiState.InAlchemy))
             throw new InvalidOperationException("自动对账需要前台炼金室");
         if (_map != Managers.RecipeMap || _map.currentMap.potionBase.name != _request.Snapshot.BaseId)
@@ -202,7 +226,7 @@ internal sealed class NativeProbeDriver
         // Player brewing uses BrewTakeover before Tick. Diagnostic probes
         // still require an entirely idle cursor for reproducible measurements.
         if (_beforeAction == null && held != null) throw new InvalidOperationException("检测到手持物品 " + held.name);
-        if (_ownsClock)
+        if (_ownsClock && _beforeAction == null)
         {
             if (Math.Abs(Time.deltaTime - 1f / _pulseHz) > .000001f || Time.timeScale != 1)
                 throw new InvalidOperationException("原版帧间隔与实验设置不符，已中止");
@@ -214,6 +238,8 @@ internal sealed class NativeProbeDriver
             _step = index; Enter(Phase.Start);
             _log($"[PhysicsAuto] step={index+1} action={s.Action} frame={Time.frameCount}");
         }
+        if (_beforeAction != null && _phase is not (Phase.Settling or Phase.Done) &&
+            !PrepareClock(frameRate)) return false;
         // Only diagnostic runs have a time limit. A valid long pour can take
         // more than 18 seconds, especially through a swamp or at low frame rates.
         if (_beforeAction == null && Time.unscaledTime - _since > (_phase == Phase.Stir ? 60f : 18f))
@@ -235,6 +261,7 @@ internal sealed class NativeProbeDriver
                     case RecipeAction.Vortex:
                         CheckVortex(s);
                         Heat(s.TargetHeat);
+                        if (_beforeAction != null) BrewMotionSpeed.Vortex(_map, _speedTenths);
                         Enter(Phase.Vortex);
                         break;
                     case RecipeAction.Pour:
@@ -247,7 +274,7 @@ internal sealed class NativeProbeDriver
                         CheckVortex(s);
                         _arcLast = BottlePosition();
                         _arcLeft = s.TravelDistance;
-                        _arcStall = 0;
+                        _arcStall = _recentFrame = 0;
                         Enter(Phase.Arc);
                         ArcTick(s);
                         break;
@@ -261,7 +288,7 @@ internal sealed class NativeProbeDriver
                             Enter(Phase.Cooling);
                             break;
                         }
-                        if (!PrepareClock()) break;
+                        if (!PrepareClock(_pulseHz)) break;
                         if (_timing == PulseTiming.WithCooling)
                         {
                             // Supply one angle delta for the NEXT native Coals.Update.
@@ -346,6 +373,7 @@ internal sealed class NativeProbeDriver
                     break;
                 }
                 CheckVortex(s);
+                if (_beforeAction != null) BrewMotionSpeed.Vortex(_map, _speedTenths);
                 if (_coals.Heat < s.TargetHeat - .00001f) Heat(s.TargetHeat, true);
                 break;
             case Phase.Pour: Pour(Mathf.Min(_startRadius, s.TravelDistance)); break;
@@ -443,11 +471,13 @@ internal sealed class NativeProbeDriver
             return;
         }
         CheckVortex(step);
-        var desired = VortexArcControl.HeatFor(_request.World.Physics.Vortex, command, Time.deltaTime);
+        var frame = _beforeAction == null ? Time.deltaTime : ProbeInput.ArcFrame(Time.deltaTime, ref _recentFrame);
+        var desired = VortexArcControl.HeatFor(_request.World.Physics.Vortex, command, frame);
         if (_arcStall > .5f) desired = 0;
         if (_coals.Heat > desired)
             _coals.CoolOnPouring((_coals.Heat - desired) / Time.deltaTime + (desired <= 0 ? .001f : 0));
         if (desired <= 0) { Enter(Phase.Cooling); return; }
+        if (_beforeAction != null) BrewMotionSpeed.Vortex(_map, ProbeInput.ArcTenths(_speedTenths, command));
         if (_coals.Heat < desired - .00001f) Heat(desired, sustain:true);
     }
 
@@ -470,7 +500,7 @@ internal sealed class NativeProbeDriver
         _salt = salt;
         _saltStock = inventory.GetItemCount(salt);
         _saltUsed = SaltInPot(salt);
-        _delivered = 0;
+        _delivered = _saltCredit = 0;
         Enter(Phase.Salting);
     }
 
@@ -491,12 +521,16 @@ internal sealed class NativeProbeDriver
         }
         // SaltItem.UpdateCount debits inventory. The native dissolution callback
         // records one salt mark, updates used components and rotates all hints.
-        inventory.RemoveItem(salt, 1, true);
-        if (inventory.GetItemCount(salt) != _saltStock - _delivered - 1)
-            throw new InvalidOperationException("原版扣盐异常，禁止重复投入");
-        salt.OnCauldronDissolve();
-        _delivered++;
-        More();
+        var count = ProbeInput.SaltBatch(_speedTenths, s.Amount - _delivered, ref _saltCredit);
+        for (int i = 0; i < count; i++)
+        {
+            inventory.RemoveItem(salt, 1, true);
+            if (inventory.GetItemCount(salt) != _saltStock - _delivered - 1)
+                throw new InvalidOperationException("原版扣盐异常，禁止重复投入");
+            salt.OnCauldronDissolve();
+            _delivered++;
+            if (!More()) break;
+        }
     }
 
     private Point2 BottlePosition()
@@ -656,13 +690,14 @@ internal sealed class NativeProbeDriver
     {
         var remaining = travel - (_startRadius - Radius());
         float input;
+        var rate = ProbeInput.MotionRate(_speedTenths, remaining, .05f);
         if (_beforeAction == null) input = ProbeInput.PourInput(remaining, _map.GetSpeedOfMovingTowardsBase);
         else
         {
             var settings = Settings<RecipeMapManagerPouringSettings>.Asset;
             var swamp = ZonePart.GetZonesActivePartsCount(typeof(SwampZonePart)) > 0;
             var scale = swamp ? Settings<RecipeMapManagerIndicatorSettings>.Asset.indicatorInSwampSpeed : 1f;
-            input = ProbeInput.AutoPourInput(remaining, Time.deltaTime * scale, settings.maxSpeedByPouring,
+            input = ProbeInput.AutoPourInput(remaining, Time.deltaTime * scale * rate, settings.maxSpeedByPouring,
                 settings.thresholdForResettingSpeed, settings.standardSpeedByPouring.Evaluate);
         }
         if (input == 0)
@@ -671,7 +706,7 @@ internal sealed class NativeProbeDriver
             Enter(Phase.Settling);
             return;
         }
-        _map.MoveIndicatorByLadle(input);
+        BrewMotionSpeed.Pour(_map, input, rate);
     }
 
     private void CoolResidualHeat(RecipeAction action)

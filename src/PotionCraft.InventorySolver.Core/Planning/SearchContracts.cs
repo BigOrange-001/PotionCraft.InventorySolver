@@ -245,6 +245,10 @@ public sealed class SearchDiagnostics
     public int SingleDistance { get; internal set; }
     public int SingleAngle { get; internal set; }
     public int SlideAcrossTrials { get; internal set; }
+    public int WallClips { get; internal set; }
+    public int WallRedirects { get; internal set; }
+    public int QueueBridgeTrials { get; internal set; }
+    public int QueueBridgeWins { get; internal set; }
     public int SlideAcrossWins { get; internal set; }
     public int ReentryTrials { get; internal set; }
     public int ReentryWins { get; internal set; }
@@ -405,6 +409,10 @@ public sealed class SearchDiagnostics
         SingleDistance+=other.SingleDistance;
         SingleAngle+=other.SingleAngle;
         SlideAcrossTrials+=other.SlideAcrossTrials;
+        WallClips+=other.WallClips;
+        WallRedirects+=other.WallRedirects;
+        QueueBridgeTrials+=other.QueueBridgeTrials;
+        QueueBridgeWins+=other.QueueBridgeWins;
         SlideAcrossWins+=other.SlideAcrossWins;
         ReentryTrials+=other.ReentryTrials;
         ReentryWins+=other.ReentryWins;

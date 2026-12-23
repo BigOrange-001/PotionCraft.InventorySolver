@@ -114,6 +114,7 @@ internal sealed partial class InventoryPanel : IDisposable
     public bool AllowVortex => _allowVortex.isOn;
     public bool AllowMinerals => _layout.AllowMinerals;
     public bool SafeOnly => _safeOnly.isOn;
+    public int BrewSpeedTenths => _layout.BrewSpeedTenths;
     public bool FastCooling => _layout.FastCooling;
     public bool ShowMapMarkers => _showMapMarkers.isOn;
     public int MaxTargetTier => _maxTargetTier;
@@ -426,7 +427,8 @@ internal sealed partial class InventoryPanel : IDisposable
         _minerals.interactable = !calculating && !_autoBrewing;
         _continueButton.interactable = !_autoBrewing && PlanSummary.CanContinue(_solverStatus);
         _hud.Render(_snapshot, SelectedTarget, _plan, _progress, _automatic.IsManualPending(_progress.ActiveIndex),
-            _layout.EnableExactGrindAssist, _brewPhase, actions, calculating, Time.unscaledTime < _noticeUntil ? _notice : "");
+            _layout.EnableExactGrindAssist, _brewPhase, actions, calculating, Time.unscaledTime < _noticeUntil ? _notice : "",
+            StepFrameRate(active));
     }
 
     internal void SetBrewPhase(string phase)
@@ -480,6 +482,9 @@ internal sealed partial class InventoryPanel : IDisposable
         var transparency = BudgetControl(list, "透明度", 0, 80, 1, _layout.Transparency,
             value => value + "%", value => _layout.Transparency = value);
         transparency.onValueChanged.AddListener(value => _interaction.alpha = 1f - value / 100f);
+        BudgetControl(list, "自动倍速", 5, 30, 1, BrewSpeedTenths,
+            value => (value / 10f).ToString("0.0") + "×", value => _layout.BrewSpeedTenths = value);
+        _ui.Label(list, "SpeedHelp", "加盐、倒基底和漩涡移动。锁帧步骤使用原速。", 13);
         minerals = AddSetting(list, "允许使用矿物（晶体）", AllowMinerals,
             value => { _layout.AllowMinerals = value; ResetSelection(); });
         hybrid = AddSetting(list, "同时启用原版 Hybrid A*", Budget.EnableHybridAStar, _layout.SetHybrid);
@@ -816,13 +821,17 @@ internal sealed partial class InventoryPanel : IDisposable
         RefreshCompact();
     }
 
-    public void SetPlan(RecipePlan plan, GameSnapshot baseline, int completed = 0)
+    private BrewFramePlan? _frames;
+    public int StepFrameRate(int index) => _frames?.At(index) ?? 0;
+
+    public void SetPlan(RecipePlan plan, GameSnapshot baseline, int completed = 0, BrewFramePlan? frames = null)
     {
         if (!_snapshot.IsReady || plan.TargetId != SelectedTarget?.Id) return;
         HideAlternatives();
         _noticeUntil = 0;
         _steps.GetComponentInParent<ScrollRect>(true)?.StopMovement();
         _steps.anchoredPosition = Vector2.zero;
+        _frames = frames;
         _plan = plan; _automatic.Begin(plan, baseline, _progress, _snapshot);
         for (var i = 0; i < completed; i++) _automatic.SetManual(i, true, _progress, _snapshot);
         RenderSteps(); UpdateLiveLabels(); RefreshProgress();
@@ -984,6 +993,19 @@ internal sealed partial class InventoryPanel : IDisposable
         AddIcon(header, step.IngredientId);
         var name = _ui.Label(header, "Name", step.Name, 15.5f, 28, _skin.TitleFont);
         UguiControls.Size(name.rectTransform, 28, flexibleWidth: 1); UguiControls.FitText(name, 13.5f, 15.5f, false);
+        int hz = StepFrameRate(number - 1);
+        string timing = "";
+        bool critical = _frames?.IsCritical(number - 1) == true;
+        if (critical)
+        {
+            var badge = _ui.Label(header, "FrameLock", hz > 0 ? $"危险 · 锁 {hz} 帧" : "危险 · 未验证", 13, 24);
+            UguiControls.Size(badge.rectTransform, 24, 106);
+            UguiControls.FitText(badge, 11, 13, false);
+            badge.color = RuntimeSkin.Danger;
+            timing = $"\n本步回放最低生命 {_frames!.LowestAt(number - 1):P2}。" +
+                (hz == 0 ? "未找到通过的帧率。" : _frames.Verified
+                    ? $"自动执行时用原速，临时锁定 {hz} 帧。" : "仅固定帧率整段回放通过，局部锁帧仍有风险。");
+        }
         var toggle = _ui.Checkbox(header, "Completed", done => ManualStep(number - 1, done), 22);
         toggle.SetIsOnWithoutNotify(_progress.IsCompleted(number - 1));
         var grindButton = _ui.Button(header, "StepGrind", "磨到位", RequestExactGrind, 48, 26, 12.5f);
@@ -1010,12 +1032,12 @@ internal sealed partial class InventoryPanel : IDisposable
             toggle.interactable = !_autoBrewing;
             toggle.SetIsOnWithoutNotify(done);
             cardBg.color = active ? RuntimeSkin.CardActive : done ? RuntimeSkin.CardDone : RuntimeSkin.CardIdle;
-            accentImage.color = active ? RuntimeSkin.GoldAccent : done ? new Color(baseAccent.r, baseAccent.g, baseAccent.b, 0.35f) : baseAccent;
+            accentImage.color = critical && !done ? RuntimeSkin.Danger : active ? RuntimeSkin.GoldAccent : done ? new Color(baseAccent.r, baseAccent.g, baseAccent.b, 0.35f) : baseAccent;
             name.color = active ? RuntimeSkin.Success : done ? RuntimeSkin.Muted : RuntimeSkin.Ink;
             instruction.color = done ? RuntimeSkin.Muted : RuntimeSkin.Ink;
 
             index.text = _automatic.IsManualPending(number - 1) ? number + "*" : number.ToString();
-            instruction.text = step.Instruction + (_automatic.IsManualPending(number - 1) ? "\n手动待办：请点击勾选确认。" : "");
+            instruction.text = step.Instruction + timing + (_automatic.IsManualPending(number - 1) ? "\n手动待办：请点击勾选确认。" : "");
 
             var expanded = active || _showDetails || _automatic.IsManualPending(number - 1);
             instruction.gameObject.SetActive(expanded);

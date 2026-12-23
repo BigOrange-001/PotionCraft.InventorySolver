@@ -387,7 +387,8 @@ internal sealed partial class SolverController : IDisposable
     {
         _choice = index;
         var plan = _choices[index].Plan;
-        panel.SetPlan(plan, request.Snapshot, completed);
+        var frames = BrewFramePlan.Analyze(request, plan);
+        panel.SetPlan(plan, request.Snapshot, completed, frames);
         panel.SetAlternatives(_choices, index);
         _publishedStatus = PlanSummary.Status(plan);
         _stockWarning = false;
@@ -396,6 +397,14 @@ internal sealed partial class SolverController : IDisposable
         _publishedDetail = (request.SafeOnly ? "" : "允许冒险，未检查操作误差。") + _bonusNotice + PlanSummary.Describe(plan) +
             (plan.IsFallback ? "，可继续搜索。" : "。") +
             $"新增 {plan.IngredientCount} 件 / {_choices[index].Kinds} 种{salt}{vortex} · 最低生命 {plan.MinimumHealth:P0}。";
+        if (frames.HasLocks)
+        {
+            _publishedDetail += $" 危险步骤已标记，自动执行时锁 {frames.Rate} 帧。";
+            if (!frames.Verified) _publishedDetail += " 局部锁帧回放仍有风险。";
+            else if (frames.FailedRate > 0) _publishedDetail += $" 回放在 {frames.FailedRate} 帧时出现偏差。";
+        }
+        else if (Enumerable.Range(0, plan.Steps.Count).Any(frames.IsCritical))
+            _publishedDetail += " 极限血量步骤未找到通过的帧率。";
         if (plan.GrindCertificate is { } proof)
             _publishedDetail += proof.HasNarrowStep ? " 含极窄容错步骤。" :
                 proof.OperationalWidth >= 1 ? " 研磨可用硬限位。" :

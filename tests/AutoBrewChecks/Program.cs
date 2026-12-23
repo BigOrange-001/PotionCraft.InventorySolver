@@ -117,6 +117,8 @@ Check(ProbeInput.CoolingRate(1, 0, false, false, false) == 0 &&
 // update order, including the loss of the speed bonus on the final ticks.
 static float LadleSpeed(float x) => .04f + x * (.024505f + x * (1.297375f + x * .63812f));
 static (float Seconds, float Error, bool Accelerated) PourTrial(float target, float swamp, bool fast, params float[] frames)
+    => TimedPour(target, swamp, fast, 10, frames);
+static (float Seconds, float Error, bool Accelerated) TimedPour(float target, float swamp, bool fast, int speed, params float[] frames)
 {
     var radius = target + 2.5f;
     var initialRadius = radius;
@@ -127,15 +129,67 @@ static (float Seconds, float Error, bool Accelerated) PourTrial(float target, fl
     {
         var dt = frames[tick % frames.Length];
         var left = target - (initialRadius - radius);
-        var input = fast ? ProbeInput.AutoPourInput(left, dt * swamp, 6, .05f, LadleSpeed)
+        var rate = ProbeInput.MotionRate(speed, left, .05f);
+        var input = fast ? ProbeInput.AutoPourInput(left, dt * swamp * rate, 6, .05f, LadleSpeed)
             : ProbeInput.PourInput(left, x => LadleSpeed(x) * dt * swamp);
         if (input == 0) return (elapsed, left, boosted);
         held = input > .95f ? held + dt : 0;
         boosted |= held > 1;
-        radius -= Math.Min(6, LadleSpeed(input) + Math.Max(0, held - 1)) * dt * swamp;
+        radius -= Math.Min(6, LadleSpeed(input) + Math.Max(0, held - 1)) * dt * swamp * rate;
         elapsed += dt;
     }
     throw new Exception("pour did not finish");
+}
+{
+    static (int Frames,Point2 End) Turn(int speed,float distance, bool variable=false)
+    {
+        var at = new Point2(1.53f,0);
+        var remaining = distance;
+        int credit=0;
+        float recent=0;
+        for (int i=0;i<5000;i++)
+        {
+            float Interval(int frame) => variable ? (frame%4) switch {0=>1f/144,1=>1f/30,2=>1f/60,_=>1f/240} : VortexPulsePhysics.DefaultFrame;
+            var dt=Interval(i+1);
+            var heat=VortexArcControl.HeatFor(VortexSettings.Default,remaining,ProbeInput.ArcFrame(Interval(i),ref recent));
+            if (heat<=0) return (i,at);
+            int ticks=ProbeInput.ReadyTicks(ProbeInput.ArcTenths(speed,remaining),ref credit);
+            var next=at;
+            for(int k=0;k<ticks;k++) next=BrewingSimulator.VortexUpdate(VortexSettings.Default,default,next,heat,dt);
+            remaining-=at.DistanceTo(next);
+            at=next;
+        }
+        throw new Exception("vortex did not settle");
+    }
+    foreach (int speed in new[]{5,10,13,17,25,30})
+    {
+        int credit=0,grains=0,frames=0;
+        while (grains<301 && frames<610)
+        {
+            grains+=ProbeInput.SaltBatch(speed,301-grains,ref credit);
+            frames++;
+        }
+        Check(grains==301 && frames==(3010+speed-1)/speed,"fractional salt delivery and last partial batch");
+        foreach (float swamp in new[]{.15f,1f})
+        foreach (float d in new[]{.003f,.11f,1.25f,21.3f})
+            Check(Math.Abs(TimedPour(d,swamp,true,speed,1f/144,1f/60,1f/30,1f/15).Error)<.0015f,
+                "speed-adjusted pour respects remaining distance");
+        foreach (float arc in new[]{.03f,.11f,2.6f})
+            Check(Turn(speed,arc).End.DistanceTo(Turn(10,arc).End)<.002f,"speed-adjusted arc settles at the same marker");
+    }
+    foreach(int speed in new[]{5,10,20,30})
+    {
+        float MaxError(bool variable) => Enumerable.Range(1,60).Max(i=>Turn(speed,i*.043f,variable).End.DistanceTo(Turn(10,i*.043f).End));
+        var fixedError=MaxError(false);
+        Check(fixedError<.002f, "locked vortex arc stays within marker tolerance");
+        var jitter=MaxError(true);
+        Check(jitter<.003f,"unlocked vortex motion handles changing render cadence");
+        Console.WriteLine($"Arc x{speed/10f:F1} fixed={fixedError:F6} jitter={jitter:F6}");
+    }
+    Check(Turn(30,2.6f).Frames<Turn(10,2.6f).Frames && Turn(10,2.6f).Frames<Turn(5,2.6f).Frames,
+        "vortex speed affects travel time");
+    Check(TimedPour(10,1,true,30,1f/60).Seconds<TimedPour(10,1,true,10,1f/60).Seconds &&
+        TimedPour(10,1,true,10,1f/60).Seconds<TimedPour(10,1,true,5,1f/60).Seconds,"pour speed affects travel time");
 }
 foreach (var distance in new[] { 17.6355267f, 20.97609f })
 {

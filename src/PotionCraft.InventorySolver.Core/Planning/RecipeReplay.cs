@@ -27,7 +27,8 @@ public static class RecipeReplay
         IList<RecipeStep>? trace = null, Action? checkpoint = null, Point2? nominalStart = null,
         Action<int, Point2, float, float, float>? observe = null,
         Func<int, int, float>? pulseDelta = null, PulseTiming pulseTiming = PulseTiming.WithCooling,
-        Action<float, PendingSegment[]>? onCollect = null, bool correctFinalPour = true,bool followArcMarkers=true)
+        Action<float, PendingSegment[]>? onCollect = null, bool correctFinalPour = true,bool followArcMarkers=true,
+        Func<int,BrewingSimulator>? stepSimulator=null,Action<int,float>? onDamage=null)
     {
         var profiles = capturedProfiles ?? MakeProfiles(request);
         request = CustomerBonuses.Apply(request);
@@ -53,6 +54,7 @@ public static class RecipeReplay
         for (var index = 0; index < plan.Steps.Count; index++)
         {
             checkpoint?.Invoke();
+            if (stepSimulator!=null) simulator=stepSimulator(index);
             if (compound != null && index > nextCollect)
             {
                 nextCollect = index;
@@ -103,6 +105,7 @@ public static class RecipeReplay
                 {
                     if (pending.Count > 0) return Fail();
                     var flight = simulator.Teleport(position, path, angle, health);
+                    if (onDamage!=null && flight.Minimum<health) onDamage(index,flight.Minimum);
                     if (!flight.Success) return Fail(flight.Reason); minimum = Math.Min(minimum, flight.Minimum); health = flight.Health; position += path.End;
                     if (!simulator.InitialPositionAllowed(position)) return Fail();
                 }
@@ -123,6 +126,7 @@ public static class RecipeReplay
                 if (segment.IsTeleportation)
                 {
                     var moved = simulator.Teleport(position, segment.Path, angle, health);
+                    if (onDamage!=null && moved.Minimum<health) onDamage(index,moved.Minimum);
                     if (!moved.Success) return Fail(moved.Reason); health = moved.Health; minimum = Math.Min(minimum, moved.Minimum); position += segment.Path.End;
                     if (!simulator.InitialPositionAllowed(position)) return Fail();
                 }
@@ -138,6 +142,7 @@ public static class RecipeReplay
                     var prefix = s.StirToEnd ? segment.Path : segment.Path.Prefix(distance);
                     travel = prefix.Length;
                     var moved = Stir(request.World.Physics, simulator, position, prefix, angle, health, checkpoint);
+                    if (onDamage!=null && moved.Minimum<health) onDamage(index,moved.Minimum);
                     minimum = Math.Min(minimum, moved.Minimum);
                     position = moved.EndPosition;
                     health = moved.Health;
@@ -175,6 +180,7 @@ public static class RecipeReplay
                     ? Math.Max(0, Math.Abs(TierRules.DeltaAngle(angle, s.ExpectedAngle)) / speed - actualTotal) : 0;
                 var rotation = BrewingSimulator.PourRotation(position, end, basePosition, angle, request.World.BaseAngle, speed, extra);
                 var moved = simulator.Pour(position, end, basePosition, angle, request.World.BaseAngle, speed, health, out var finalAngle, extra);
+                if (onDamage!=null && moved.Minimum<health) onDamage(index,moved.Minimum);
                 if (!moved.Success) return Fail(moved.Reason); health = moved.Health; minimum = Math.Min(minimum, moved.Minimum); position = end; angle = finalAngle;
                 if (request.RotatePathOnPour) for (var i = 0; i < pending.Count; i++) pending[i] = new PendingSegment(pending[i].Path.Rotate(rotation), pending[i].IsTeleportation);
             }
@@ -207,6 +213,7 @@ public static class RecipeReplay
                     return Fail();
                 var delta = s.Amount * (s.IngredientId == request.World.Salts.SunId ? request.World.Salts.SunDeltaDegrees : request.World.Salts.MoonDeltaDegrees);
                 var moved = simulator.RotateInPlace(position, angle, delta, health);
+                if (onDamage!=null && moved.Minimum<health) onDamage(index,moved.Minimum);
                 if (!moved.Success) return Fail(moved.Reason); health = moved.Health; minimum = Math.Min(minimum, moved.Minimum); angle += delta;
                 for (var i = 0; i < pending.Count; i++) pending[i] = new PendingSegment(pending[i].Path.Rotate(delta), pending[i].IsTeleportation);
             }
@@ -216,6 +223,7 @@ public static class RecipeReplay
                 if (!request.AllowVortex || vortex == null || "vortex:" + vortex.Id != s.IngredientId) return Fail();
                 var moved = simulator.SimulateVortex(vortex, position, angle, health, s.TargetHeat, out _,
                     pulseDelta==null ? null : frame=>pulseDelta(index,frame),checkpoint);
+                if (onDamage!=null && moved.Minimum<health) onDamage(index,moved.Minimum);
                 if (!moved.Success) return Fail(moved.Reason); health = moved.Health; minimum = Math.Min(minimum, moved.Minimum); position = vortex.ExitCenter;
             }
             else if (s.Action == RecipeAction.VortexArc)
@@ -226,6 +234,7 @@ public static class RecipeReplay
                     pulseDelta == null ? null : frame => pulseDelta(index,frame), checkpoint,
                     coolBeforeMotion: pulseTiming == PulseTiming.WithCooling,
                     marker:followArcMarkers ? s.ExpectedPosition : null);
+                if (onDamage!=null && moved.Minimum<health) onDamage(index,moved.Minimum);
                 if (!moved.Success) return Fail(moved.Reason);
                 position = moved.EndPosition; health = moved.Health; minimum = Math.Min(minimum,moved.Minimum);
             }
@@ -234,6 +243,7 @@ public static class RecipeReplay
                 if(!request.AllowVortex)return Fail();
                 var pulse=simulator.SimulateHeatPulse(position,angle,health,s.TargetHeat,
                     renderDelta: pulseDelta == null ? null : frame => pulseDelta(index, frame), timing:pulseTiming);
+                if (onDamage!=null && pulse.Travel.Minimum<health) onDamage(index,pulse.Travel.Minimum);
                 if(!pulse.Travel.Success)return Fail(pulse.Travel.Reason);
                 position=pulse.Position;health=pulse.Travel.Health;minimum=Math.Min(minimum,pulse.Travel.Minimum);
             }

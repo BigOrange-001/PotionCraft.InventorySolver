@@ -102,13 +102,18 @@ internal sealed partial class SolverController
             if (_takeover == null || _takeover.Taken)
                 throw new InvalidOperationException("已手动接管炼药");
             if (Time.timeScale <= 0 || !GameUiState.InAlchemy || Managers.Room.CameraMover.IsMoving() ||
-                Managers.Tutorial.IsTutorialActive()) return;
+                Managers.Tutorial.IsTutorialActive())
+            {
+                driver.RestoreClock();
+                BrewMotionSpeed.Reset();
+                return;
+            }
             // Give the player a moment to cancel before the first inventory debit.
             if (Time.unscaledTime - _brewStart < .65f) return;
 
             var index = _brewIndex;
             if (_vortexRecovery != null && !_vortexRecovery.IsCompleted) return;
-            if (_vortexRecovery == null && !driver.Tick(index, plan.Steps[index], panel.FastCooling))
+            if (_vortexRecovery == null && !driver.Tick(index, plan.Steps[index], panel.FastCooling, panel.BrewSpeedTenths, panel.StepFrameRate(index)))
             {
                 panel.SetBrewPhase(driver.PlayerStatus);
                 return;
@@ -172,6 +177,8 @@ internal sealed partial class SolverController
     internal void StopAutoBrew(string reason, bool success = false)
     {
         if (_brewDriver == null) return;
+        BrewMotionSpeed.Reset();
+        _brewDriver.RestoreClock();
         _brewDriver = null;
         ClearRecovery();
         RuntimeReadiness.EndBrew();
