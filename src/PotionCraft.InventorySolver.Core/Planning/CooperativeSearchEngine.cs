@@ -27,6 +27,8 @@ public sealed class CooperativeSearchEngine
     private SearchOutcome?[] _latest = Array.Empty<SearchOutcome?>();
     private SearchRequest?[] _laneRequests = Array.Empty<SearchRequest?>();
     private SharedParetoPool _pool=new SharedParetoPool();
+    private double _lastPrice=double.PositiveInfinity;
+    private int _flatSlices;
     private ReachabilitySearch.Frontier[] _geometry = Array.Empty<ReachabilitySearch.Frontier>();
     private SearchOptions? _lastOptions;
     private SearchRequest? _request;private OneStepCapture? _capture;
@@ -35,12 +37,16 @@ public sealed class CooperativeSearchEngine
     public CooperativeSearchEngine(RecipeRouteLibrary? routes = null) { _routes = routes; }
     public string? RetainedRevision=>_request?.Revision;
     public SharedParetoPool Pareto=>_pool;
+    internal const int MaxCorridorShare=54;
+    internal static int CorridorShare(int flatSlices) => flatSlices<2 ? 0 : flatSlices<6 ? 18 : flatSlices<12 ? 36 : MaxCorridorShare;
     internal Action<SearchRequest, SearchCandidate>? FirstSolution { get; set; }
     public SearchOutcome Search(SearchRequest request,SearchOptions? options=null,CancellationToken cancellation=default,
         SearchRevision? revision=null,long expectedRevision=0)
     {
         _request = CustomerBonuses.Apply(request); _capture = null;
         _routeCandidates = Array.Empty<SearchCandidate>(); _pool = new SharedParetoPool();
+        _lastPrice=double.PositiveInfinity;
+        _flatSlices=0;
         options ??= new SearchOptions();
         _lastOptions = options;
         var kinds = request.Snapshot.Inventory.Count(i => i.IsIngredient && i.Count > 0);
@@ -160,6 +166,17 @@ public sealed class CooperativeSearchEngine
             ? (clock.Elapsed.TotalSeconds + deadline) * .5 : deadline;
         var stopTicks = geometryDeadline * Stopwatch.Frequency;
         bool distant = groups >= 8 && request.Target.Position.DistanceTo(request.World.BasePosition) >= 28;
+        // Give the original queues their normal time again on a price drop.
+        var price=_pool.GoalGold(goal,options.MaxIngredients);
+        _flatSlices=!haveGoal || price<_lastPrice-.00001 ? 0 : _flatSlices+1;
+        _lastPrice=price;
+        int share=distant && haveGoal && goal==3 && request.Compound==null &&
+            !options.EnableHybridAStar && options.BudgetSeconds>=1 && options.MemoryMiB>=512 &&
+            request.Optimization==OptimizationMode.CostFirst && !constraints.PrefersCount &&
+            request.AllowVortex && ReachabilitySearch.SupportsCorridors(request.World)
+            ? CorridorShare(_flatSlices) : 0;
+        for(int i=0;i<groups;i++)
+            _geometry[i].BridgeShare=share>0 && (i+_flatSlices/3)%3==0 ? share : 0;
         void ProbeGeometry(int group)
         {
             if (haveGoal && (_geometry[group].Work==null || _geometry[group].Work is {Started:true,Open.Count:0,Proposals.Count:0}))
@@ -181,7 +198,9 @@ public sealed class CooperativeSearchEngine
             // Give a wave that cut the best verified price most of its next
             // few slices. Its credit decays even if another worker improves.
             var productive=_geometry[group].Work is { Scout:true, ProductiveSlices:>0 };
+            if (productive) _geometry[group].BridgeShare=0;
             var refitTicks = stopTicks * (productive ? .96 : distant && group % stride == 2 ? .60 : .81);
+            if (_geometry[group].BridgeShare>0) refitTicks=Math.Min(refitTicks,stopTicks*(.8-.01*share));
             bool ProbeExpired()
             {
                 cancellation.ThrowIfCancellationRequested();

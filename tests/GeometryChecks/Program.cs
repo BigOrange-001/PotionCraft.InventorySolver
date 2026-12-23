@@ -80,7 +80,8 @@ static IngredientDefinition Herb(string id, float x, float y, float min = .1f, b
 static SearchRequest Make(IngredientDefinition[] items, Point2 goal, int stock = 1, ZoneShape[]? walls = null,
     RequirementSnapshot[]? rules = null, int tier = 3, float rotation = 0, int salt = 0, bool allowSalt = true,
     Point2 start = default, Point2 origin = default, bool pending = false, VortexDefinition[]? portals = null,
-    bool allowVortex = true, PhysicsSettings? settings=null, AuxiliarySaltSettings? extra=null, bool safeOnly=true)
+    bool allowVortex = true, PhysicsSettings? settings=null, AuxiliarySaltSettings? extra=null, bool safeOnly=true,
+    int sun=0)
 {
     var target = new EffectTarget("Water/Test", "Test", "Test", goal, rotation, EffectDiscovery.Known);
     var distance = new CurveModel(new[] { new CurveKey(0, .7f), new CurveKey(.015f, .7f), new CurveKey(.4f, 0) });
@@ -90,6 +91,7 @@ static SearchRequest Make(IngredientDefinition[] items, Point2 goal, int stock =
         items, origin, 0, 5, new RotationSaltSettings("Sun", "Sun", -1, "Moon", "Moon", 1),extra);
     var inventory = items.Select((m, n) => new InventoryEntry(m.Id, m.Name, "Herb", stock, true, n + 1, priceKnown:true)).ToList();
     if (salt > 0) inventory.Add(new InventoryEntry("Moon", "Moon", "Salt", salt, false, .1, priceKnown:true));
+    if (sun > 0) inventory.Add(new InventoryEntry("Sun", "Sun", "Salt", sun, false, .1, priceKnown:true));
     if (extra!=null)
     {
         inventory.Add(new InventoryEntry(extra.LifeId,extra.LifeId,"Salt",100,false,1,priceKnown:true));
@@ -102,6 +104,79 @@ static SearchRequest Make(IngredientDefinition[] items, Point2 goal, int stock =
     return new SearchRequest(world, state, target, .4f,
         pending ? new Polyline(new Point2[] { default, new(.2f,0) }) : Polyline.Empty, true, order != null, "fixture",
         allowSalt, allowVortex && portals != null, maxTargetTier: tier, safeOnly: safeOnly);
+}
+
+{
+    Check(CooperativeSearchEngine.CorridorShare(0)==0 &&
+        CooperativeSearchEngine.CorridorShare(3)<CooperativeSearchEngine.CorridorShare(8) &&
+        CooperativeSearchEngine.CorridorShare(8)<CooperativeSearchEngine.CorridorShare(20) &&
+        CooperativeSearchEngine.CorridorShare(20)<80,"reserve capacity for the original search after a plateau");
+    Check(ReachabilitySearch.CrossSegments(new(1,3),new(5,3),new(2,6),new(2,2),out var a,out var b) &&
+        Math.Abs(a-.25f)<1e-6f && Math.Abs(b-.75f)<1e-6f,"independent forward and reverse cut fractions");
+    Check(!ReachabilitySearch.CrossSegments(new(1,3),new(5,3),new(6,6),new(6,2),out _,out _) &&
+        !ReachabilitySearch.CrossSegments(new(1,3),new(5,3),new(1,2),new(5,2),out _,out _),
+        "a crossing of infinite lines or a parallel segment is not a join");
+    var herbs=new[]{Herb("along",20,0),Herb("across",0,20),Herb("a",7,0),
+        Herb("b",10.386f,0),Herb("c",0,13.42f)};
+    var target=new Point2(17.386f,13.42f);
+    var unused=new VortexDefinition("unused",new(-4,0),new(-4,0),.45f,new(-25,0),
+        new Polyline(new Point2[]{default,new(-21,0)}));
+    var q=Make(herbs,target,portals:new[]{unused});
+    var seed=new RecipePlan(1,"Water/Test",new RecipeStep[]{
+        new("a","",1,"",default(Point2),queueOnly:true),
+        new("b","",1,"",default(Point2),queueOnly:true),
+        new("c","",1,"",default(Point2),queueOnly:true),
+        new("","",0,"",target,RecipeAction.Stir,stirToEnd:true),
+        new("effect:Test","",0,"",target,RecipeAction.Collect)
+    },"",materialCost:new MaterialCost(0,12));
+    var pool2=new SharedParetoPool();
+    Check(pool2.Publish(q,new SearchCandidate(seed,target,0,1)),"verified queued incumbent");
+    var usage=new IngredientUsage(new Dictionary<string,int>(),herbs.Select(h=>h.Id).ToArray());
+    var data=new ReachabilitySearch.Inputs { Pool=pool2,Materials=herbs.Select((h,i)=>
+        new ReachabilitySearch.Material(h,q.Snapshot.Inventory[i],usage,target/target.Length)).ToArray() };
+    var stat=new SearchDiagnostics();
+    var lane=new ReachabilitySearch.Frontier(data,0,8){BridgeShare=36};
+    ReachabilitySearch.RefitPool(q,new SearchOptions(3,workers:8,maxIngredients:3,memoryMiB:512),
+        stat,new OrderConstraints(null,false),()=>pool2.At(2)!=null,default,lane);
+    Check(stat.CorridorCrossings>0 && stat.CorridorWins==1 && pool2.At(2) is {} hit2 &&
+        hit2.Plan.MaterialCost?.Added==3 && RecipeReplay.Run(q,hit2.Plan).Tier==3,
+        "two off-template continuous cuts replace three ingredients after full replay");
+}
+
+{
+    // The cheap lead misses the first disk. Rotate only this lead, then
+    // carry an unrotated path through two jumps before finishing the stir.
+    var herbs=new[]{Herb("cheap",6,0),Herb("held",9,0),Herb("end",4,0),Herb("old",6,.65f)};
+    var firstGate=new VortexDefinition("one",new(8,.65f),new(8,.65f),.4f,new(11,0),
+        new Polyline(new Point2[]{default,new(3,-.65f)}));
+    var secondGate=new VortexDefinition("two",new(13,0),new(13,0),.5f,new(18,0),
+        new Polyline(new Point2[]{default,new(5,0)}));
+    var q=Make(herbs,new(26,0),portals:new[]{firstGate,secondGate},salt:12,sun:12);
+    var steps=new RecipeStep[]{
+        new("old","",1,"",new(6,.65f),expectedRemainingPathLength:0),
+        new("held","",1,"",new(8,.65f),travelDistance:2,stirToEnd:false,expectedRemainingPathLength:7),
+        new("vortex:one","",0,"",new(11,0),RecipeAction.Vortex,isTeleportation:true,targetHeat:.8f),
+        new("held","",0,"",new(13,0),RecipeAction.Stir,travelDistance:2,stirToEnd:false),
+        new("vortex:two","",0,"",new(18,0),RecipeAction.Vortex,isTeleportation:true,targetHeat:.8f),
+        new("held","",0,"",new(23,0),RecipeAction.Stir,travelDistance:5,expectedRemainingPathLength:0),
+        new("end","",1,"",new(27,0)),
+        new("base:Water","",0,"",new(26,0),RecipeAction.Pour,travelDistance:1),
+        new("effect:Test","",0,"",new(26,0),RecipeAction.Collect)
+    };
+    var pool2=new SharedParetoPool();
+    Check(pool2.Publish(q,new SearchCandidate(new RecipePlan(1,"Water/Test",steps,"",
+        usesVortex:true,materialCost:new MaterialCost(0,9)),new(26,0),0,1)),"pre-transfer seed replay");
+    var usage=new IngredientUsage(new Dictionary<string,int>(),herbs.Select(h=>h.Id).ToArray());
+    var data=new ReachabilitySearch.Inputs { Pool=pool2,Materials=herbs.Select((h,i)=>
+        new ReachabilitySearch.Material(h,q.Snapshot.Inventory[i],usage,new(1,0))).ToArray() };
+    var stat=new SearchDiagnostics();
+    var lane=new ReachabilitySearch.Frontier(data,0,8){BridgeShare=CooperativeSearchEngine.MaxCorridorShare};
+    ReachabilitySearch.RefitPool(q,new SearchOptions(3,workers:8,maxIngredients:3,memoryMiB:512),
+        stat,new OrderConstraints(null,false),()=>pool2.GoalGold(3)<9,default,lane);
+    var better=pool2.At(3)!.Plan;
+    Check(stat.TransferFits>0 && stat.TransferWins>0 && better.SaltGrains>0 &&
+        better.MaterialCost!.Added<9 && better.Steps.Count(s=>s.Action==RecipeAction.Vortex)==2 &&
+        RecipeReplay.Run(q,better).Tier==3,"cheaper portal entry preserves paid tail, salt cost and tier");
 }
 
 {

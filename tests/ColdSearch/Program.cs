@@ -69,6 +69,8 @@ while (true)
         d?.LiveGateStarts,d?.MultiRegionWindows,d?.MultiRegionHits,d?.MultiRegionFinishes,
         d?.QueueAppends,d?.QueuePartialAppends,d?.RegionWindows,d?.RegionHits,d?.RegionFinishes,d?.BundleWins,
         d?.TideSeeds,d?.TideFree,d?.TideNear,d?.TideExpanded,d?.TideTrials,d?.TideWins,d?.TideEdges,d?.TideTurns,
+        d?.CorridorPasses,d?.CorridorCrossings,d?.CorridorReplays,d?.CorridorWins,
+        d?.TransferFits,d?.TransferWins,
         d?.LocalTrials,d?.LocalFinishes,
         d?.DetourTrials,d?.DetourWins,
         d?.WindowSearches,d?.WindowStates,d?.WindowTrials,d?.WindowFinishes,

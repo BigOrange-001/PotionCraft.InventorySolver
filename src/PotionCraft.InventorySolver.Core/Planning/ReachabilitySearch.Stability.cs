@@ -89,9 +89,10 @@ internal sealed partial class ReachabilitySearch
     // Changing a fully consumed throw before a jump translates the
     // approach without changing the paid suffix on the far side. Never
     // discard a grazing entry based only on its nominal clearance.
-    private static float EntryRoom(SearchRequest request,IReadOnlyList<RecipeStep> steps,int i)
+    private static float EntryRoom(SearchRequest request,IReadOnlyList<RecipeStep> steps,int i,
+        RecipeAction action=RecipeAction.Vortex)
     {
-        if(i<1 || steps[i].Action!=RecipeAction.Vortex || steps[i-1].ExpectedPosition is not {} p)
+        if(i<1 || steps[i].Action!=action || steps[i-1].ExpectedPosition is not {} p)
             return float.PositiveInfinity;
         var physics=request.World.Physics;
         var hit=p+physics.Offset.Rotate(steps[i-1].ExpectedAngle);
@@ -107,6 +108,29 @@ internal sealed partial class ReachabilitySearch
         var steps=plan.Steps;
         for(int i=1;i<steps.Count;i++)
         {
+            // After a jump the cursor can still carry an earlier stir
+            // error. Test both signs together across the last few controls
+            // before a grazing spiral, including the approach to the jump.
+            if(EntryRoom(request,steps,i,RecipeAction.VortexArc)<.006f)
+            {
+                var controls=new List<int>(5);
+                for(int j=i-1;j>=0 && controls.Count<5;j--)
+                {
+                    var s=steps[j];
+                    if(s.Action==RecipeAction.Vortex && s.ExpectedRemainingPathLength is <=.0001f)break;
+                    if(s.Action is RecipeAction.Pour or RecipeAction.VortexArc ||
+                        s.Action is RecipeAction.Ingredient or RecipeAction.Stir &&
+                        !s.StirToEnd && !s.QueueOnly && !s.IsTeleportation)controls.Add(j);
+                }
+                if(controls.Count>=2)
+                for(int mask=0;mask<(1<<controls.Count);mask++)
+                {
+                    var shifted=steps.ToArray();
+                    for(int k=0;k<controls.Count;k++)
+                        shifted[controls[k]]=Shift(steps[controls[k]],(mask&(1<<k))==0 ? -.0005f : .0005f);
+                    yield return new RecipePlan(plan.SnapshotSequence,plan.TargetId,shifted,plan.Consumption,plan.PredictedTier);
+                }
+            }
             if(EntryRoom(request,steps,i)>.012f)continue;
             int stroke=-1,grind=-1;
             for(int j=i-1;j>=0;j--)

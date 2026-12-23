@@ -73,6 +73,8 @@ internal sealed partial class ReachabilitySearch
         internal bool TangentsChecked, PortalsChecked, ControlsChecked, PairsRotated, Joined;
         internal int Steering, GuidedSteering, Round, SteeringPass, Combinations;
         internal int NextBatch, BatchBackoff;
+        internal int BridgeShare;
+        internal RecipePlan? Unrotated;
         internal int OpeningPass, WaterPairs, MixPass, Discount, DrawRound, FanPass, TransitPass;
         internal Frontier(Inputs shared, int index, int count)
         { Shared = shared; Index = index; Count = count; }
