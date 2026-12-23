@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
 using PotionCraftInventorySolver.Core.Model;
 
 namespace PotionCraftInventorySolver.Core.Geometry;
@@ -40,21 +41,44 @@ public sealed class Polyline
     {
         _points = owned.Length==0 ? new[] { new Point2(0,0) } : owned;
         _arc = new float[_points.Length];
-        for (var i = 1; i < _points.Length; i++) _arc[i] = _arc[i - 1] + _points[i].DistanceTo(_points[i - 1]);
-        Points = Array.AsReadOnly(_points);
-        Bounds = Bounds2.Points(_points);
-        ulong hash = 14695981039346656037UL;
-        foreach (var point in _points)
+        var minX=_points[0].X;
+        var minY=_points[0].Y;
+        var maxX=minX;
+        var maxY=minY;
+        for (var i=1;i<_points.Length;i++)
         {
-            hash = (hash ^ unchecked((ulong)(long)Math.Round(point.X * 10000))) * 1099511628211UL;
-            hash = (hash ^ unchecked((ulong)(long)Math.Round(point.Y * 10000))) * 1099511628211UL;
+            var p=_points[i];
+            _arc[i]=_arc[i-1]+p.DistanceTo(_points[i-1]);
+            minX=Math.Min(minX,p.X);
+            minY=Math.Min(minY,p.Y);
+            maxX=Math.Max(maxX,p.X);
+            maxY=Math.Max(maxY,p.Y);
         }
-        Signature = hash;
+        Points = Array.AsReadOnly(_points);
+        Bounds = new Bounds2(minX,minY,maxX,maxY);
     }
     public IReadOnlyList<Point2> Points { get; }
     public float Length => _arc[_arc.Length - 1];
     public Bounds2 Bounds { get; }
-    public ulong Signature { get; }
+    // Only the hybrid search and template deduplication use this hash.
+    // Most transient replay paths never need it. Zero is safe to recompute.
+    private long _signature;
+    public ulong Signature
+    {
+        get
+        {
+            var cached=Interlocked.Read(ref _signature);
+            if (cached!=0) return unchecked((ulong)cached);
+            ulong hash=14695981039346656037UL;
+            foreach (var point in _points)
+            {
+                hash = (hash ^ unchecked((ulong)(long)Math.Round(point.X * 10000))) * 1099511628211UL;
+                hash = (hash ^ unchecked((ulong)(long)Math.Round(point.Y * 10000))) * 1099511628211UL;
+            }
+            Interlocked.Exchange(ref _signature,unchecked((long)hash));
+            return hash;
+        }
+    }
     public Point2 End => _points[_points.Length - 1];
     public float ArcAt(int index) => _arc[index];
     public Point2 AtDistance(float distance)
@@ -108,19 +132,89 @@ public sealed class Polyline
         for (int i=first;i<_points.Length;i++) points[1+i-first]=_points[i]-origin;
         return new Polyline(points);
     }
+    // Same vertices as TailRelative(start).Prefix(length).Rotate(degrees).
+    // Cut in translated coordinates first. Rounding differences in the
+    // running arc matter at the final segment, especially after a portal.
+    internal Polyline Stroke(float start,float length,float degrees)
+    {
+        var origin=AtDistance(start);
+        int first=FirstAfter(start+1e-6f,true);
+        if (first==_points.Length) return Empty;
+        float arc=0;
+        Point2 previous=default;
+        var end=_points[^1]-origin;
+        int stop=first;
+        for (;stop<_points.Length;stop++)
+        {
+            var next=_points[stop]-origin;
+            float after=arc+previous.DistanceTo(next);
+            if (after>=length || stop==_points.Length-1)
+            {
+                end=after<=arc || stop==_points.Length-1 && length>=after ? next :
+                    previous+(next-previous)*((length-arc)/(after-arc));
+                break;
+            }
+            previous=next;
+            arc=after;
+        }
+        int n=stop-first+1;
+        var points=new Point2[n+(previous.DistanceTo(end)>1e-7f ? 1 : 0)];
+        for (int i=1;i<n;i++) points[i]=_points[first+i-1]-origin;
+        if (points.Length>n) points[n]=end;
+        if (Math.Abs(degrees)>1e-6f) RotatePoints(points,points,degrees);
+        return new Polyline(points);
+    }
+
+    // Accumulate arc lengths exactly as successive Append calls do, without
+    // rebuilding a polyline just to notify a replay observer after each throw.
+    internal void MeasureAppend(ref Point2 end,ref float arc)
+    {
+        var origin=end;
+        for (int i=1;i<_points.Length;i++)
+        {
+            var p=origin+_points[i];
+            arc+=p.DistanceTo(end);
+            end=p;
+        }
+    }
     public Polyline Rotate(float degrees)
+    {
+        var points=new Point2[_points.Length];
+        RotatePoints(_points,points,degrees);
+        return new Polyline(points);
+    }
+    private static void RotatePoints(Point2[] source,Point2[] points,float degrees)
     {
         var radians=degrees*Math.PI/180;
         var sin=Math.Sin(radians);
         var cos=Math.Cos(radians);
-        var points=new Point2[_points.Length];
         for (int i=0;i<points.Length;i++)
         {
-            var p=_points[i];
+            var p=source[i];
             points[i]=new Point2((float)(p.X*cos-p.Y*sin),(float)(p.X*sin+p.Y*cos));
+        }
+    }
+
+    // Batch a run of queued ingredients. Keep the addition order
+    // identical to successive Append calls, including each single-precision
+    // rounding at a material boundary. Build bounds and arcs only once.
+    internal static Polyline JoinQueued(IReadOnlyList<Polyline> queue)
+    {
+        if (queue.Count==0) return Empty;
+        int length=1;
+        foreach (var part in queue) length+=part._points.Length-1;
+        var points=new Point2[length];
+        Array.Copy(queue[0]._points,points,queue[0]._points.Length);
+        int at=queue[0]._points.Length;
+        for (int i=1;i<queue.Count;i++)
+        {
+            var origin=points[at-1];
+            var part=queue[i]._points;
+            for (int j=1;j<part.Length;j++) points[at++]=origin+part[j];
         }
         return new Polyline(points);
     }
+
     public Polyline Append(Polyline next)
     {
         var points=new Point2[_points.Length+next._points.Length-1];

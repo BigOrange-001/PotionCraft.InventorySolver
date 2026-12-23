@@ -84,7 +84,21 @@ internal sealed partial class ReachabilitySearch
         if (lane.Index%4==2) jobs.Add(pass.Recast);
         if (lane.Index%3==1 && request.AllowVortex) jobs.Add(pass.MatchRim);
         if (lane.Index%3==0 && request.AllowVortex) jobs.Add(pass.OrbitQueue);
-        if (lane.Index%2==1 && rotate) jobs.Add(()=>pass.TurnBatch(token));
+        if (lane.Index%2==1 && rotate && lane.Round>=lane.NextBatch)
+        {
+            jobs.Add(() =>
+            {
+                int before=stats.BatchTrials, wins=stats.BatchWins;
+                try { pass.TurnBatch(token); }
+                finally
+                {
+                    if (stats.BatchWins>wins) lane.BatchBackoff=0;
+                    else if (stats.BatchTrials-before>=64)
+                        lane.BatchBackoff=Math.Min(4,lane.BatchBackoff+1);
+                    lane.NextBatch=lane.Round+(1<<lane.BatchBackoff);
+                }
+            });
+        }
         if (lane.Index%2==1) jobs.Add(()=>pass.ReplanWindow(token));
         if (lane.Index%3==0 && request.AllowVortex) jobs.Add(pass.Reenter);
         if (lane.Index%2==0) jobs.Add(pass.Exchange);

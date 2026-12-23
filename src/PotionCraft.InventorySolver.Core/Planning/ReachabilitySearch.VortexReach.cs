@@ -38,6 +38,100 @@ internal sealed partial class ReachabilitySearch
         }
     }
 
+    // Maximum ordered displacement towards another gate after discarding
+    // an arbitrary leading portion of a paid suffix. Both extrema of each
+    // segment are at its ends. The running minimum respects traversal order.
+    internal static float PaidAdvance(Polyline path,float start,Point2 direction)
+    {
+        var low=Point2.Dot(path.AtDistance(start),direction);
+        float span=0;
+        for (int j=path.FirstAfter(start,true);j<path.Points.Count;j++)
+        {
+            var at=Point2.Dot(path.Points[j],direction);
+            if (at<low) low=at;
+            else span=Math.Max(span,at-low);
+        }
+        return span;
+    }
+
+    private float PortalPotential(Polyline path,float start,Point2 p,VortexDefinition current,float heading)
+    {
+        float room=path.Length-start;
+        if (room<.7f) return float.PositiveInfinity;
+        float best=float.PositiveInfinity;
+        float gap=RayGap(p);
+        foreach (var next in _world.Map.Vortexes)
+        {
+            if (next==current) continue;
+            var delta=next.EntryCenter-current.EntryCenter;
+            float span=delta.Length;
+            float needed=span-current.ColliderRadius-next.ColliderRadius-2*_world.Physics.Radius;
+            if (needed>room || span<.01f) continue;
+            var after=RayGap(next.ExitCenter);
+            if (after>Math.Min(4f,gap*.5f)) continue;
+            float reach=PaidAdvance(path,start,(delta/span).Rotate(-heading));
+            if (reach+1.2f<needed) continue;
+            best=Math.Min(best,after+1.8f+Math.Max(0,needed+.4f-reach)*1.25f);
+        }
+        return best;
+    }
+
+    // Invert the next teleport on the same paid stroke. If the remaining
+    // contour is C, choosing the next entry cursor t translates its entry
+    // disk by C(start)-C(t). Find where that disk meets the current spiral.
+    private void LinkPaidTail(Prefix node,VortexDefinition gate)
+    {
+        var tail=node.Tail!;
+        var path=tail.Oriented;
+        var start=tail.Cursor;
+        var head=path.AtDistance(start);
+        var radial=node.Position-gate.EntryCenter;
+        var displacement=_world.Physics.Offset.Rotate(node.Angle);
+        if (radial.Length<.2f || path.Length-start<1f) return;
+        var budget=Math.Min(_options.GoldLimit,_lane.Shared.Pool!.GoalGold(_goal));
+        if (node.Cost>=budget-.00001) return;
+        foreach (var dest in _world.Map.Vortexes)
+        {
+            if (dest==gate || RayGap(dest.ExitCenter)>path.Length-start+.01f) continue;
+            var relative=dest.ColliderCenter-displacement-gate.EntryCenter+head;
+            float radius=dest.ColliderRadius+_world.Physics.Radius-.04f;
+            if (!path.Bounds.Expand(radial.Length+radius).Contains(relative)) continue;
+            var room=RayGap(dest.ExitCenter);
+            var limit=path.Length-Math.Max(.025f,room-.02f);
+            float best=float.PositiveInfinity,bend=0;
+            Point2 stop=default;
+            void Aim(float arc)
+            {
+                var wanted=relative-path.AtDistance(arc);
+                float theta=MathF.Atan2(Point2.Cross(wanted,radial),Point2.Dot(wanted,radial));
+                if (theta<0) theta+=2*MathF.PI;
+                if (!PredictArc(node.Position,gate,theta,out var leave,out var travel)) return;
+                float gap=(leave-gate.EntryCenter).DistanceTo(wanted);
+                if (gap>radius+.005f || arc+.06f*gap>=best) return;
+                best=arc+.06f*gap;
+                bend=travel;
+                stop=leave;
+            }
+            DepartureWindows(path,start+.022f,relative,radius+radial.Length,relative,(lo,t,hi)=>
+            {
+                if (lo>=limit || lo>=best) return;
+                Aim(lo);
+                if (t<limit && t>lo+.001f) Aim(t);
+                if (hi<limit && hi>t+.001f) Aim(hi);
+            });
+            if (bend<=0) continue;
+            var pivot=Bend(new Edge(node,null,0,stop,gate,0,bend,false),gate);
+            if (pivot==null) continue;
+            var center=dest.ColliderCenter-displacement+head-pivot.Position;
+            float earliest=-1;
+            DepartureWindows(path,start+.022f,center,radius,center,(lo,_,_)=>{if(earliest<0) earliest=lo;});
+            if (earliest<0 || earliest>=limit) continue;
+            var reach=AdvanceTail(new Edge(pivot,null,0,default,null,earliest,0,true));
+            if (reach==null) continue;
+            var exit=ThroughPortal(reach,dest);
+            if (exit!=null && CloseTail(exit,exit.Tail!)) return;
+        }
+    }
     // Solve the native pour law in the direction of the base heading.
     // Only one draw is inverted here, not the total allowed in a vortex.
     internal static float DrawForTurn(float radius, float degreesToBase, float requested, float speed)

@@ -101,6 +101,59 @@ internal sealed partial class ReachabilitySearch
         return rest;
     }
 
+    internal sealed class Proposal
+    {
+        internal readonly RecipeStep[] Steps;
+        internal readonly Point2 From, Stop;
+        internal readonly float Angle;
+        internal readonly double Cost;
+        internal Proposal(RecipeStep[] steps,Point2 from,Point2 stop,float angle,double cost)
+        { Steps=steps; From=from; Stop=stop; Angle=angle; Cost=cost; }
+    }
+
+    private bool _checkingProposal;
+
+    // Queue nominal improvements only after the first verified solution.
+    // Pending candidates neither set a bound nor escape to the result pool.
+    // Recompute the final action and run the full physical/robustness screen
+    // for each selected candidate, cheapest first.
+    private bool Defer(RecipeStep[] prefix,Point2 from,Point2 stop,float angle,double cost)
+    {
+        var w=_lane.Work;
+        if (_checkingProposal || _refitting || _joining || w?.Scout!=true ||
+            _options.BudgetSeconds<2 || !_request.SafeOnly || _reattach!=null) return false;
+        var old=_lane.Shared.Pool!.GoalGold(_goal);
+        if (old-cost>8 || cost>=old-.00001) return false;
+        var next=w.Proposals;
+        int at=0;
+        while (at<next.Count && next[at].Cost<cost-.00001) at++;
+        if (at>=4 || at<next.Count && next[at].Cost<=cost+.00001) return true;
+        if (next.Count==0)
+            w.VerifyAt=System.Diagnostics.Stopwatch.GetTimestamp()+System.Diagnostics.Stopwatch.Frequency/4;
+        next.Insert(at,new Proposal(prefix,from,stop,angle,cost));
+        if (next.Count>4) next.RemoveAt(4);
+        return true;
+    }
+
+    private void VerifyNext(Wave wave)
+    {
+        var list=wave.Proposals;
+        if (list.Count==0) return;
+        if (list[0].Cost>=_lane.Shared.Pool!.GoalGold(_goal)-.00001)
+        {
+            list.Clear();
+            return;
+        }
+        var p=list[0];
+        _checkingProposal=true;
+        try
+        {
+            if (TryStop(p.Steps,p.From,p.Angle,p.Stop)) Publish();
+            list.RemoveAt(0);
+        }
+        finally { _checkingProposal=false; }
+    }
+
     private bool TryStop(RecipeStep[] prefix, Point2 from, float angle, Point2 stop, int retry=0,
         RecipeStep? previousDose=null,float observedDistance=0,bool preferCenter=false)
     {
@@ -139,6 +192,11 @@ internal sealed partial class ReachabilitySearch
                 var margin = turnsInFlow > 0 ? Math.Min(.034f, .006f + turnsInFlow*.003f) :
                     turns > 1 ? Math.Min(.024f, .0035f + turns*.00105f) :
                     prefix.Length <= 5 ? .00072f : .002f;
+                // Use the same positional reserve as the hot-arc screen on
+                // the first attempt. Its physical replay and all perturbation
+                // tests still have to pass. Retain larger margins on retry.
+                if (retry==0 && turnsInFlow>0 && !_hasSwamp && _world.Physics.InstantRegeneration &&
+                    _request.Optimization==OptimizationMode.CostFirst && _lane.Shared.Pool!=null) margin=.0041f;
                 if (retry==1) margin+=.0017f;
                 if (retry==2) margin=Math.Max(margin+.004f,Math.Min(.047f,.002f+prefix.Length*.00085f));
                 if (retry==2 && _hasSwamp)
@@ -178,6 +236,8 @@ internal sealed partial class ReachabilitySearch
         actions.Add(new RecipeStep("effect:" + _request.Target.EffectId, "收集 " + PlanSummary.Grade(_goal),
             0, "确认等级后拉风箱收集", stop, RecipeAction.Collect, turn?.ExpectedAngle ?? angle));
         var cost = _prices.Estimate(actions);
+        if (_lane.Work?.Scout==true && _lane.Shared.Pool is {} shared &&
+            cost.Added>shared.GoalGold(_goal)+.00001) return false;
         if (cost.Added > _options.GoldLimit || !_order.Accepts(_request, actions, _goal)) return false;
         var pieces=prefix.Count(s => s.Action == RecipeAction.Ingredient);
         if ((_lane.Work != null || _refitting || _joining) && _lane.Shared.Pool is { } pool && !WorthTrying(pieces, cost.Added, pool))
@@ -196,6 +256,7 @@ internal sealed partial class ReachabilitySearch
                 if (!result.Success || result.Tier!=_goal) return false;
             }
         }
+        if (retry==0 && !preferCenter && Defer(prefix,from,stop,initial,cost.Added)) return false;
         if (pieces==1) _stats.SingleNominal++;
         var plan = new RecipePlan(_request.Snapshot.Sequence, _request.Target.Id, _trace, PlanSummary.Consumption(_trace),
             _goal, result.MinimumHealth, saltGrains: _trace.Where(s => s.Action == RecipeAction.Salt).Sum(s => s.Amount),

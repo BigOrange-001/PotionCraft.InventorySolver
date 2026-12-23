@@ -17,7 +17,7 @@ internal sealed partial class ReachabilitySearch
         internal readonly float Rotation;
         private Polyline? _oriented;
         internal Polyline Oriented => _oriented ??= Math.Abs(Rotation)<1e-6f ?
-            Material.Path.Full : Material.Path.Full.Rotate(Rotation);
+            Material.Path.Full : Material.Oriented(Rotation);
         internal Remainder(Material material, int start, float cursor,float rotation=0)
         { Material = material; Start = start; Cursor = cursor; Rotation=rotation; }
     }
@@ -33,8 +33,7 @@ internal sealed partial class ReachabilitySearch
         var path = m.Path.Full;
         if (cut < cursor+.001f || cut > path.Length+.0001f ||
             !edge.KeepTail && cut < path.Length*m.Path.Definition.UngroundFraction-.0001f) return null;
-        var part = first ? path.Prefix(cut) : path.TailRelative(cursor).Prefix(cut-cursor);
-        if (tail!=null && Math.Abs(tail.Rotation)>1e-6f) part=part.Rotate(tail.Rotation);
+        var part = first ? path.Prefix(cut) : path.Stroke(cursor,cut-cursor,tail!.Rotation);
         var stroke = RecipeReplay.Stir(_world.Physics,_routing,source.Position,part,source.Angle,source.Health,Check);
         if (!stroke.Success || !_sim.InitialPositionAllowed(stroke.EndPosition)) return null;
         var step = new RecipeStep(m.Id,m.Path.Definition.Name,first ? 1 : 0,"搅至标记处",stroke.EndPosition,
@@ -150,6 +149,99 @@ internal sealed partial class ReachabilitySearch
         return (arc,MathF.Sqrt(best));
     }
 
+    // An already paid suffix can still be turned after a jump. At a fixed
+    // angle the signed distance to the target ray is linear on each segment.
+    // Its first sign change as the dose increases must involve a vertex.
+    // Solve those angular roots first, then quantise solely the salt.
+    internal static float FirstRayTurn(Polyline path,float cursor,Point2 origin,Point2 axis,float sense,float margin=0)
+    {
+        float miss=Point2.Cross(axis,origin);
+        float amount=Math.Max(0,Math.Abs(miss)-margin);
+        if (amount<.0001f) return float.PositiveInfinity;
+        float side=-Math.Sign(miss);
+        var at=path.AtDistance(cursor);
+        float first=float.PositiveInfinity;
+        for (int i=path.FirstAfter(cursor,true);i<path.Points.Count;i++)
+        {
+            var v=path.Points[i]-at;
+            float r=v.Length;
+            if (r<amount) continue;
+            float x=Point2.Cross(axis,v)*side;
+            float y=Point2.Dot(axis,v)*side*sense;
+            if (x>=amount) return 0;
+            float peak=MathF.Atan2(y,x);
+            if (peak<0) peak+=2*MathF.PI;
+            float angle=peak-MathF.Acos(amount/r);
+            first=Math.Min(first,Math.Max(0,angle));
+        }
+        return first*180/MathF.PI;
+    }
+
+    private bool TurnToRay(Prefix node,Remainder tail)
+    {
+        var stock=_world.Salts;
+        var path=tail.Oriented;
+        var budget=Math.Min(_options.GoldLimit,_lane.Shared.Pool!.GoalGold(_goal));
+        if (node.Cost>=budget-.00001) return false;
+        foreach (var item in _request.Snapshot.Inventory)
+        {
+            float step=item.Id==stock.SunId ? stock.SunDeltaDegrees :
+                item.Id==stock.MoonId ? stock.MoonDeltaDegrees : 0;
+            if (Math.Abs(step)<.0001f || item.Count<1) continue;
+            var angle=FirstRayTurn(path,tail.Cursor,node.Position-_target,_axis,Math.Sign(step));
+            if (!float.IsFinite(angle) || angle>180) continue;
+            int first=Math.Max(1,(int)Math.Ceiling(angle/Math.Abs(step)));
+            int last=Math.Min(AvailableDose(item,node.Steps),first+5);
+            // A strong effect accepts a small disk. Immediately before
+            // exact alignment a smaller dose can place the last vertex
+            // inside that disk, with a reproducible stir-to-end stop.
+            int begin=first;
+            if (first>1 && node.Steps[^1].Action==RecipeAction.Vortex && first<=last+6)
+            {
+                float lower=FirstRayTurn(path,tail.Cursor,node.Position-_target,_axis,Math.Sign(step),.06f);
+                if (float.IsFinite(lower)) begin=Math.Max(Math.Max(1,first-6),
+                    Math.Min(first,(int)Math.Ceiling(lower/Math.Abs(step))));
+            }
+            for (int n=begin;n<=last;n++)
+            {
+                float degrees=n*step;
+                double cost=node.Cost+n*item.BasePrice;
+                if (cost>budget+.00001) break;
+                if (cost+(_lane.Shared.Floor?.RotationCost(node.Angle+degrees)??0)>budget+.00001) continue;
+                Check();
+                var trail=path.Rotate(degrees);
+                var zero=node.Position-trail.AtDistance(tail.Cursor);
+                var goal=node.Angle+degrees;
+                int attempts=0;
+                bool success=false;
+                bool TryCursor(float arc, Point2 end)
+                {
+                    if (arc<=tail.Cursor+.006f) return false;
+                    var turn=new RecipeStep(item.Id,item.Name,0,"旋转剩余路径",node.Position,RecipeAction.Salt,goal,amount:n);
+                    var stir=new RecipeStep(tail.Material.Id,tail.Material.Path.Definition.Name,0,"搅至药效延长线",
+                        end,RecipeAction.Stir,goal,arc-tail.Cursor,stirToEnd:arc>=trail.Length-.0001f);
+                    if (Finish(Append(node.Steps,turn,stir),end,goal))
+                    {
+                        Publish();
+                        success=true;
+                        return true;
+                    }
+                    return ++attempts>=3;
+                }
+                if (n<first)
+                {
+                    var origin=_world.BasePosition;
+                    var (s,gap)=ClosestPour(trail,zero-origin,_target-origin,tail.Cursor+.006f);
+                    if (s>0 && _world.Tiers.RawPower(gap,0)>=1)
+                        TryCursor(s,zero+trail.AtDistance(s));
+                }
+                else VisitRay(zero,trail,0,TryCursor);
+                if (success) return true;
+            }
+        }
+        return false;
+    }
+
     private bool CloseTail(Prefix node, Remainder tail)
     {
         var m=tail.Material;
@@ -182,6 +274,10 @@ internal sealed partial class ReachabilitySearch
                     if (Finish(Append(node.Steps,stir),end,node.Angle)) { Publish(); return true; }
                 }
             }
+            if (!found && _goal==3 && _request.AllowRotationSalts && !_order.ForbidsSalts &&
+                _lane.Work?.Scout==true && !_hasSwamp &&
+                node.Steps[^1].Action is RecipeAction.Vortex or RecipeAction.Pour)
+                found=TurnToRay(node,tail);
             return found;
         }
         return false;
@@ -244,10 +340,37 @@ internal sealed partial class ReachabilitySearch
         Point2 Orient(Point2 v) => Math.Abs(tail.Rotation)<1e-6f ? v : v.Rotate(tail.Rotation);
         foreach (var t in m.Path.Templates)
             if (t.Path.Length >= min) offer(t.Path.Length,offset+Orient(t.Path.End),false);
-        var projected = m.Path.AtGrind(Project(m.Path,(aim-offset).Rotate(-tail.Rotation)));
-        if (projected.Length >= min) offer(projected.Length,offset+Orient(projected.End),false);
+        var projected = m.Path.PrefixAt(Project(m.Path,(aim-offset).Rotate(-tail.Rotation)));
+        if (projected.Length >= min) offer(projected.Length,offset+Orient(projected.Path.AtDistance(projected.Length)),false);
         // Event points are inexpensive. A stroke which reaches another vortex
         // may stop again; the new state retains all remaining motion.
+        if (_lane.Work is { SweepContacts:true } && _request.AllowVortex && !_hasSwamp)
+        {
+            // The cursor stays on the original contour. Translating by offset
+            // maps its entire remaining path to the current bottle position.
+            // A tangent or short crossing can lie between two sampled stops.
+            var centerOffset=offset+_world.Physics.Offset.Rotate(node.Angle);
+            foreach (var gate in _world.Map.Vortexes)
+            {
+                float radius=gate.ColliderRadius+_world.Physics.Radius-.025f;
+                var center=gate.ColliderCenter-centerOffset;
+                if (center.Length>radius+path.Length || !path.Bounds.Expand(radius).Contains(center)) continue;
+                var ideal=path.End+gate.ExitCenter-aim;
+                float nearest=-1,error=float.PositiveInfinity;
+                DepartureWindows(path,start+.014f,center,radius,ideal, (lo,t,hi) =>
+                {
+                    if (t>=path.Length-.012f) return;
+                    float d=path.AtDistance(t).DistanceTo(ideal);
+                    if (d<error) { nearest=t; error=d; }
+                });
+                if (nearest>start) offer(nearest,offset+path.AtDistance(nearest),true);
+                InsideDisk(path,center,radius,start+.014f,path.Length-.012f,cut=>
+                {
+                    if (Math.Abs(cut-nearest)>.012f) offer(cut,offset+path.AtDistance(cut),true);
+                    return false;
+                });
+            }
+        }
         var next = start+.28f;
         for (int i=1; i<path.Points.Count-1; i++)
         {

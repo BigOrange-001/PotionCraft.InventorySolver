@@ -5,7 +5,7 @@ using PotionCraftInventorySolver.Core.Planning;
 using PotionCraftInventorySolver.Core.Simulation;
 
 CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
-if (args.Length < 6) throw new ArgumentException("maps base effect tier stock seconds [workers] [mode] [vortex] [memoryMiB] [segmented] [fixed|adaptive] [safeOnly]");
+if (args.Length < 6) throw new ArgumentException("maps base effect tier stock|@inventory.json seconds [workers] [mode] [vortex] [memoryMiB] [segmented] [fixed|adaptive] [safeOnly]");
 var map = args[1];
 var effect = args[2];
 var tier = int.Parse(args[3]);

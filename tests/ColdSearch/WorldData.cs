@@ -91,7 +91,12 @@ static class WorldData
             e.GetProperty("angle").GetSingle(),EffectDiscovery.Known)).ToArray();
         var target = targets.Single(t => t.EffectId == effect);
         var radius = physics.Radius + points.Single(e => Id(e) == effect).GetProperty("radius").GetSingle();
+        // @file.json contains only inventory ids and positive counts. No
+        // save, route, or solution is needed to replay a field benchmark.
+        bool fromFile=stock.StartsWith("@",StringComparison.Ordinal);
         Dictionary<string,int>? limited = stock switch {
+            _ when fromFile => JsonSerializer.Deserialize<Dictionary<string,int>>(File.ReadAllBytes(stock[1..]))
+                ?? throw new InvalidDataException("empty stock file"),
             "full" or "extended" or "nosalt" or "organic" or "nominerals" or "rainbow" or "caps" => null,
             // Water/Fear field report. Only the 39 ingredients, no salts or recipes.
             "fear" => new() { ["CloudCrystal"]=4, ["FireCitrine"]=2, ["FrostSapphire"]=2, ["LifeCrystal"]=6,
@@ -135,6 +140,6 @@ static class WorldData
         var snapshot = new GameSnapshot(1,SnapshotAvailability.Ready,"",mapId,mapId,null,brew,inventory,targets);
         if (stock == "nominerals") snapshot = SearchPolicy.ForSearch(snapshot, false);
         return new SearchRequest(world,snapshot,target,radius,Polyline.Empty,true,false,$"{target.Id}/{tier}/{stock}/{mode}",
-            allowRotationSalts:stock is "full" or "extended" or "nominerals" or "rainbow" or "caps",allowVortex:allowVortex,optimization:mode,maxTargetTier:tier,safeOnly:safeOnly);
+            allowRotationSalts:fromFile || stock is "full" or "extended" or "nominerals" or "rainbow" or "caps",allowVortex:allowVortex,optimization:mode,maxTargetTier:tier,safeOnly:safeOnly);
     }
 }

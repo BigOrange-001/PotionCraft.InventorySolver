@@ -68,6 +68,7 @@ internal sealed partial class ReachabilitySearch
         internal int Stagnant;
         internal bool TangentsChecked, PortalsChecked, ControlsChecked, PairsRotated, Joined;
         internal int Steering, GuidedSteering, Round, SteeringPass, Combinations;
+        internal int NextBatch, BatchBackoff;
         internal int OpeningPass, WaterPairs, MixPass, Discount, DrawRound, FanPass, TransitPass;
         internal Frontier(Inputs shared, int index, int count)
         { Shared = shared; Index = index; Count = count; }
@@ -79,6 +80,24 @@ internal sealed partial class ReachabilitySearch
         public readonly PourRayTrack Track, Terminal;
         internal readonly Lazy<Support> Envelope;
         public readonly int[] WaterCuts;
+        // Each request has its own materials. Share the last exact rotation
+        // of the full path instead of allocating a polyline for each offer.
+        private sealed class Turned
+        {
+            internal readonly float Degrees;
+            internal readonly Polyline Path;
+            internal Turned(float degrees, Polyline path) { Degrees=degrees; Path=path; }
+        }
+        private Turned? _turned;
+        internal Polyline Oriented(float degrees)
+        {
+            if (degrees==0) return Path.Full;
+            var cached=Volatile.Read(ref _turned);
+            if (cached!=null && cached.Degrees==degrees) return cached.Path;
+            var path=Path.Full.Rotate(degrees);
+            Volatile.Write(ref _turned,new Turned(degrees,path));
+            return path;
+        }
         public readonly double Price;
         public readonly int Limit;
         public string Id => Path.Definition.Id;
@@ -249,7 +268,7 @@ internal sealed partial class ReachabilitySearch
             _materials = inputs.Materials;
             if (inputs.Pool != null && _target.DistanceTo(_world.BasePosition) >= 20)
                 inputs.Floor ??= new ReachabilityFloor(_request, _materials.Select(m =>
-                    (stock[m.Id].PriceKnown ? m.Price : 0, m.Path.MaxTravel)));
+                    (stock[m.Id].PriceKnown ? m.Price : 0, m.Path.MaxTravel)), _goal==3);
             if (_lane.Count>1 && _options.MemoryMiB>=128 && _options.BudgetSeconds>=1)
                 inputs.Samples??=new Approaches(_options.MemoryMiB);
         }
@@ -258,6 +277,32 @@ internal sealed partial class ReachabilitySearch
         if (_openings.Length == 0 && _materials.Length > 0)
             _openings = new[] { _materials[_lane.Index % _materials.Length] };
         if (_openings.Length == 0) return;
+        // Explore different cost contours in the first slice. Leave other
+        // lanes on the exact pair, portal and count openings.
+        // Keep a deterministic, price-heavy terrain search alongside the
+        // randomized waves. It buys a complete queue before the first turn
+        // and can join a reverse arrival without first finding a short plan.
+        bool broadOpening=_lane.Index is 0 or 2 or 6 or 7;
+        if (inputs.Pool!=null && _goal==3 && _lane.Count>=6 && _options.BudgetSeconds>=1 &&
+            !broadOpening && _request.Optimization==OptimizationMode.CostFirst &&
+            !_order.PrefersCount && !_lane.Spare && _request.Compound==null &&
+            _target.DistanceTo(root.Position)>=28 && _options.MaxIngredients>3)
+        {
+            lock (inputs.FieldGate)
+            {
+                Check();
+                if (inputs.Field==null) { PrepareField(brew); inputs.Field=_field; }
+                else _field=inputs.Field;
+            }
+            if (!_lane.ControlsChecked && _request.AllowVortex)
+            {
+                foreach (var m in _openings) ReversePortals(root,m,Math.Min(.075,.06*_options.BudgetSeconds/_openings.Length));
+                _lane.ControlsChecked=true;
+            }
+            _lane.Work??=new Wave { Scout=true, SweepContacts=_lane.Index%3==0, Variant=2*_lane.Index-1+24*(_lane.Index/6) };
+            SearchWave(root);
+            return;
+        }
         // Do not wait for the obstacle field or a first incumbent to start
         // matching two reachability fronts. Keep the other lanes independent.
         if (!_lane.Joined && !_lane.Spare && _lane.Work == null && _lane.Nodes == null &&

@@ -47,6 +47,9 @@ public static class RecipeReplay
         var target = request.Target;
         var radius = request.ContactRadius;
         var nextCollect = -1;
+        List<Polyline>? queued = null;
+        Point2 queueEnd=default;
+        float queueArc=0;
         for (var index = 0; index < plan.Steps.Count; index++)
         {
             checkpoint?.Invoke();
@@ -72,7 +75,27 @@ public static class RecipeReplay
                 var path = profile.AtGrind(grind);
                 if (s.QueueOnly)
                 {
-                    if (!s.IsTeleportation && pending.Count > 0 && !pending[pending.Count - 1].IsTeleportation)
+                    // Defer geometry until the last contiguous ordinary throw.
+                    // Check stock, grind and constraints on every original step.
+                    if (!s.IsTeleportation && pending.Count==0 &&
+                        index+1<plan.Steps.Count && plan.Steps[index+1] is
+                            { Action:RecipeAction.Ingredient, QueueOnly:true, IsTeleportation:false })
+                    {
+                        (queued??=new List<Polyline>()).Add(path);
+                        if (trace!=null || observe!=null)
+                        {
+                            if (queued.Count==1) { queueEnd=path.End; queueArc=path.Length; }
+                            else path.MeasureAppend(ref queueEnd,ref queueArc);
+                        }
+                    }
+                    else if (queued is { Count: > 0 })
+                    {
+                        queued.Add(path);
+                        pending.Add(new PendingSegment(Polyline.JoinQueued(queued), false));
+                        queued.Clear();
+                        queueArc=0;
+                    }
+                    else if (!s.IsTeleportation && pending.Count > 0 && !pending[pending.Count - 1].IsTeleportation)
                         pending[pending.Count - 1] = new PendingSegment(pending[pending.Count - 1].Path.Append(path), false);
                     else pending.Add(new PendingSegment(path, s.IsTeleportation));
                 }
@@ -238,7 +261,7 @@ public static class RecipeReplay
             void Record()
             {
                 if (trace == null && observe == null) return;
-                var remaining = 0f; foreach (var part in pending) remaining += part.Path.Length;
+                var remaining = queueArc; foreach (var part in pending) remaining += part.Path.Length;
                 observe?.Invoke(index, position, angle, health, remaining);
                 trace?.Add(new RecipeStep(s.IngredientId, s.Name, grinds == null ? s.GrindFraction : grinds[index],
                     s.Instruction, position, s.Action, angle, travel, s.StirToEnd, s.MinimumGrind,

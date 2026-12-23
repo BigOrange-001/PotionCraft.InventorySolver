@@ -168,8 +168,33 @@ public sealed partial class RecipeRouteLibrary
                 var executed = Plan(request, trace.Select(s => Localize(s, inventory)), replay.Tier, goal, replay.MinimumHealth, cost, constraints);
                 // Rebinding a pour or adaptive stop must preserve the independently verified suffix.
                 var checkedReplay = RecipeReplay.Run(request, executed, simulator: simulator, checkpoint: Check);
-                if (!checkedReplay.Success || checkedReplay.Position.DistanceTo(replay.Position) > .0001f ||
-                    Math.Abs(TierRules.DeltaAngle(checkedReplay.Angle, replay.Angle)) > .0001f) continue;
+                bool Matches(RecipeReplayResult r) => r.Success && r.Position.DistanceTo(replay.Position)<=.0001f &&
+                    Math.Abs(TierRules.DeltaAngle(r.Angle,replay.Angle))<=.0001f;
+                if (!Matches(checkedReplay))
+                {
+                    // Markers control the end of an arc. Replacing each one by
+                    // the output of a discrete tick compounds rounding errors.
+                    // Retry only from the original start with the original
+                    // arc commands. Both replays must still agree.
+                    if (anchor.Step!=0 || join.Connector.Length!=0 || trace.Count!=steps.Length ||
+                        brew.Position.DistanceTo(anchor.Position)>.00001f ||
+                        Math.Abs(TierRules.DeltaAngle(anchor.Angle,brew.Angle))>.00001f) continue;
+                    bool changed=false;
+                    for (int i=0;i<trace.Count;i++)
+                    {
+                        var s=trace[i];
+                        if (s.Action!=RecipeAction.VortexArc || steps[i].ExpectedPosition is not { } marker ||
+                            s.ExpectedPosition is not { } measured || marker.DistanceTo(measured)>.002f) continue;
+                        trace[i]=new RecipeStep(s.IngredientId,s.Name,s.GrindFraction,s.Instruction,marker,s.Action,
+                            s.ExpectedAngle,s.TravelDistance,s.StirToEnd,s.MinimumGrind,s.IsTeleportation,s.Amount,s.TargetHeat,
+                            s.ExpectedRemainingPathLength,s.GrindInterval,s.PositionTolerance,s.AdaptiveStir,s.QueueOnly);
+                        changed=true;
+                    }
+                    if (!changed) continue;
+                    executed=Plan(request,trace.Select(s=>Localize(s,inventory)),replay.Tier,goal,replay.MinimumHealth,cost,constraints);
+                    checkedReplay=RecipeReplay.Run(request,executed,simulator:simulator,checkpoint:Check);
+                    if (!Matches(checkedReplay)) continue;
+                }
                 if (!ReachabilitySearch.ToleratesDrift(request, executed, () => timeExpired?.Invoke() == true, simulator, Check)) continue;
                 var power = request.World.Tiers.RawPower(checkedReplay.Position.DistanceTo(request.Target.Position),
                     Math.Abs(TierRules.DeltaAngle(checkedReplay.Angle, request.Target.Rotation)));
