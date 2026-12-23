@@ -105,6 +105,232 @@ static SearchRequest Make(IngredientDefinition[] items, Point2 goal, int stock =
 }
 
 {
+    var p=new Point2(4,3);
+    var dir=new Point2(-.8f,-.6f);
+    var goal=new Point2(3,0);
+    var axis=new Point2(1,0);
+    Check(ReachabilitySearch.IntersectReturn(p,new Point2(2,-1.8f),goal,axis,dir,4,out var amount)
+        && Math.Abs(amount-2)<.0001f,"pour before a stroke intersects the return ray");
+    Check(!ReachabilitySearch.IntersectReturn(p,new Point2(-1,-1.8f),goal,axis,dir,4,out _)
+        && !ReachabilitySearch.IntersectReturn(p,new Point2(2,-1.8f),goal,axis,dir,1,out _),
+        "ignore inward intersection or excessive pre-pour");
+    var rays=new Random(741);
+    for(int i=0;i<100;i++)
+    {
+        var direction=axis.Rotate(360*rays.NextSingle());
+        var radial=direction.Rotate(15+150*rays.NextSingle());
+        var at=radial*25;
+        float shift=.15f+4*rays.NextSingle();
+        var aim=direction*24;
+        var armToLine=aim+direction*rays.NextSingle()*3-(at-radial*shift);
+        Check(ReachabilitySearch.IntersectReturn(at,armToLine,aim,direction,radial*(-1),5,out var inverse)
+            && Math.Abs(inverse-shift)<.0001f,"recover pre-pour length for arbitrary target directions");
+    }
+    var arm=new Point2(7,0);
+    foreach(float direction in new[]{-1f,1f})
+    {
+        var center=arm.Rotate(direction*1.4f);
+        Check(ReachabilitySearch.ContactDoses(arm,center,.027f,.2f*direction,24,out int low,out int high)
+            && low==6 && high==8,"quantized tangent interval on both sides");
+        Check(!ReachabilitySearch.ContactDoses(arm,center,.027f,.2f*direction,5,out _,out _)
+            && !ReachabilitySearch.ContactDoses(arm,center,.027f,-.2f*direction,24,out _,out _),
+            "no rotation from the wrong salt or depleted stock");
+    }
+    var rnd=new Random(391);
+    for(int j=0;j<250;j++)
+    {
+        float rate=(j%2==0?1:-1)*.37f;
+        float radius=.03f+rnd.NextSingle();
+        var center=arm.Rotate(rnd.NextSingle()*36-18)*(.9f+rnd.NextSingle()*.2f);
+        var expected=Enumerable.Range(1,39).Where(i=>arm.Rotate(rate*i).DistanceTo(center)<=radius).ToArray();
+        var match=ReachabilitySearch.ContactDoses(arm,center,radius,rate,39,out int min,out int max);
+        Check(match==(expected.Length>0) && (!match || min==expected.First() && max==expected.Last()),
+            "analytical doses match integral rotation");
+    }
+    var v=new VortexDefinition("sample",default,default,.95f,new Point2(0,3));
+    var r=Make(new[]{Herb("leaf",4,1)},new(4,1),portals:new[]{v},settings:new PhysicsSettings(.05f,default));
+    var grid=new ReachabilitySearch.TideMap(r.World,()=>{});
+    var graze=new Point2(-.044f,.9997f);
+    var chord=new Point2(.088f,0);
+    Check(grid.Gate(graze)==null && grid.Gate(graze+chord,out var near)==null && near==v &&
+        ReachabilitySearch.ClipsDisk(graze,chord,1) &&
+        grid.Gate(graze+chord*ReachabilitySearch.DiskCut(graze,chord,1,true))==v &&
+        !ReachabilitySearch.ClipsDisk(new Point2(-.044f,1.001f),chord,1),
+        "both endpoints can miss a real contact");
+    var delta=new Point2(.012f,0);
+    foreach(bool entering in new[]{false,true})
+    {
+        var start=new Point2(entering?-1.008f:.996f,0);
+        var cut=ReachabilitySearch.DiskCut(start,delta,1,entering);
+        Check(cut is >0 and <1 && grid.Gate(start+delta*cut)==v,"entry and exit kept just inside disk");
+    }
+    Check(grid.Gate(new Point2(.9999f,0))==v && grid.Gate(new Point2(1.0001f,0))==null,
+        "grid does not round the edge of the activation circle");
+}
+
+{
+    // A single herb cannot reach this effect directly. A jump by itself
+    // also falls short. The remaining stroke must survive the transfer.
+    var leaf=Herb("tail",10,0);
+    var gate=new VortexDefinition("carry",new(4,0),new(4,0),.45f,new(25,0),
+        new Polyline(new Point2[]{default,new(21,0)}));
+    var ask=Make(new[]{leaf},new(30,0),portals:new[]{gate});
+    var held=new IngredientUsage(new Dictionary<string,int>(),new[]{leaf.Id});
+    var tidePool=new SharedParetoPool();
+    var data=new ReachabilitySearch.Inputs {Pool=tidePool,Materials=new[]{
+        new ReachabilitySearch.Material(leaf,ask.Snapshot.Inventory[0],held,new(1,0))}};
+    var stats=new SearchDiagnostics();
+    var lane=new ReachabilitySearch.Frontier(data,1,4);
+    ReachabilitySearch.RefitPool(ask,new SearchOptions(2,workers:4,maxIngredients:1,memoryMiB:512),
+        stats,new OrderConstraints(null,false),()=>tidePool.At(1)!=null,default,lane);
+    var result=tidePool.At(1)?.Plan;
+    Check(stats.TideWins>0 && result!=null && result.IngredientCount==1 &&
+        result.Steps.Any(a=>a.Action==RecipeAction.Vortex && a.ExpectedRemainingPathLength>4) &&
+        result.Steps.Any(a=>a.Action==RecipeAction.Stir) && RecipeReplay.Run(ask,result).Success,
+        "paid contour survives a jump and reaches tier III with no second throw");
+    Check(new ReachabilitySearch.Inputs().TideBank.Read().Count==0 && data.TideBank.Read().Count>0,
+        "vortex checkpoints cannot leak across requests");
+
+    // The entire unturned stroke misses the disk by .04. One grain on
+    // the paid suffix can reach a one-degree target. A short radial
+    // pull only undoes a small fraction of the turn at this distance.
+    var offsetGate=new VortexDefinition("offset",new(4,.53f),new(4,.53f),.45f,new(25,0),
+        new Polyline(new Point2[]{default,new(21,-.53f)}));
+    var offsetAsk=Make(new[]{leaf},new(30,.102f),portals:new[]{offsetGate},salt:1,rotation:1);
+    var offsetPool=new SharedParetoPool();
+    var offsetInputs=new ReachabilitySearch.Inputs{Pool=offsetPool,Materials=new[]{
+        new ReachabilitySearch.Material(leaf,offsetAsk.Snapshot.Inventory[0],held,new(1,0))}};
+    var offsetStats=new SearchDiagnostics();
+    ReachabilitySearch.RefitPool(offsetAsk,new SearchOptions(2,workers:4,maxIngredients:1,memoryMiB:512),
+        offsetStats,new OrderConstraints(null,false),()=>offsetPool.At(1)!=null,default,
+        new ReachabilitySearch.Frontier(offsetInputs,1,4));
+    var offsetPlan=offsetPool.At(1)?.Plan;
+    Check(offsetStats.TideTurns>0 && offsetStats.TideWins>0 && offsetPlan!=null &&
+        offsetPlan.SaltGrains==1 && offsetPlan.Steps[0].Action==RecipeAction.Ingredient &&
+        offsetPlan.Steps[0].TravelDistance>0 && offsetPlan.Steps.Any(a=>a.Action==RecipeAction.Vortex) &&
+        RecipeReplay.Run(offsetAsk,offsetPlan).Success,"one grain recovers a missed gate mid-curve");
+    var uprightGateTest=Make(new[]{leaf},new(30,.102f),portals:new[]{offsetGate},salt:1);
+    Check(!RecipeReplay.Run(uprightGateTest,offsetPlan!).Success,
+        "the same route does not match an upright target after a short pull");
+}
+
+{
+    Check(ReachabilitySearch.CutRange(new(-2,0),new(2,0),new(-.999f,0),new(.999f,0),
+        1,0,out float lo,out float hi) && lo<.5f && hi>.5f && hi-lo<.001f,
+        "preserve a narrow intersection with both endpoints outside");
+    Check(!ReachabilitySearch.CutRange(new(-2,0),new(2,0),new(-1.001f,0),new(1.001f,0),
+        1,0,out _,out _) && !ReachabilitySearch.CutRange(new(-2,0),new(2,0),default,default,
+        1,.8f,out _,out _),"reject disjoint windows and spent portions");
+
+    var orbitRandom=new Random(532);
+    var roots=new float[32];
+    for(int i=0;i<150;i++)
+    {
+        var origin=new Point2(3,-5);
+        var c=origin+new Point2(18,0).Rotate(orbitRandom.NextSingle()*360);
+        var v=new Point2(1.8f,0).Rotate(orbitRandom.NextSingle()*360);
+        float pitch=.7f+orbitRandom.NextSingle()*.35f;
+        float theta=.35f+orbitRandom.NextSingle()*8;
+        var end=c+v.Rotate(-theta*(180/MathF.PI))*(1-pitch*theta/(2*MathF.PI*v.Length));
+        var desired=end+(origin-end)*(.02f+orbitRandom.NextSingle()*.07f);
+        int count=ReachabilitySearch.SpiralDrawRoots(origin,c+v,c,desired,pitch,roots);
+        Check(roots.Take(count).Any(a=>Math.Abs(a-theta)<.002f),"invert a known interior spiral and draw");
+        for(int j=0;j<count;j++)
+        {
+            var p=c+v.Rotate(-roots[j]*(180/MathF.PI))*(1-pitch*roots[j]/(2*MathF.PI*v.Length));
+            var ray=(desired-origin)/(desired-origin).Length;
+            Check(Math.Abs(Point2.Cross(ray,p-origin))<.0001f && Point2.Dot(ray,p-desired)>=-.0002f,
+                "every spiral root admits a forward pour");
+        }
+    }
+    var one=new Polyline(new Point2[]{default,new(3,1),new(5,4)});
+    var two=new Polyline(new Point2[]{default,new(-1,3),new(-2,4)});
+    var three=new Polyline(new Point2[]{default,new(0,-1),new(2,-3)});
+    var pieces=new[]{(one,one.Length),(two,two.Length),(three,three.Length)};
+    float xcut=1.73f,ycut=one.Length-xcut+1.01f;
+    foreach(float alpha in new[]{-3.6f,0f,37f})
+    foreach(float beta in new[]{-45f,2.2f})
+    {
+        var next=ReachabilitySearch.AppendPaid(one,xcut,alpha,two);
+        var final=ReachabilitySearch.AppendPaid(next,ycut,beta,three);
+        var turns=new[]{0f,alpha,alpha+beta};
+        var start=ReachabilitySearch.QueuePosition(pieces,3,xcut+ycut,turns);
+        foreach(float f in new[]{.11f,.36f,.77f,1f})
+        {
+            float distance=f*final.Length;
+            var refit=ReachabilitySearch.QueuePosition(pieces,3,xcut+ycut+distance,turns);
+            Check((refit-start).Rotate(alpha+beta).DistanceTo(final.AtDistance(distance))<.00004f,
+                "append after a turn and a cross-ingredient cut agrees with the refit model");
+        }
+    }
+}
+{
+    // Two ordinary strokes and a synthetic gate. The target is offset by a
+    // non-integral orbit and draw, and lies beyond a single throw's reach.
+    var a=Herb("east",12,0);
+    var b=Herb("diagonal",11,4);
+    var c=new Point2(8,-1.35f);
+    var v=new VortexDefinition("sweep",c,c,1.32f,new Point2(2,0),
+        new Polyline(new Point2[]{default,new Point2(2,0)-c}));
+    Check(ReachabilitySearch.PredictArc(VortexSettings.Default,new(8,0),v,1.087f,
+        out var arcEnd,out _),"interior spiral");
+    var aim=arcEnd-arcEnd*(.32f/arcEnd.Length)+new Point2(15,4);
+    var req=Make(new[]{a,b},aim,portals:new[]{v});
+    var held=new IngredientUsage(new Dictionary<string,int>(),new[]{a.Id,b.Id});
+    var shared=new ReachabilitySearch.Inputs{Pool=new SharedParetoPool(), Materials=
+        new[]{a,b}.Select((herb,i)=>new ReachabilitySearch.Material(herb,req.Snapshot.Inventory[i],held,
+            aim/aim.Length)).ToArray()};
+    var stats=new SearchDiagnostics();
+    ReachabilitySearch.RefitPool(req,new SearchOptions(3,workers:4,maxIngredients:2,memoryMiB:512),
+        stats,new OrderConstraints(null,false),()=>shared.Pool.At(2)!=null,default,
+        new ReachabilitySearch.Frontier(shared,1,4));
+    var plan=shared.Pool.At(2)?.Plan;
+    Check(stats.QueueAppends>0 && stats.MultiRegionFinishes>0 && plan is {IngredientCount:2} &&
+        plan.Steps.Any(s=>s.QueueOnly) && plan.Steps.Any(s=>s.Action==RecipeAction.VortexArc) &&
+        plan.Steps.Any(s=>s.Action==RecipeAction.Pour) && RecipeReplay.Run(req,plan).Success,
+        $"joint queue and continuous gate solver: appended={stats.QueueAppends}, "+
+        $"hits={stats.MultiRegionHits}, completed={stats.MultiRegionFinishes}, wins={stats.BundleWins}");
+}
+{
+    // Each perturbation alone remains inside the disk. Their simultaneous
+    // outward corner is just beyond the boundary. A slightly longer first
+    // stroke moves the entry, but the jump preserves the entire paid tail.
+    var first=Herb("lead",10,0);
+    var second=Herb("carry-over",8,0);
+    var hub=new Point2(12.49885f,0);
+    var goal=new Point2(25,0);
+    var gate=new VortexDefinition("narrow",hub,hub,.46f,goal,
+        new Polyline(new Point2[]{default,goal-hub}));
+    var req=Make(new[]{first,second},goal,portals:new[]{gate});
+    RecipePlan PortalTest(float x,float travel)
+    {
+        var actions=new[]{
+            new RecipeStep(first.Id,"",IngredientPathProfile.For(first,1).GrindAtArc(x),"",new(x,0),
+                expectedRemainingPathLength:0),
+            new RecipeStep(second.Id,"",1,"",new(x+travel,0),travelDistance:travel,stirToEnd:false,
+                expectedRemainingPathLength:8-travel),
+            new RecipeStep("vortex:narrow","",0,"",goal,RecipeAction.Vortex,isTeleportation:true,
+                targetHeat:.45f,expectedRemainingPathLength:8-travel),
+            new RecipeStep("effect:Test","",0,"",goal,RecipeAction.Collect)};
+        return new RecipePlan(1,req.Target.Id,actions,"",3,1,usesVortex:true);
+    }
+    var shallow=PortalTest(9,3);
+    var inside=PortalTest(9.012f,3);
+    Check(RecipeReplay.Run(req,shallow).Success && RecipeReplay.Run(req,PortalTest(8.9991f,3)).Success &&
+        RecipeReplay.Run(req,PortalTest(9,2.9995f)).Success &&
+        !RecipeReplay.Run(req,PortalTest(8.9991f,2.9995f)).Success,
+        "a grind and a partial stir can jointly lose a portal");
+    Check(!ReachabilitySearch.ToleratesDrift(req,shallow,()=>false) &&
+        ReachabilitySearch.ToleratesDrift(req,inside,()=>false),"recover a shallow portal without charging another throw");
+    var tailAfterJump=Polyline.Empty;
+    var ok=RecipeReplay.RunObserved(req,inside,observeTail:(i,_,_,_,path)=>
+    {
+        if(i==2)tailAfterJump=path;
+    });
+    Check(ok.Success && Math.Abs(tailAfterJump.Length-5)<.0001f &&
+        tailAfterJump.End.DistanceTo(new(5,0))<.0001f,"a live portal checkpoint keeps exactly the paid remainder");
+}
+{
     var shortGoal = Make(new[] { Herb("east",5,0) },new(4,0),stock:20);
     var distantGoal = Make(new[] { Herb("east",5,0) },new(32,0),stock:20);
     var active = new SearchBudget(300);

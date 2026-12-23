@@ -455,7 +455,10 @@ internal sealed partial class ReachabilitySearch
                     return;
                 }
             }
-            if (_request.AllowVortex && _sim.TouchingVortex(p, node.Angle, -.008f) is { } v)
+            // Explore the full contact disk on alternating workers. Physical replay
+            // and cadence screening, not this proposal margin, decide safety.
+            bool edgeWorker=lane%2!=0 || _lane.Count==1;
+            if (_request.AllowVortex && _sim.TouchingVortex(p, node.Angle, edgeWorker ? 0 : -.008f) is { } v)
             {
                 Offer(node, null, 0, v.ExitCenter, v);
                 if (arcs && (node.Steps.Length == 0 || node.Steps[^1].Action != RecipeAction.VortexArc))
@@ -490,7 +493,7 @@ internal sealed partial class ReachabilitySearch
             var length = radial.Length;
             var direction = radial / Math.Max(length, .00001f);
             var canPull = length > .1f && (node.Steps.Length == 0 || node.Steps[^1].Action != RecipeAction.Pour);
-            if (inverseGates && (!scout || wave.Expanded%32==0) && node.Tail != null && _sim.TouchingVortex(p,node.Angle,-.02f) is { } activeGate &&
+            if (inverseGates && (!scout || wave.Expanded%32==0) && node.Tail != null && _sim.TouchingVortex(p,node.Angle,edgeWorker ? 0 : -.02f) is { } activeGate &&
                 (node.Steps[^1].Action == RecipeAction.Ingredient || wave.Expanded % 5 == 0))
             {
                 TryDepartures(node,activeGate,aim,stop =>
@@ -660,7 +663,7 @@ internal sealed partial class ReachabilitySearch
                         {
                             var portal = candidate;
                             var path = m.Path.Full;
-                            var margin = portal.ColliderRadius + _world.Physics.Radius - .025f;
+                            var margin = portal.ColliderRadius + _world.Physics.Radius - (edgeWorker ? .0002f : .025f);
                             var next = .03f;
                             if (chained && (lane%2==1 || inverseGates || _lane.Count==1))
                             {

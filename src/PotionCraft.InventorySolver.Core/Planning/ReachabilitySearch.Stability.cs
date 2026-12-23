@@ -86,6 +86,98 @@ internal sealed partial class ReachabilitySearch
         }
     }
 
+    // Changing a fully consumed throw before a jump translates the
+    // approach without changing the paid suffix on the far side. Never
+    // discard a grazing entry based only on its nominal clearance.
+    private static float EntryRoom(SearchRequest request,IReadOnlyList<RecipeStep> steps,int i)
+    {
+        if(i<1 || steps[i].Action!=RecipeAction.Vortex || steps[i-1].ExpectedPosition is not {} p)
+            return float.PositiveInfinity;
+        var physics=request.World.Physics;
+        var hit=p+physics.Offset.Rotate(steps[i-1].ExpectedAngle);
+        var gate=request.World.Map.ClosestVortex(hit,physics.Radius+.001f);
+        return gate==null?float.PositiveInfinity:
+            gate.ColliderRadius+physics.Radius-hit.DistanceTo(gate.ColliderCenter);
+    }
+
+    // A drift of the last approach and an earlier grind error can add
+    // constructively even when each one alone passes the entry test.
+    private static IEnumerable<RecipePlan> EntryCorners(SearchRequest request,RecipePlan plan)
+    {
+        var steps=plan.Steps;
+        for(int i=1;i<steps.Count;i++)
+        {
+            if(EntryRoom(request,steps,i)>.012f)continue;
+            int stroke=-1,grind=-1;
+            for(int j=i-1;j>=0;j--)
+            {
+                var a=steps[j];
+                if(a.Action==RecipeAction.Vortex)break;
+                if(stroke<0 && (a.Action is RecipeAction.Pour or RecipeAction.VortexArc ||
+                    a.Action is RecipeAction.Ingredient or RecipeAction.Stir && !a.StirToEnd &&
+                    !a.QueueOnly && !a.IsTeleportation))stroke=j;
+                if(stroke>=0 && j<stroke && a.Action==RecipeAction.Ingredient && !a.IsTeleportation)
+                { grind=j; break; }
+            }
+            if(grind<0)continue;
+            var original=steps[grind];
+            for(int mask=0;mask<4;mask++)
+            {
+                var g=Math.Clamp(original.GrindFraction+((mask&1)==0?.0001f:-.0001f),0,1);
+                if(g==original.GrindFraction)continue;
+                var altered=steps.ToArray();
+                altered[grind]=ChangeEntryGrind(original,g);
+                altered[stroke]=Shift(steps[stroke],mask<2?.0005f:-.0005f);
+                yield return new RecipePlan(plan.SnapshotSequence,plan.TargetId,altered,plan.Consumption,plan.PredictedTier);
+            }
+        }
+    }
+
+    private static RecipeStep ChangeEntryGrind(RecipeStep a,float grind) => new RecipeStep(
+        a.IngredientId,a.Name,grind,a.Instruction,a.ExpectedPosition,a.Action,a.ExpectedAngle,a.TravelDistance,
+        a.StirToEnd,a.MinimumGrind,a.IsTeleportation,a.Amount,a.TargetHeat,a.ExpectedRemainingPathLength,
+        a.GrindInterval,a.PositionTolerance,a.AdaptiveStir,a.QueueOnly);
+
+    private bool _movingEntry;
+    private bool RecenterEntry(RecipePlan plan)
+    {
+        if (_movingEntry || !_request.SafeOnly || !plan.UsesVortex || _hasSwamp)return false;
+        _movingEntry=true;
+        try
+        {
+            var prefix=plan.Steps.Take(plan.Steps.Count-1).ToArray();
+            for(int i=1;i<prefix.Length;i++)
+            {
+                var room=EntryRoom(_request,prefix,i);
+                if(room>.012f)continue;
+                for(int j=i-1;j>=0;j--)
+                {
+                    var a=prefix[j];
+                    if(a.Action==RecipeAction.Vortex)break;
+                    if(a.Action!=RecipeAction.Ingredient || a.QueueOnly || !a.StirToEnd ||
+                        a.IsTeleportation || a.ExpectedRemainingPathLength is not <=.0001f)continue;
+                    var m=Array.Find(_materials,v=>v.Id==a.IngredientId);
+                    if(m==null || m.Path.HasCacheDifference)continue;
+                    float at=m.Path.PrefixAt(a.GrindFraction).Length;
+                    foreach(float delta in new[]{.012f,-.012f,.035f,-.035f,.004f,-.004f,.08f,-.08f})
+                    {
+                        Check();
+                        var grind=m.Path.GrindAtArc(at+delta);
+                        if(grind==a.GrindFraction)continue;
+                        prefix[j]=ChangeEntryGrind(a,grind);
+                        var replay=Replay(prefix);
+                        prefix[j]=a;
+                        if(_trace.Count!=prefix.Length || EntryRoom(_request,_trace,i)<room+.0005f)continue;
+                        if(Finish(_trace.ToArray(),replay.Position,replay.Angle))return true;
+                    }
+                    break;
+                }
+            }
+            return false;
+        }
+        finally { _movingEntry=false; }
+    }
+
     // A finite stress screen, independent of the interval certificate. Use
     // fixed-distance pours even when replay could automatically re-aim one.
     internal static bool ToleratesDrift(SearchRequest request, RecipePlan plan, Func<bool> expired,
@@ -169,6 +261,11 @@ internal sealed partial class ReachabilitySearch
         var bends = steps.Any(s => s.Action is RecipeAction.VortexArc or RecipeAction.Vortex);
         if (bends)
         {
+            foreach(var corner in EntryCorners(request,plan))
+            {
+                if(expired() || !Safe(RecipeReplay.Run(request,corner,simulator:simulator,
+                    checkpoint:checkpoint,correctFinalPour:false)))return false;
+            }
             foreach (int fps in new[] { 30, 60, 90, 120, 144, 165, 240 })
             foreach (var timing in new[] {PulseTiming.WithCooling, PulseTiming.AfterCooling})
             {

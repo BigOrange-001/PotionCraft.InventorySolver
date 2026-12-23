@@ -293,6 +293,7 @@ internal sealed partial class ReachabilitySearch
         if (_lane.Shared.Pool != null && !ToleratesDrift(_request, plan, _expired, _sim, Check,Reject))
         {
             _stats.RejectedIntervals++;
+            if (RecenterEntry(plan)) return true;
             if (pieces==1) _stats.SingleFragile++;
             // A plan at the exact grade boundary can often be rescued by
             // turning a few grains further, without redoing the entire path.

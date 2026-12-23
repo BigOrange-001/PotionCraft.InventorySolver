@@ -111,6 +111,8 @@ internal sealed partial class ReachabilitySearch
         int start=lane.Round==0 ? 0 : (lane.Index+lane.Round)%jobs.Count;
         try
         {
+            if (lane.Count>=4 && lane.Index%3!=0 && pass._target.DistanceTo(pass._world.BasePosition)>20)
+                pass.ExploreTides();
             if (rotate && request.AllowVortex && lane.Index%6==2 && lane.Round>0) pass.InvertQueue();
             for (int i=0;i<jobs.Count && !expired();i++) jobs[(start+i)%jobs.Count]();
         }
@@ -413,14 +415,19 @@ internal sealed partial class ReachabilitySearch
     // and arc-length interval of every ingredient queued after it.
     // Evaluate the changing chain without allocating an appended polyline
     // for each column of the finite-difference Jacobian.
-    internal static Point2 QueuePosition((Polyline Path,float Length)[] chain,int count,float distance)
+    internal static Point2 QueuePosition((Polyline Path,float Length)[] chain,int count,float distance,
+        float[]? turnsAtThrow=null)
     {
         var p=default(Point2);
         for (int i=0;i<count;i++)
         {
             var (path,length)=chain[i];
-            if (distance<=length) return p+path.AtDistance(Math.Max(distance,0));
-            p+=path.AtDistance(length);
+            // Work in the frame of the original throw. A newly appended
+            // segment must not inherit any earlier rotation of the queue.
+            var offset=path.AtDistance(Math.Clamp(distance,0,length));
+            if (turnsAtThrow!=null && turnsAtThrow[i]!=0) offset=offset.Rotate(-turnsAtThrow[i]);
+            p+=offset;
+            if (distance<=length) return p;
             distance-=length;
         }
         return p;
@@ -472,7 +479,8 @@ internal sealed partial class ReachabilitySearch
         var queueSize=0;
         for (int i=0;i<end;i++)
             if (actions[i].QueueOnly && !actions[i].IsTeleportation) queueSize++;
-        var chain=queueSize==0 ? null : new (Polyline Path,float Length)[queueSize];
+        var chain=queueSize==0 ? null : new (Polyline Path,float Length)[queueSize+1];
+        var turnsAtThrow=chain==null ? null : new float[chain.Length];
         if (chain!=null) _stats.QueueFits++;
         int blocked=-1,slides=0;
         Point2 anchor=default;
@@ -484,7 +492,7 @@ internal sealed partial class ReachabilitySearch
             var angle=brew.Angle;
             var spin=0f;
             Material? pending=null;
-            int parts=0;
+            int parts=0,activeThrow=-1;
             float limit=0;
             float cursor=0;
             for (int i=0;i<end;i++)
@@ -494,13 +502,26 @@ internal sealed partial class ReachabilitySearch
                 switch(a.Action)
                 {
                     case RecipeAction.Ingredient:
-                        if (pending!=null && !(a.QueueOnly && !a.IsTeleportation && parts>0 &&
-                            cursor==0 && spin==0 && actions[i-1].QueueOnly)) return false;
-                        pending=materials[a.IngredientId]; cursor=0; spin=0;
+                        if (pending!=null && (!a.QueueOnly || a.IsTeleportation ||
+                            pending.Path.Definition.IsTeleportation)) return false;
+                        if (pending==null)
+                        {
+                            cursor=0; spin=0; limit=0; parts=0;
+                        }
+                        else if (parts==0)
+                        {
+                            // The first throw may include a partial stir.
+                            chain![0]=pending.Path.PrefixAt(actions[activeThrow].GrindFraction);
+                            turnsAtThrow![0]=0;
+                            parts=1;
+                        }
+                        activeThrow=i;
+                        pending=materials[a.IngredientId];
                         if (a.QueueOnly && !a.IsTeleportation)
                         {
                             var next=pending.Path.PrefixAt(values[i]);
-                            limit=(parts==0 ? 0 : limit)+next.Length;
+                            limit+=next.Length;
+                            turnsAtThrow![parts]=spin;
                             chain![parts++]=next;
                             break;
                         }
@@ -516,7 +537,7 @@ internal sealed partial class ReachabilitySearch
                         var after=a.StirToEnd ? limit : cursor+values[i];
                         if (after>limit+.0001f) return false;
                         var deltaPath=parts==0 ? path.AtDistance(after)-path.AtDistance(cursor) :
-                            QueuePosition(chain!,parts,after)-QueuePosition(chain!,parts,cursor);
+                            QueuePosition(chain!,parts,after,turnsAtThrow)-QueuePosition(chain!,parts,cursor,turnsAtThrow);
                         p+=deltaPath.Rotate(spin);
                         cursor=after;
                         if (a.StirToEnd || after>=limit-.0001f)
