@@ -173,7 +173,8 @@ internal sealed partial class SolverController : IDisposable
         var snapshot = _reader.Capture(); panel.SetSnapshot(snapshot);
         var target = panel.SelectedTarget;
         if (target == null) { panel.SetSolverStatus(SolverStatus.Unavailable, "请先选择目标。"); return; }
-        if (!_map.TryCreateRequest(snapshot, target, panel.RespectOrder, panel.AllowRotationSalts, panel.AllowVortex, out var request, out var reason, panel.Optimization, panel.SelectedBonuses, panel.MaxTargetTier, panel.CompoundGoals, panel.SafeOnly, panel.AllowMinerals))
+        if (!TryPanelRequest(snapshot, target, panel, out var request, out var reason,
+                more && _session.RetainedRequest?.RainbowCap == RainbowCapMode.Plain))
         { panel.SetSolverStatus(SolverStatus.Unsupported, reason); return; }
         _round = more ? Math.Min(_round + 1, 3) : 0;
         _budget = panel.Budget;
@@ -190,15 +191,21 @@ internal sealed partial class SolverController : IDisposable
             $"  ·  最多 {_budget.Seconds} 秒  ·  状态预算 {_budget.MemoryMiB} MiB");
         _log("Search started: target=" + target.Id + ", base=" + snapshot.BaseId + ", map=" + request!.World.Map.Version +
             ", budget=" + _budget.Seconds + "s, segmented=" + _budget.Segmented + ", memoryMiB=" + _budget.MemoryMiB + ", respectOrder=" + panel.RespectOrder +
-            ", minerals=" + panel.AllowMinerals + ", salts=" + panel.AllowRotationSalts + ", vortex=" + panel.AllowVortex + ", safeOnly=" + panel.SafeOnly + ", maxTier=" + panel.MaxTargetTier +
+            ", minerals=" + panel.AllowMinerals + ", rainbow=" + request.RainbowCap + ", salts=" + request.AllowRotationSalts + ", vortex=" + panel.AllowVortex + ", safeOnly=" + panel.SafeOnly + ", maxTier=" + panel.MaxTargetTier +
             ", hybrid=" + _budget.EnableHybridAStar);
     }
+
+    private bool TryPanelRequest(GameSnapshot snapshot, EffectTarget target, InventoryPanel panel,
+        out SearchRequest? request, out string reason, bool plainRainbowFallback) =>
+        _map.TryCreateRequest(snapshot, target, panel.RespectOrder, panel.AllowRotationSalts, panel.AllowVortex,
+            out request, out reason, panel.Optimization, panel.SelectedBonuses, panel.MaxTargetTier, panel.CompoundGoals,
+            panel.SafeOnly, panel.AllowMinerals, panel.AllowSaltedRainbowCap, plainRainbowFallback);
 
     private bool Matches(GameSnapshot snapshot, SearchRequest request)
     {
         var target = _panel?.SelectedTarget;
         return target != null &&
-            _map.TryCreateRequest(snapshot, target, _panel!.RespectOrder, _panel.AllowRotationSalts, _panel.AllowVortex, out var current, out _, _panel.Optimization, _panel.SelectedBonuses, _panel.MaxTargetTier, _panel.CompoundGoals, _panel.SafeOnly, _panel.AllowMinerals) &&
+            TryPanelRequest(snapshot, target, _panel!, out var current, out _, request.RainbowCap == RainbowCapMode.Plain) &&
             current!.Revision == request.Revision;
     }
     private void Preview(CompletedSearch early)
@@ -286,6 +293,20 @@ internal sealed partial class SolverController : IDisposable
             _checkpointNote += "  ·  " + _convergence.Reason;
             _log("[Search] " + _convergence.Reason);
             advance = false;
+        }
+        // Only spend the last slice on unsalted caps when no verified route exists.
+        // Start a separate frontier without changing the original click deadline.
+        if (!final && verified == null && _fallback == null && completed.Request.RainbowCap == RainbowCapMode.Avoid &&
+            SearchPolicy.TryPlainCapInRemainingTime(_budget, _elapsed.Elapsed.TotalSeconds, advance) &&
+            fresh.Inventory.Any(i => i.Id == SearchPolicy.RainbowCapId && i.Count > 0) &&
+            panel.SelectedTarget is { } target &&
+            TryPanelRequest(fresh, target, panel, out var plain, out _, true) && plain?.RainbowCap == RainbowCapMode.Plain)
+        {
+            _round = 0; _segment++; _lastExpanded = -1; _stalledSegments = 0;
+            _checkpointNote = "  ·  尝试无盐彩虹盖备选";
+            _session.Start(plain, _budget.Options(_round, _elapsed.Elapsed.TotalSeconds, plain));
+            _searching = true;
+            return;
         }
         if (advance)
         {
@@ -417,7 +438,8 @@ internal sealed partial class SolverController : IDisposable
         reason = "计划上下文已变化，请重新求解。";
         if (plan == null || !current.IsReady || current.Brew == null || current.BaseId != initial.Snapshot.BaseId ||
             _panel?.SelectedTarget?.Id != initial.Target.Id || _map.World?.Map.Version != initial.World.Map.Version ||
-            _panel.RespectOrder != initial.RespectOrder || _panel.AllowRotationSalts != initial.AllowRotationSalts ||
+            _panel.RespectOrder != initial.RespectOrder ||
+            !initial.MatchesSaltSettings(_panel.AllowRotationSalts, _panel.AllowSaltedRainbowCap) ||
             _panel.AllowVortex != initial.AllowVortex || _panel.SafeOnly != initial.SafeOnly ||
             _panel.MaxTargetTier != initial.MaxTargetTier) return false;
         return PlanExecutionGuard.IsConsistent(current, initial.Snapshot, plan, initial.Target.EffectId, initial.RespectOrder, out reason, inTransitIndex);

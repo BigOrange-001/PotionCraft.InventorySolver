@@ -29,7 +29,8 @@ if (stock == "paired")
 }
 var request = goals.Length == 1 ? first : new SearchRequest(first.World, snapshot, first.Target, first.ContactRadius,
     first.RemainingPath, true, true, string.Join("+", targets), allowRotationSalts:true, allowVortex:true,
-    maxTargetTier:first.MaxTargetTier, compound:new CompoundSpec(goals.Select(g => new EffectGoal(g.Target, g.MaxTargetTier, g.ContactRadius)), fixedOrder:fixedOrder));
+    maxTargetTier:first.MaxTargetTier, compound:new CompoundSpec(goals.Select(g => new EffectGoal(g.Target, g.MaxTargetTier, g.ContactRadius)), fixedOrder:fixedOrder),
+    rainbowCap:first.RainbowCap);
 CooperativeSearchEngine.PreferredWorkers = workers;
 ThreadPool.GetMinThreads(out var min, out var io);
 ThreadPool.SetMinThreads(Math.Max(min, workers), io);

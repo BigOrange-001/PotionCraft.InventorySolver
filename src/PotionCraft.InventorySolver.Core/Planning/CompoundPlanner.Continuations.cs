@@ -238,7 +238,7 @@ public static partial class CompoundPlanner
                 state.Order, after, state.Inventory, state.Targets);
             segment = new SearchRequest(world, snapshot, goal.Target, goal.Radius, Polyline.Empty,
                 segment.RotatePathOnPour, true, segment.Revision, segment.AllowRotationSalts, segment.AllowVortex,
-                optimization: segment.Optimization, maxTargetTier: goal.Tier, safeOnly: segment.SafeOnly);
+                optimization: segment.Optimization, maxTargetTier: goal.Tier, safeOnly: segment.SafeOnly, rainbowCap: segment.RainbowCap);
         }
         if (quick)
         {

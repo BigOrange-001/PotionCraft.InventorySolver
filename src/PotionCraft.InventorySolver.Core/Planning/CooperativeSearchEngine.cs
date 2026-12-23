@@ -371,7 +371,7 @@ public sealed class CooperativeSearchEngine
         lane == 0 ? OptimizationMode.CostFirst :
             lane == 1 && !r.AllowVortex || lane == 3 && new OrderConstraints(r.Snapshot.Order,r.RespectOrder).MaxIngredientTypes != 1
                 ? OptimizationMode.CountFirst : r.Optimization,
-        r.SelectedBonuses,r.MaxTargetTier,safeOnly:r.SafeOnly);
+        r.SelectedBonuses,r.MaxTargetTier,safeOnly:r.SafeOnly, rainbowCap: r.RainbowCap);
     private static SearchCandidate Rebind(SearchCandidate candidate,SearchRequest r)
     {
         var p=candidate.Plan;var mode=new OrderConstraints(r.Snapshot.Order,r.RespectOrder).PrefersCount?OptimizationMode.CountFirst:r.Optimization;

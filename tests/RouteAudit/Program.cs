@@ -72,7 +72,8 @@ foreach (var pair in meta["cases"]!.AsArray())
                 throw new InvalidDataException("compound targets");
             request=new SearchRequest(request.World,request.Snapshot,request.Target,request.ContactRadius,
                 request.RemainingPath,true,false,name,request.AllowRotationSalts,vortex,optimization:mode,
-                maxTargetTier:grade,compound:new CompoundSpec(goals,fixedOrder:r["fixedOrder"]?.GetValue<bool>() == true));
+                maxTargetTier:grade,compound:new CompoundSpec(goals,fixedOrder:r["fixedOrder"]?.GetValue<bool>() == true),
+                rainbowCap:request.RainbowCap);
         }
         var ledger=new MaterialCostLedger(request.Snapshot);
         var checkedPlans=new JsonArray();

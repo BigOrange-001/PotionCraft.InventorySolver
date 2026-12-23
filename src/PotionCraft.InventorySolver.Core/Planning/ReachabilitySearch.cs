@@ -393,7 +393,7 @@ internal sealed partial class ReachabilitySearch
         }
         if (_request.AllowRotationSalts && !_order.ForbidsSalts && _goal == 3 && inputs.Pool != null)
         {
-            if (!_lane.TangentsChecked && _lane.Index==0 && _options.BudgetSeconds>=1 &&
+            if (_request.RainbowCap == RainbowCapMode.Salted && !_lane.TangentsChecked && _lane.Index==0 && _options.BudgetSeconds>=1 &&
                 (_request.Optimization==OptimizationMode.CountFirst || _order.PrefersCount))
             {
                 _lane.TangentsChecked=true;
