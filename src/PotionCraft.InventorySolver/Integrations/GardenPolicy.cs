@@ -4,7 +4,7 @@ internal enum FertilizerUse { Skip, IncreaseYield, Accelerate }
 
 internal static class GardenPolicy
 {
-    public const float SmallScale = 1f / 3f;
+    public static float PlantingRadius(float original, bool enabled) => enabled ? original / 3f : original;
     public const int Tier = 3;
     public const string Growth = "WildGrowth";
     public const string Stone = "StoneSkin";

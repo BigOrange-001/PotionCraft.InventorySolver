@@ -479,6 +479,8 @@ using (var session = new SearchSession())
     Check(session.DeadlineReached && session.Poll() == null && !session.IsRunning, "expired search cannot start");
 }
 int gardenBefore = passed;
+Check(GardenPolicy.PlantingRadius(1.5f, true) == .5f, "garden shrinks planting radius to one third");
+Check(GardenPolicy.PlantingRadius(1.5f, false) == 1.5f, "garden restores original planting radius");
 foreach (var id in new[] { "WildGrowth", "StoneSkin" })
 {
     Check(GardenPolicy.PureFertilizer(3, id, id, id), "pure tier III");

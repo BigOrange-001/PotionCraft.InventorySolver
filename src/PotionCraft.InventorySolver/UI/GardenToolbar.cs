@@ -58,7 +58,7 @@ internal sealed class GardenToolbar : IDisposable
                     !PotionCraft.ManagersSystem.Managers.Cursor.IsGrabbingItem && setSuperGarden(enabled);
                 if (!changed) option.GetComponentInChildren<Toggle>().SetIsOnWithoutNotify(SuperGarden.Enabled);
                 Notice(!changed ? "暂时无法切换，请放下物品后重试" :
-                    enabled ? "超级大花园已开启，种植半径缩至 1/3" : "已恢复原尺寸，密植的作物可能重叠");
+                    enabled ? "种植半径缩至 1/3，植物大小不变" : "种植半径已恢复，作物位置不变");
                 _log($"[Garden] SuperGarden={SuperGarden.Enabled}");
             }, 25);
             toggle.SetIsOnWithoutNotify(SuperGarden.Enabled);
