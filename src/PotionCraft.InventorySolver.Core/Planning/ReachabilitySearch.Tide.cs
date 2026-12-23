@@ -10,13 +10,23 @@ namespace PotionCraftInventorySolver.Core.Planning;
 
 internal sealed partial class ReachabilitySearch
 {
+    internal static bool SupportsCorridors(WorldSnapshot world) =>
+        world.Physics.InstantRegeneration && world.Physics.Offset.Length<=1e-6f &&
+        world.Physics.Vortex.SpiralThetaPower==1 && world.Physics.Vortex.SpiralStep>=.1f &&
+        world.Map.Vortexes.Count!=0 &&
+        !world.Map.Zones.Any(z=>z.Kind is ZoneKind.Swamp or ZoneKind.Weak or ZoneKind.Heal);
+
     private void ExploreTides()
     {
-        if (_hasSwamp || !_world.Physics.InstantRegeneration || _world.Physics.Offset.Length>1e-6f ||
-            _world.Physics.Vortex.SpiralThetaPower!=1 || _world.Physics.Vortex.SpiralStep<.1f ||
-            _world.Map.Vortexes.Count==0 || _options.MemoryMiB<512 || _order.PrefersCount ||
-            _request.Optimization!=OptimizationMode.CostFirst || !_request.AllowVortex ||
-            _world.Map.Zones.Any(z=>z.Kind==ZoneKind.Weak || z.Kind==ZoneKind.Heal)) return;
+        if (_options.MemoryMiB<512 || _order.PrefersCount || !_request.AllowVortex ||
+            _request.Optimization!=OptimizationMode.CostFirst || !SupportsCorridors(_world)) return;
+        var map=PrepareTides();
+        var variant=_lane.Index+_lane.Round*_lane.Count;
+        new Tide(this,map,_options.BudgetSeconds*(variant%3==0?.14:.24),variant).Run();
+    }
+
+    private TideMap PrepareTides()
+    {
         var shared=_lane.Shared;
         TideMap map;
         lock(shared.TideLock)
@@ -25,8 +35,7 @@ internal sealed partial class ReachabilitySearch
             map=shared.Tides??=new TideMap(_world,Check);
             shared.Approach??=new Retreat(this,map);
         }
-        var variant=_lane.Index+_lane.Round*_lane.Count;
-        new Tide(this,map,_options.BudgetSeconds*(variant%3==0?.14:.24),variant).Run();
+        return map;
     }
     // Near a target inside a ring, Euclidean distance points at the wrong
     // side of the wall. Reverse a crossing as one edge between clear spots:
@@ -172,16 +181,23 @@ internal sealed partial class ReachabilitySearch
         private readonly Stopwatch _clock=Stopwatch.StartNew();
         private readonly double _seconds;
 
-        internal Tide(ReachabilitySearch s,TideMap map,double seconds,int variant)
+        internal Tide(ReachabilitySearch s,TideMap map,double seconds,int variant,Corridor? corridor=null)
         {
+            _corridor=corridor;
+            _anchor=corridor?.Head;
             _bank=s._lane.Shared.TideBank; _variant=variant;
             _s=s; _map=map; _stats=s._stats; _world=s._world;
             _origin=_world.BasePosition; _target=s._target; _pool=s._lane.Shared.Pool!;
             _rng=new Random(unchecked(variant*7919+839));
             _seconds=seconds;
+            if(corridor?.ResumePlan is {} resume && LiveGate(resume,corridor.Head) is {} entry)
+            {
+                _anchor=entry.head;
+                _live=entry.root;
+            }
             _capacity=Math.Clamp(s._options.MemoryMiB/s._lane.Count*730,6000,190000);
             _weight=1.8f+Noise()*2.6f;
-            var plan=Enumerable.Range(1,Math.Min(s._options.MaxIngredients,SharedParetoPool.MaxCount))
+            var plan=corridor!=null ? null : Enumerable.Range(1,Math.Min(s._options.MaxIngredients,SharedParetoPool.MaxCount))
                 .Select(i=>_pool.At(i)?.Plan).OfType<RecipePlan>()
                 .Where(p=>p.PredictedTier==s._goal && p.MaterialCost?.Complete==true)
                 .OrderBy(p=>p.MaterialCost!.Added).FirstOrDefault();
@@ -235,7 +251,7 @@ internal sealed partial class ReachabilitySearch
                     _remaining.Insert(0,_remaining[0]+distance+1.25f);
                 }
             }
-            _bundles=variant%3!=0 && s._materials.Length>1;
+            _bundles=(variant%3!=0 || corridor?.ResumePlan!=null) && s._materials.Length>1;
             _steer=variant%3!=0;
             _passage=variant%2==0 ? s._lane.Shared.Passages : null;
             _scale=2.2f+Noise()*4.4f;
@@ -263,6 +279,7 @@ internal sealed partial class ReachabilitySearch
         private float Left(Point2 p)
         {
             float d=p.DistanceTo(_target);
+            if (_corridor?.Interior==true) return d;
             var e=_passage?.At(p) ?? _prices?.At(p)??float.PositiveInfinity;
             float guide=e<1500 ? .36f*d+.45f*e : d;
             return _variant%3!=1 ? guide : _s._lane.Shared.Approach!.At(p,guide);
@@ -279,6 +296,7 @@ internal sealed partial class ReachabilitySearch
 
         internal void Run()
         {
+            if(_corridor?.ResumePlan!=null && _live==null)return;
             var brew=_s._request.Snapshot.Brew!;
             var root=new State{At=brew.Position,Hp=brew.Health,Low=brew.Health,Heading=brew.Angle,Released=true};
             if(_anchor!=null)root=new State { At=_anchor.Position,Hp=_anchor.Health,Low=_anchor.Health,
@@ -291,6 +309,7 @@ internal sealed partial class ReachabilitySearch
             }
             else _open.Push(root,0);
             _limit=Math.Min(_s._options.GoldLimit+.00001,_pool.GoalGold(_s._goal)-.00001);
+            if (_corridor!=null && _live==null) BuildReverse();
             if(_bundles)StartBundles(root);
             if (_anchor==null && _via.Count>0 && _s._lane.Round>0 && _variant%5!=0) Resume();
             int picked=0;
@@ -388,6 +407,7 @@ internal sealed partial class ReachabilitySearch
             }
             var key=((int)MathF.Round(at.X*_scale),(int)MathF.Round(at.Y*_scale),kind+next*(_choices.Length+1),segment);
             float quality=(float)spent+(_bundles?0:.17f*parent.Steps)+.62f*(1-hp)+.5f*(1-low)+.07f*Math.Abs(TierRules.DeltaAngle(heading,_world.BaseAngle));
+            if(_corridor!=null) quality+=_corridor.Penalty(parent,buy?m:null,depth);
             bool duplicate=_seen.TryGetValue(key,out var prior) && prior<=quality+.0001f;
             if (duplicate && (!terminal || gap>.011f)) return null;
             if (!duplicate)_seen[key]=quality;
@@ -395,7 +415,7 @@ internal sealed partial class ReachabilitySearch
                 Queue=queue,HasBundle=queue!=null || parent.HasBundle,
                 Low=low,Heading=heading,Turn=turn,Cursor=cursor,Spent=spent,Depth=depth,Next=next,
                 Steps=parent.Steps+1,Released=released,Salt=salt,Grains=grains };
-            if(terminal && depth>0) Verify(n);
+            if(terminal && depth>0 && (released || _corridor?.Interior!=true)) Verify(n);
             if(duplicate)return null;
             var score=quality+_weight*left+Noise()*_noise;
             if (_map.Zone(at)!=0) score+=.95f*(1-hp);
@@ -548,6 +568,7 @@ internal sealed partial class ReachabilitySearch
             if (_s.PublishWaveHit(_s._hit))
             {
                 _stats.TideWins++;
+                if(_corridor!=null) _stats.CorridorWins++;
                 if(_s._hit.Plan.Steps.Any(step=>step.QueueOnly)) _stats.BundleWins++;
             }
             _stats.GeometrySolved=true;
@@ -583,6 +604,8 @@ internal sealed partial class ReachabilitySearch
                 var u=Math.Min(length,t);
                 var diff=path.Advance(u,ref segment)-pivot;
                 var p=n.At+new Point2(diff.X*rot.X-diff.Y*rot.Y,diff.X*rot.Y+diff.Y*rot.X);
+                if(_reverse!=null && u>=min && n.Queue==null && (resume ? n.Depth : n.Depth+1)<_s._options.MaxIngredients)
+                    CrossBack(n,m,a,turn,start,old,u,min,prev,p,hp,low);
                 var inside=_map.Gate(p,out var nearby);
                 var contact=inside??gate??nearby;
                 if (contact!=null && (inside!=gate || inside==null &&
@@ -727,6 +750,8 @@ internal sealed partial class ReachabilitySearch
             for(float d=.08f;d<max;d+=.08f)
             {
                 var point=n.At+unit*d;
+                if(_reverse!=null && n.Released && n.Depth<_s._options.MaxIngredients)
+                    CrossBack(n,null,RecipeAction.Pour,0,0,before,d,0,n.At+unit*before,point,hp,low);
                 if(!Move(point,d-before,ref hp,ref low)) break;
                 var v=_map.Gate(point);
                 if (d>=next || v!=gate)

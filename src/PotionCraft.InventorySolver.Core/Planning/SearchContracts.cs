@@ -353,6 +353,12 @@ public sealed class SearchDiagnostics
     public int TideExpanded { get; internal set; }
     public int TideTrials { get; internal set; }
     public int TideWins { get; internal set; }
+    public int CorridorPasses { get; internal set; }
+    public int CorridorCrossings { get; internal set; }
+    public int CorridorReplays { get; internal set; }
+    public int CorridorWins { get; internal set; }
+    public int TransferFits { get; internal set; }
+    public int TransferWins { get; internal set; }
     public int TideEdges { get; internal set; }
     public int TideTurns { get; internal set; }
     public int TideFree { get; internal set; }
@@ -535,6 +541,12 @@ public sealed class SearchDiagnostics
         TideExpanded+=other.TideExpanded;
         TideTrials+=other.TideTrials;
         TideWins+=other.TideWins;
+        CorridorPasses+=other.CorridorPasses;
+        CorridorCrossings+=other.CorridorCrossings;
+        CorridorReplays+=other.CorridorReplays;
+        CorridorWins+=other.CorridorWins;
+        TransferFits+=other.TransferFits;
+        TransferWins+=other.TransferWins;
         TideEdges+=other.TideEdges;
         TideTurns+=other.TideTurns;
         TideFree+=other.TideFree;

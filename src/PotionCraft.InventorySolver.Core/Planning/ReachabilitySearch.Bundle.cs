@@ -38,7 +38,7 @@ internal sealed partial class ReachabilitySearch
         private readonly State? _live;
         // Start another corridor from a proven in-flight position, without
         // flattening the remaining path to its endpoint or buying it again.
-        private (Prefix head,State root)? LiveGate(RecipePlan plan)
+        private (Prefix head,State root)? LiveGate(RecipePlan plan,Prefix? before=null)
         {
             var options=new List<(int index,State root)>();
             var held=new IngredientUsage(_s._request.Snapshot.Brew!.UsedComponents.Where(i=>i.IsIngredient)
@@ -68,6 +68,8 @@ internal sealed partial class ReachabilitySearch
                 },
                 observeTail:(i,p,angle,hp,path)=>
                 {
+                    if(before!=null && (i>=before.Steps.Length || depth!=before.Depth ||
+                        Math.Abs(cost-before.Cost)>.0001))return;
                     if(active==null || path.Length<.08f || depth>=plan.IngredientCount ||
                         _map.Gate(p)==null || cost>=plan.MaterialCost!.Added)return;
                     var root=new State{At=p,Hp=hp,Low=low,Heading=angle,Active=active,

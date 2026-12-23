@@ -111,6 +111,7 @@ internal sealed partial class ReachabilitySearch
         int start=lane.Round==0 ? 0 : (lane.Index+lane.Round)%jobs.Count;
         try
         {
+            if(lane.BridgeShare>0) pass.SearchCorridors(token);
             if (lane.Count>=4 && lane.Index%3!=0 && pass._target.DistanceTo(pass._world.BasePosition)>20)
                 pass.ExploreTides();
             if (rotate && request.AllowVortex && lane.Index%6==2 && lane.Round>0) pass.InvertQueue();
@@ -434,10 +435,11 @@ internal sealed partial class ReachabilitySearch
     }
 
     private bool Fit(RecipeStep[] actions, Dictionary<string,Material> materials, int edit, Random rng, bool perturb,
-        Point2? preferred=null,bool local=false)
+        Point2? preferred=null,bool local=false,int frozen=0)
     {
         var first = Math.Min(edit,actions.Length);
         while (first > 0 && actions[first-1].Action != RecipeAction.Vortex) first--;
+        first=Math.Max(first,frozen);
         var end = Math.Min(edit,actions.Length);
         if (!local) while (end < actions.Length && actions[end].Action != RecipeAction.Vortex) end++;
         var reset = !local && end < actions.Length ? _world.Map.Vortexes.FirstOrDefault(v=>"vortex:"+v.Id==actions[end].IngredientId) : null;
