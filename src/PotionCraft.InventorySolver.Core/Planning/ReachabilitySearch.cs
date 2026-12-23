@@ -46,6 +46,10 @@ internal sealed partial class ReachabilitySearch
         internal readonly object PassageGate=new();
         internal HealthField? Recovery;
         internal Exposure? Damage;
+        internal TideMap? Tides;
+        internal Retreat? Approach;
+        internal readonly Tide.Bank TideBank=new();
+        internal readonly object TideLock=new();
         internal readonly object HealthGate=new();
         internal readonly object PriceGate=new(),ContactGate=new();
         internal ShapeBvh? Hazards;

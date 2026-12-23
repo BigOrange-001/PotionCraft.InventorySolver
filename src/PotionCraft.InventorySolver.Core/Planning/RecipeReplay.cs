@@ -29,6 +29,17 @@ public static class RecipeReplay
         Func<int, int, float>? pulseDelta = null, PulseTiming pulseTiming = PulseTiming.WithCooling,
         Action<float, PendingSegment[]>? onCollect = null, bool correctFinalPour = true,bool followArcMarkers=true,
         Func<int,BrewingSimulator>? stepSimulator=null,Action<int,float>? onDamage=null)
+        => RunObserved(request,plan,grinds,capturedProfiles,simulator,trace,checkpoint,nominalStart,observe,
+            pulseDelta,pulseTiming,onCollect,correctFinalPour,followArcMarkers,stepSimulator,onDamage);
+
+    internal static RecipeReplayResult RunObserved(SearchRequest request, RecipePlan plan, IReadOnlyList<float>? grinds = null,
+        IReadOnlyDictionary<string, IngredientPathProfile>? capturedProfiles = null, BrewingSimulator? simulator = null,
+        IList<RecipeStep>? trace = null, Action? checkpoint = null, Point2? nominalStart = null,
+        Action<int, Point2, float, float, float>? observe = null,
+        Func<int, int, float>? pulseDelta = null, PulseTiming pulseTiming = PulseTiming.WithCooling,
+        Action<float, PendingSegment[]>? onCollect = null, bool correctFinalPour = true,bool followArcMarkers=true,
+        Func<int,BrewingSimulator>? stepSimulator=null,Action<int,float>? onDamage=null,
+        Action<int,Point2,float,float,Polyline>? observeTail=null)
     {
         var profiles = capturedProfiles ?? MakeProfiles(request);
         request = CustomerBonuses.Apply(request);
@@ -270,9 +281,11 @@ public static class RecipeReplay
             nominalPosition = s.ExpectedPosition ?? position;
             void Record()
             {
-                if (trace == null && observe == null) return;
+                if (trace == null && observe == null && observeTail==null) return;
                 var remaining = queueArc; foreach (var part in pending) remaining += part.Path.Length;
                 observe?.Invoke(index, position, angle, health, remaining);
+                if (observeTail!=null && queued is not {Count:>0} && pending.Count==1 && !pending[0].IsTeleportation)
+                    observeTail(index,position,angle,health,pending[0].Path);
                 trace?.Add(new RecipeStep(s.IngredientId, s.Name, grinds == null ? s.GrindFraction : grinds[index],
                     s.Instruction, position, s.Action, angle, travel, s.StirToEnd, s.MinimumGrind,
                     s.IsTeleportation, s.Amount, s.TargetHeat, remaining, s.GrindInterval, s.PositionTolerance, s.AdaptiveStir, s.QueueOnly));

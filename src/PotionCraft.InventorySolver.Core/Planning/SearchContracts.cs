@@ -340,6 +340,24 @@ public sealed class SearchDiagnostics
     public int SeparateWins { get; internal set; }
     public int BatchTrials { get; internal set; }
     public int BatchWins { get; internal set; }
+    public int QueueAppends { get; internal set; }
+    public int QueuePartialAppends { get; internal set; }
+    public int LiveGateStarts { get; internal set; }
+    public int MultiRegionWindows { get; internal set; }
+    public int MultiRegionHits { get; internal set; }
+    public int MultiRegionFinishes { get; internal set; }
+    public int RegionWindows { get; internal set; }
+    public int RegionHits { get; internal set; }
+    public int RegionFinishes { get; internal set; }
+    public int BundleWins { get; internal set; }
+    public int TideExpanded { get; internal set; }
+    public int TideTrials { get; internal set; }
+    public int TideWins { get; internal set; }
+    public int TideEdges { get; internal set; }
+    public int TideTurns { get; internal set; }
+    public int TideFree { get; internal set; }
+    public int TideNear { get; internal set; }
+    public int TideSeeds { get; internal set; }
     public int LinkPairs { get; internal set; }
     public int LinkFinishes { get; internal set; }
     public int LocalTrials { get; internal set; }
@@ -504,6 +522,24 @@ public sealed class SearchDiagnostics
         SeparateWins+=other.SeparateWins;
         BatchTrials+=other.BatchTrials;
         BatchWins+=other.BatchWins;
+        QueueAppends+=other.QueueAppends;
+        QueuePartialAppends+=other.QueuePartialAppends;
+        LiveGateStarts+=other.LiveGateStarts;
+        MultiRegionWindows+=other.MultiRegionWindows;
+        MultiRegionHits+=other.MultiRegionHits;
+        MultiRegionFinishes+=other.MultiRegionFinishes;
+        RegionWindows+=other.RegionWindows;
+        RegionHits+=other.RegionHits;
+        RegionFinishes+=other.RegionFinishes;
+        BundleWins+=other.BundleWins;
+        TideExpanded+=other.TideExpanded;
+        TideTrials+=other.TideTrials;
+        TideWins+=other.TideWins;
+        TideEdges+=other.TideEdges;
+        TideTurns+=other.TideTurns;
+        TideFree+=other.TideFree;
+        TideNear+=other.TideNear;
+        TideSeeds+=other.TideSeeds;
         LinkPairs+=other.LinkPairs;
         LinkFinishes+=other.LinkFinishes;
         LocalTrials+=other.LocalTrials;
