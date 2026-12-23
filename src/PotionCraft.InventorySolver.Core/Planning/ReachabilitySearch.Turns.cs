@@ -56,7 +56,8 @@ internal sealed partial class ReachabilitySearch
             return need<=0 ? 0 : need*_unit;
         }
 
-        internal void Suggest(Prefix node,Material m,Point2 aim,bool tight,Action<float,Point2,Turn> offer,bool freeHeading=false)
+        internal void Suggest(Prefix node,Material m,Point2 aim,bool tight,Action<float,Point2,Turn> offer,
+            bool freeHeading=false, float? openingSlack=null)
         {
             var current=node.Angle;
             var obligation=Due(current);
@@ -70,6 +71,19 @@ internal sealed partial class ReachabilitySearch
                 var target=TierRules.DeltaAngle(current,_goal);
                 if (!freeHeading && Math.Abs(target)<3 && tight) continue;
                 if (!freeHeading && step*target<0 && Math.Abs(target)<161 && tight) continue;
+                if (openingSlack.HasValue && target*step>0 && Math.Abs(target)>_slack)
+                {
+                    // Divide the necessary rotation between the opening and
+                    // the finish. This changes every queued contour together.
+                    var slack=Math.Max(0,_slack-.2f)*openingSlack.Value;
+                    int dose=Math.Min(salt.Count,(int)Math.Round((Math.Abs(target)-slack)/Math.Abs(step)));
+                    if (dose>0)
+                    {
+                        float rotation=dose*step;
+                        offer(1,node.Position+path.End.Rotate(rotation),new Turn(salt,dose,rotation));
+                    }
+                    continue;
+                }
                 int prior=0;
                 void Try(float grind,Point2 vector,float angle)
                 {
@@ -154,7 +168,7 @@ internal sealed partial class ReachabilitySearch
         var rotated=_sim.RotateInPlace(node.Position,node.Angle,spin.Degrees,node.Health);
         if (!rotated.Success) return null;
         var angle=node.Angle+spin.Degrees;
-        var path=m.Path.AtGrind(edge.Grind).Rotate(spin.Degrees);
+        var path=edge.Grind==1 ? m.Oriented(spin.Degrees) : m.Path.AtGrind(edge.Grind).Rotate(spin.Degrees);
         var teleport=m.Path.Definition.IsTeleportation;
         var end=node.Position+path.End;
         float health;
@@ -193,13 +207,13 @@ internal sealed partial class ReachabilitySearch
         if (node.Tail!=null) return -1;
         var steps=node.Steps;
         int i=steps.Length-1;
-        while (i>=0 && steps[i].Action is RecipeAction.Vortex or RecipeAction.VortexArc) i--;
+        while (i>=0 && steps[i].Action is RecipeAction.Vortex or RecipeAction.VortexArc or RecipeAction.Pour) i--;
         if (i<2 || steps[i].Action!=RecipeAction.Stir || !steps[i].StirToEnd ||
             steps[i].TravelDistance<=0) return -1;
         while (--i>0)
         {
             var s=steps[i];
-            if (s.Action is RecipeAction.Vortex or RecipeAction.VortexArc) continue;
+            if (s.Action is RecipeAction.Vortex or RecipeAction.VortexArc or RecipeAction.Pour) continue;
             if (s.Action==RecipeAction.Stir && !s.StirToEnd) continue;
             if (s.Action==RecipeAction.Salt && steps[i-1].Action==RecipeAction.Ingredient &&
                 steps[i-1].QueueOnly && !steps[i-1].IsTeleportation) return i;
@@ -208,12 +222,18 @@ internal sealed partial class ReachabilitySearch
         return -1;
     }
 
+    internal static float QueueRotation(Prefix node,int index)
+        => node.Angle-node.Steps[index-1].ExpectedAngle;
+
     private float QueuedHeading(Prefix node)
     {
         var index=QueueSalt(node);
         if (index<0) return 0;
         var salt=node.Steps[index];
         if (salt.IngredientId!=_world.Salts.SunId && salt.IngredientId!=_world.Salts.MoonId) return 0;
+        // Appending before the salt also subjects the new path to all
+        // intervening pulls. The queue cannot include another turn here.
+        if (_request.RotatePathOnPour) return QueueRotation(node,index);
         return salt.Amount*(salt.IngredientId==_world.Salts.SunId ?
             _world.Salts.SunDeltaDegrees : _world.Salts.MoonDeltaDegrees);
     }
@@ -247,7 +267,7 @@ internal sealed partial class ReachabilitySearch
     {
         var m=edge.Ingredient!;
         var node=edge.Source;
-        var path=m.Path.AtGrind(edge.Grind).Rotate(edge.Carry);
+        var path=edge.Grind==1 ? m.Oriented(edge.Carry) : m.Path.AtGrind(edge.Grind).Rotate(edge.Carry);
         if (edge.KeepTail) path=path.Prefix(edge.Cut);
         var moved=RecipeReplay.Stir(_world.Physics,_routing,node.Position,path,node.Angle,node.Health,Check);
         if (!moved.Success || !_sim.InitialPositionAllowed(moved.EndPosition)) return null;
@@ -263,7 +283,7 @@ internal sealed partial class ReachabilitySearch
     {
         var curve=m.Path.Full;
         if (RayGap(node.Position)>curve.Length+.001f) return;
-        var path=curve.Rotate(carry);
+        var path=m.Oriented(carry);
         int count=0;
         VisitRay(node.Position,path,0,(arc,end)=>
         {

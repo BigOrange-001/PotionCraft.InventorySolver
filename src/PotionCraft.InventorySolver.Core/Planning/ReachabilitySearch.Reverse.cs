@@ -173,7 +173,7 @@ internal sealed partial class ReachabilitySearch
         }
         _stats.ReverseAttempts++;
         if (!Finish(steps.ToArray(),end,angle)) return false;
-        if (_hit!=null && _lane.Shared.Pool!.Publish(_request,_hit))
+        if (_hit!=null && PublishWaveHit(_hit))
         {
             _stats.ReverseWins++;
             if (tail!=null) _stats.BridgeWins++;
@@ -249,7 +249,9 @@ internal sealed partial class ReachabilitySearch
             {
                 var m=ticket.M;
                 int depth=node.Depth+1+(ticket.Tail?.Depth ?? 0);
-                if (depth>_options.MaxIngredients || !WorthTrying(depth,node.Cost+ticket.Price,_lane.Shared.Pool!)) continue;
+                if (depth>_options.MaxIngredients) continue;
+                var lower = _lane.Shared.Floor?.RotationCost(node.Angle) ?? 0;
+                if (!WorthTrying(depth,node.Cost+ticket.Price+lower,_lane.Shared.Pool!)) continue;
                 if (position.DistanceTo(ticket.Center)>ticket.Radius || !CanAdd(node.Used,m,node.Cost) ||
                     ticket.Tail==null && !_order.TerminalMaterialsSatisfied(node.Used.Add(m.Id))) continue;
                 Check();

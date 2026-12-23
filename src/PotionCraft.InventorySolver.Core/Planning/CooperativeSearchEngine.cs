@@ -142,7 +142,7 @@ public sealed class CooperativeSearchEngine
             foreach (var lane in _geometry)
                 if (lane.Work is { } work && work.Stale(lane.Index,lane.Count,gold,pieces))
                 {
-                    lane.Work=new ReachabilitySearch.Wave { Variant=work.Variant+1 };
+                    lane.Work=work.Restart();
                     diagnostics.DiversifiedLanes++;
                 }
         }
@@ -162,7 +162,7 @@ public sealed class CooperativeSearchEngine
         bool distant = groups >= 8 && request.Target.Position.DistanceTo(request.World.BasePosition) >= 28;
         void ProbeGeometry(int group)
         {
-            if (haveGoal && (_geometry[group].Work==null || _geometry[group].Work is {Started:true,Open.Count:0}))
+            if (haveGoal && (_geometry[group].Work==null || _geometry[group].Work is {Started:true,Open.Count:0,Proposals.Count:0}))
             {
                 // An idle worker may rebuild a suffix, but never discard an
                 // active queue or copy an incumbent from another request.
@@ -177,7 +177,11 @@ public sealed class CooperativeSearchEngine
             // long routes start some from earlier, different approaches.
             // A smaller inventory without salt leaves fewer useful turns.
             int stride = request.AllowRotationSalts && !constraints.ForbidsSalts ? 6 : 3;
-            var refitTicks = stopTicks * (distant && group % stride == 2 ? .60 : .81);
+            // Keep exploration and local improvement running concurrently.
+            // Give a wave that cut the best verified price most of its next
+            // few slices. Its credit decays even if another worker improves.
+            var productive=_geometry[group].Work is { Scout:true, ProductiveSlices:>0 };
+            var refitTicks = stopTicks * (productive ? .96 : distant && group % stride == 2 ? .60 : .81);
             bool ProbeExpired()
             {
                 cancellation.ThrowIfCancellationRequested();

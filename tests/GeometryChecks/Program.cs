@@ -473,6 +473,37 @@ SearchCandidate? Probe(SearchRequest r, int max = 15, double gold = double.Posit
     var lowerBoundGates=new[]{Portal("first",3,12),Portal("second",14,28)};
     var req=Make(new[]{Herb("short",2,0)},new(30,0),portals:lowerBoundGates);
     var offers=new[]{(1d,2f)};
+    var testWave=new ReachabilitySearch.Wave{Started=true,Scout=true,Variant=1};
+    testWave.Open.Push(default,10);
+    testWave.Credit();
+    for (int j=0;j<8;j++)
+        Check(!testWave.Stale(3,8,100,7),"a price improvement keeps its own frontier alive");
+    for (int j=0;j<8;j++) testWave.Stale(3,8,100-j,7);
+    Check(testWave.Stale(3,8,91,7),"unrelated wins cannot lock a stalled scout");
+    var restarted=testWave.Restart();
+    Check(restarted.Open.Count==0 && !restarted.Started && restarted.Variant!=testWave.Variant &&
+        restarted.ProductiveSlices==0 && restarted.SweepContacts,"restart discards speculative edges and changes strategy");
+
+    var rayPath=new Polyline(new Point2[]{default,new(1,0),new(3,0)});
+    var right=new Point2(1,0);
+    var turn=ReachabilitySearch.FirstRayTurn(rayPath,1,new(4,-1),right,1);
+    Check(Math.Abs(turn-30)<.001f && Math.Abs(ReachabilitySearch.FirstRayTurn(rayPath,1,new(4,1),right,-1)-turn)<.001f,
+        "minimum turn acts about the stir cursor in either direction");
+    Check(float.IsPositiveInfinity(ReachabilitySearch.FirstRayTurn(rayPath,2.1f,new(4,-1),right,1)),
+        "even arbitrary rotation cannot stretch a short remainder");
+    var rim=ReachabilitySearch.FirstRayTurn(rayPath,1,new(4,-1),right,1,.05f);
+    Check(rim<turn && Math.Abs(2*MathF.Sin(rim*MathF.PI/180)-.95f)<.00001f,
+        "turn to a grade margin still measures from the retained cursor");
+    var priced=Make(new[]{Herb("short",2,0)},new(30,0),salt:180,rotation:90);
+    var reserve=new ReachabilityFloor(priced,offers,requireTierThree:true);
+    Check(reserve.RotationCost(0)>8.9 && reserve.RotationCost(0)<=9 &&
+        reserve.RotationCost(90)==0 && reserve.RotationCost(126)==0,
+        "lower bound charges only the unavoidable angular displacement");
+    Check(reserve.RotationCost(-30)==reserve.RotationCost(30) &&
+        reserve.RotationCost(30)>5.9 && reserve.RotationCost(30)<=6,
+        "free pulls cannot increase displacement from the starting angle");
+    Check(new ReachabilityFloor(priced,offers).RotationCost(0)==0,
+        "do not apply tier three constraints to a relaxed search");
     var floor=new ReachabilityFloor(req,offers);
     Check(floor.From(default)==(3,3d) && floor.From(default,6).Pieces==0,
         "charge the full gate chain only once, net of paid arc length");
@@ -915,7 +946,12 @@ Check(bundled.Candidates.Any(c=>c.Plan.IngredientCount==3 && c.Plan.SaltGrains==
 var upright=Make(new[]{Herb("rail",3,0)},new(0,8.3f),3,salt:360);
 var restored=new CooperativeSearchEngine().Search(upright,new SearchOptions(1,maxIngredients:3,
     workers:1,enableReachability:true,enableHybridAStar:false));
-Check(restored.Candidates.Any(c=>c.Plan.IngredientCount==3 && c.Plan.SaltGrains==360 &&
+// The half-turn can be followed by a radial pull that also restores
+// part of the angle. Charge the salt actually spent and verify the pose.
+Check(restored.Candidates.Any(c=>c.Plan.IngredientCount==3 && c.Plan.SaltGrains is >0 and <=360 &&
+    c.Plan.Steps.Where(s=>s.Action==RecipeAction.Salt).Sum(s=>s.Amount)==c.Plan.SaltGrains &&
+    c.Plan.Steps.Any(s=>s.Action==RecipeAction.Stir && s.ExpectedAngle>=89) &&
+    Math.Abs(TierRules.DeltaAngle(c.Plan.Steps[^1].ExpectedAngle,0))<.26f &&
     RecipeReplay.Run(upright,c.Plan).Success),"count lane steers and restores an upright target");
 var detour = Make(new[] { east, up }, new(2.31f, 2.79f), walls:new[] { obstacle });
 {
@@ -1947,6 +1983,59 @@ using (var session = new SearchSession())
     },held.Add(first.Id),10,1,90,1);
     RecipeStep BatchItem() => new(first.Id,"",1,"",default(Point2),queueOnly:true);
     RecipeStep Stroke(float amount) => new(first.Id,"",0,"",default(Point2),RecipeAction.Stir,90,amount,false);
+    var parts=new[]{new Polyline(new Point2[]{default,new(100.312f,-1.5f)}), Polyline.Empty,
+        new Polyline(new Point2[]{default,new(.38f,.042f),new(4.7f,-7.8f)}),
+        new Polyline(new Point2[]{default,new(-99.91f,8.4f)})};
+    var sequential=parts.Aggregate((p,q)=>p.Append(q));
+    var queueEnd=parts[0].End;
+    var queueArc=parts[0].Length;
+    for (int i=1;i<parts.Length;i++)
+    {
+        parts[i].MeasureAppend(ref queueEnd,ref queueArc);
+        var check=parts.Take(i+1).Aggregate((p,q)=>p.Append(q));
+        Check(queueArc==check.Length && queueEnd.Equals(check.End),
+            "deferred replay exposes exact remaining arc after every ingredient");
+    }
+    var samples=new Random(6205);
+    var trail=new Polyline(Enumerable.Range(0,401).Select(i=>new Point2(.04f*i,MathF.Sin(.18f*i))));
+    for (int j=0;j<600;j++)
+    {
+        var start=samples.NextSingle()*trail.Length;
+        var suffix=trail.TailRelative(start);
+        var length=j%3==0 ? suffix.Length : j%3==1 ? samples.NextSingle()*suffix.Length :
+            suffix.ArcAt(samples.Next(suffix.Points.Count));
+        var turn=j%2==0 ? 0 : samples.NextSingle()*340-170;
+        var direct=trail.Stroke(start,length,turn);
+        var old=suffix.Prefix(length);
+        if (turn!=0) old=old.Rotate(turn);
+        Check(direct.Points.SequenceEqual(old.Points) && direct.Length==old.Length,
+            "single-allocation rotated suffix agrees at continuous and vertex stops");
+    }
+    // The helper must never use a point behind the cursor, or run
+    // backwards from a later minimum to an earlier maximum.
+    var paid=new Polyline(new Point2[]{default,new(5,0),new(-3,0),new(-1,0),new(-4,0)});
+    Check(ReachabilitySearch.PaidAdvance(paid,3,new(1,0))==2 &&
+        ReachabilitySearch.PaidAdvance(paid,6,new(-1,0))==8 &&
+        ReachabilitySearch.PaidAdvance(paid,paid.Length,new(-1,0))==0,
+        "ordered progress can drop a reverse leg but cannot reverse the paid curve");
+    for (var k=0;k<80;k++)
+    {
+        var from=trail.Length*(float)(k/80d);
+        var unit=new Point2(1,0).Rotate(k*39);
+        var dots=trail.Points.Where((_,i)=>trail.ArcAt(i)>from).Prepend(trail.AtDistance(from))
+            .Select(p=>Point2.Dot(p,unit)).ToArray();
+        float expected=0;
+        for (var i=0;i<dots.Length;i++)
+            for (var j=i+1;j<dots.Length;j++)
+                expected=Math.Max(expected,dots[j]-dots[i]);
+        Check(Math.Abs(ReachabilitySearch.PaidAdvance(trail,from,unit)-expected)<1e-5f,
+            "directed range agrees with exhaustive ordered vertex pairs from a partial segment");
+    }
+    var joined=Polyline.JoinQueued(parts);
+    Check(joined.Points.SequenceEqual(sequential.Points) && joined.Length==sequential.Length &&
+        joined.Signature==sequential.Signature && joined.Bounds.Equals(sequential.Bounds) &&
+        joined.Rotate(88.4f).Signature==sequential.Rotate(88.4f).Signature,
+        "batching queue strokes keeps bitwise positions and rotated geometry");
     var testQueue=new[]{BatchItem(),BatchItem(),BatchItem(),before.Steps[1],Stroke(1),Stroke(2),Stroke(2),Stroke(.6f)};
     var replaced=ReachabilitySearch.UpdateQueue(testQueue,1,3,2,2,item,1)!;
     Check(replaced[1].IngredientId==item.Id && testQueue[1].IngredientId==first.Id && replaced[4].TravelDistance==1 &&
@@ -1978,7 +2067,12 @@ using (var session = new SearchSession())
     Check(RecipeReplay.Run(request,carriedPlan).Success,"regrind a queued herb behind a portal and replay both halves");
     var wet=new ReachabilitySearch.Prefix(new(5,5),before.Steps.Append(
         new RecipeStep("base:Water","",0,"",new(4,4),RecipeAction.Pour,82)).ToArray(),before.Used,10,1,82,1);
-    Check(ReachabilitySearch.QueueSalt(wet)<0,"pour must not leave an obsolete queue orientation");
+    var wetSalt=ReachabilitySearch.QueueSalt(wet);
+    Check(wetSalt==1 && ReachabilitySearch.QueueRotation(wet,wetSalt)==82,
+        "a pull changes the appended stroke to the remaining rotation, not the old 90 degrees");
+    var extraTurn=new ReachabilitySearch.Prefix(wet.Position,wet.Steps.Append(before.Steps[1]).ToArray(),
+        wet.Used,19,1,172,1);
+    Check(ReachabilitySearch.QueueSalt(extraTurn)<0,"do not extend a queue across an independent second turn");
 }
 {
     var directions=new Random(23822);

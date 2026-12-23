@@ -7,6 +7,14 @@ namespace PotionCraftInventorySolver.Core.Planning;
 
 internal sealed partial class ReachabilitySearch
 {
+    private static RecipeStep[] Append(RecipeStep[] steps, RecipeStep step)
+    {
+        var result = new RecipeStep[steps.Length + 1];
+        Array.Copy(steps, result, steps.Length);
+        result[steps.Length] = step;
+        return result;
+    }
+
     private static RecipeStep[] Append(RecipeStep[] steps, params RecipeStep[] suffix)
     {
         var result = new RecipeStep[steps.Length + suffix.Length];

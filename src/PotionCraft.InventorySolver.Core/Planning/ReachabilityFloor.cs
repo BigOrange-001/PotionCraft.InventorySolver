@@ -13,6 +13,27 @@ internal sealed class ReachabilityFloor
     private readonly Point2 _origin, _target;
     private readonly float _radius;
     private readonly Gate[] _gates;
+    private readonly float _baseAngle, _needed;
+    private readonly double _rotationRate;
+
+    // A pour can only reduce displacement from the base angle. Even when
+    // every such turn is free, a larger target displacement requires salt.
+    // Bound the entire allowed power curve, including non-monotone keys.
+    private static float MaxOffset(CurveModel curve, float end, float otherPeak)
+    {
+        float lo=0, hi=end;
+        for (int i=0;i<16;i++)
+        {
+            float mid=(lo+hi)*.5f;
+            if (curve.ValueRange(mid,end).Maximum + otherPeak >= .99999f) lo=mid;
+            else hi=mid;
+        }
+        return hi;
+    }
+
+    internal double RotationCost(float angle) => _rotationRate *
+        Math.Max(0,_needed-Math.Abs(TierRules.DeltaAngle(_baseAngle,angle)));
+
     private readonly double _rate, _cheapest, _reach;
 
     private sealed class Gate
@@ -38,13 +59,36 @@ internal sealed class ReachabilityFloor
         return (from * t).DistanceTo(to);
     }
 
-    internal ReachabilityFloor(SearchRequest request, IEnumerable<(double price, float length)> offers)
+    internal ReachabilityFloor(SearchRequest request, IEnumerable<(double price, float length)> offers, bool requireTierThree = false)
     {
         var world = request.World;
         _origin = world.BasePosition;
         _target = request.Target.Position;
         _radius = request.ContactRadius + world.Physics.Offset.Length + .04f;
         _gates = Array.Empty<Gate>();
+        var tiers=world.Tiers;
+        if (requireTierThree && request.Compound==null &&
+            tiers.Angle.PreWrap is not (2 or 4) && tiers.Angle.PostWrap is not (2 or 4) &&
+            tiers.Distance.PreWrap is not (2 or 4) && tiers.Distance.PostWrap is not (2 or 4))
+        {
+            float bestAngle=tiers.Angle.ValueRange(0,180).Maximum;
+            float bestDistance=tiers.Distance.ValueRange(0,_radius).Maximum;
+            _radius=Math.Min(_radius,MaxOffset(tiers.Distance,_radius,bestAngle)+.04f);
+            _baseAngle=world.BaseAngle;
+            _needed=Math.Abs(TierRules.DeltaAngle(_baseAngle,request.Target.Rotation))
+                -MaxOffset(tiers.Angle,180,bestDistance)-.05f;
+            double minimum=double.PositiveInfinity;
+            var salts=world.Salts;
+            foreach (var item in request.Snapshot.Inventory)
+            {
+                float delta=item.Id==salts.SunId ? salts.SunDeltaDegrees :
+                    item.Id==salts.MoonId ? salts.MoonDeltaDegrees : 0;
+                if (delta==0 || item.Count<=0) continue;
+                if (!item.PriceKnown || !(item.BasePrice>0)) { minimum=0; break; }
+                minimum=Math.Min(minimum,item.BasePrice/Math.Abs(delta));
+            }
+            if (double.IsFinite(minimum)) _rotationRate=minimum;
+        }
         double reach = 0, cheapest = double.PositiveInfinity, rate = double.PositiveInfinity;
         foreach (var (price,length) in offers)
         {

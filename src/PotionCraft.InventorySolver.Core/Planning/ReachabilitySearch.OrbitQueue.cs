@@ -64,6 +64,22 @@ internal sealed partial class ReachabilitySearch
         var index=_fitIndex??=_materials.ToDictionary(m=>m.Id,StringComparer.Ordinal);
         var gates=_world.Map.Vortexes.Where(g=>RayGap(g.EntryCenter)<16)
             .OrderBy(g=>RayGap(g.EntryCenter)+.2f*origin.DistanceTo(g.EntryCenter)).Take(5).ToArray();
+        if (gates.Length==0) return;
+        // This job starts at the origin with one queue, a single in-place
+        // spiral (no teleport) and a final pull. The common rotation keeps
+        // the length of the net displacement. Even a full reset can only
+        // replace the first displacement by a chord of that same contour.
+        // No such restriction applies to waves chaining several portals.
+        float Diameter(Material m)
+        {
+            if (m.Path.HasCacheDifference) return m.Path.MaxTravel;
+            var box=m.Path.Full.Bounds;
+            return new Point2(box.MaxX-box.MinX,box.MaxY-box.MinY).Length;
+        }
+        var reach=materials.Max(Diameter);
+        var drift=2*(gates.Max(g=>g.ColliderRadius)+_world.Physics.Radius);
+        var required=RayGap(origin)-drift-.01f;
+        if (reach*Math.Min(3,cap)<required) return;
         var pairs=new List<(Material? middle,Material final,double rank)>();
         foreach (var last in materials)
         {
@@ -84,7 +100,8 @@ internal sealed partial class ReachabilitySearch
             if (Stop()) return;
             price=Math.Min(price,pool.GoalGold(_goal,cap));
             double paid=last.Price+(middle?.Price??0)+due;
-            if (paid+_materials[0].Price>=price) continue;
+            if (paid+_materials[0].Price>=price ||
+                reach+Diameter(last)+(middle==null ? 0 : Diameter(middle))<required) continue;
             var used=initial.Add(last.Id);
             if (middle!=null)
             {
