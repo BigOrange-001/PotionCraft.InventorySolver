@@ -7,6 +7,37 @@ namespace PotionCraftInventorySolver.Integrations;
 
 internal static class ProbeInput
 {
+    internal static int SaltBatch(int tenths, int remaining, ref int credit) =>
+        Math.Min(remaining, ReadyTicks(tenths, ref credit));
+
+    // Keep fractional ticks between frames. Never round the order itself.
+    internal static int ReadyTicks(int tenths, ref int credit)
+    {
+        credit += Math.Clamp(tenths, 5, 30);
+        int count = credit / 10;
+        credit %= 10;
+        return count;
+    }
+
+    // Briefly retain the slowest recent frame. A fast frame immediately
+    // before a slow one must not command a full step at the final marker.
+    internal static float ArcFrame(float dt, ref float recent)
+    {
+        recent = Math.Max(dt, recent * .98f);
+        return recent;
+    }
+
+    internal static int ArcTenths(int tenths, float remaining) =>
+        (int)Math.Round(MotionRate(tenths, remaining, .045f) * 10);
+
+    // Keep the last portion at native precision. Slower settings stay slow.
+    internal static float MotionRate(int tenths, float remaining, float brakingDistance)
+    {
+        float rate = Math.Clamp(tenths, 5, 30) / 10f;
+        if (rate <= 1) return rate;
+        return 1 + (rate - 1) * Math.Clamp(remaining / brakingDistance - 1, 0, 1);
+    }
+
     // Stored vortex names include a Unity instance id. Only a unique physical
     // contact with the recorded destination can be rebound to a new scene.
     internal static string ResolveVortex(IEnumerable<VortexDefinition> vortexes, Point2 center, float radius, Point2 exit)

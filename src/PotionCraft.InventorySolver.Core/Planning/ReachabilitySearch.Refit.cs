@@ -111,6 +111,7 @@ internal sealed partial class ReachabilitySearch
         int start=lane.Round==0 ? 0 : (lane.Index+lane.Round)%jobs.Count;
         try
         {
+            if (rotate && request.AllowVortex && lane.Index%6==2 && lane.Round>0) pass.InvertQueue();
             for (int i=0;i<jobs.Count && !expired();i++) jobs[(start+i)%jobs.Count]();
         }
         catch (EndOfProbe) { stats.GeometryTimedOut = true; }

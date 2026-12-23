@@ -350,11 +350,14 @@ internal sealed partial class ReachabilitySearch
             // maps its entire remaining path to the current bottle position.
             // A tangent or short crossing can lie between two sampled stops.
             var centerOffset=offset+_world.Physics.Offset.Rotate(node.Angle);
+            float? maxCut=null;
             foreach (var gate in _world.Map.Vortexes)
             {
                 float radius=gate.ColliderRadius+_world.Physics.Radius-.025f;
                 var center=gate.ColliderCenter-centerOffset;
                 if (center.Length>radius+path.Length || !path.Bounds.Expand(radius).Contains(center)) continue;
+                maxCut??=ReachableCut(path,centerOffset,start,path.Length,.002f);
+                if (maxCut.Value<=start+.014f) break;
                 var ideal=path.End+gate.ExitCenter-aim;
                 float nearest=-1,error=float.PositiveInfinity;
                 DepartureWindows(path,start+.014f,center,radius,ideal, (lo,t,hi) =>
@@ -362,9 +365,9 @@ internal sealed partial class ReachabilitySearch
                     if (t>=path.Length-.012f) return;
                     float d=path.AtDistance(t).DistanceTo(ideal);
                     if (d<error) { nearest=t; error=d; }
-                });
+                },maxCut.Value);
                 if (nearest>start) offer(nearest,offset+path.AtDistance(nearest),true);
-                InsideDisk(path,center,radius,start+.014f,path.Length-.012f,cut=>
+                InsideDisk(path,center,radius,start+.014f,Math.Min(path.Length-.012f,maxCut.Value),cut=>
                 {
                     if (Math.Abs(cut-nearest)>.012f) offer(cut,offset+path.AtDistance(cut),true);
                     return false;

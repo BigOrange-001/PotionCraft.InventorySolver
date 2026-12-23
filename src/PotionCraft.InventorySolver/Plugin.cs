@@ -346,6 +346,7 @@ public sealed class Plugin : BaseUnityPlugin
         _autoHaggle?.Reset(); _autoHaggle = null;
         _traderTooltips?.Dispose(); _traderTooltips = null;
         _solver?.Dispose();
+        BrewMotionSpeed.Uninstall();
         _inputGuard?.Dispose(); _inputGuard = null;
         _panel?.Dispose(); _panel = null;
         _garden?.Dispose(); _garden = null;

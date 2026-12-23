@@ -13,12 +13,13 @@ internal sealed partial class ReachabilitySearch
     // locus by a displacement within the entry disk. Return intervals, not
     // just crossings: a failed trajectory does not invalidate its neighbors.
     internal static void DepartureWindows(Polyline path, float start, Point2 entry, float radius,
-        Point2 idealCursor, Action<float,float,float> visit)
+        Point2 idealCursor, Action<float,float,float> visit, float end=float.PositiveInfinity)
     {
         if (radius <= 0 || start >= path.Length) return;
         for (int i=1; i<path.Points.Count; i++)
         {
             float lo=path.ArcAt(i-1), hi=path.ArcAt(i);
+            if (lo>=end) break;
             if (hi<=start || hi<=lo) continue;
             var a=path.Points[i-1];
             var d=path.Points[i]-a;
@@ -31,7 +32,7 @@ internal sealed partial class ReachabilitySearch
             if (h2<0) continue;
             var half=MathF.Sqrt(h2);
             var left=Math.Max(Math.Max(0,(start-lo)/(hi-lo)),center-half);
-            var right=Math.Min(1,center+half);
+            var right=Math.Min(Math.Min(1,(end-lo)/(hi-lo)),center+half);
             if (left>right) continue;
             float u=Math.Clamp(Point2.Dot(idealCursor-a,d)/sq,left,right);
             visit(lo+left*(hi-lo),lo+u*(hi-lo),lo+right*(hi-lo));
@@ -214,6 +215,7 @@ internal sealed partial class ReachabilitySearch
         float cursor=tail.Cursor, length=path.Length;
         if (length-cursor<.2f || _hasSwamp || tail.Material.Path.Definition.IsTeleportation) return;
         var lead=path.AtDistance(cursor);
+        var limit=ReachableCut(path,node.Position-lead+_world.Physics.Offset.Rotate(node.Angle),cursor,length,.002f);
         var radius=gate.ColliderRadius+_world.Physics.Radius-.045f;
         var center=gate.ColliderCenter-node.Position+lead-_world.Physics.Offset.Rotate(node.Angle);
         var offset=path.End-lead;
@@ -238,7 +240,7 @@ internal sealed partial class ReachabilitySearch
                 float value=ideal.DistanceTo(path.AtDistance(s));
                 if (value>=best) return;
                 best=value; cut=s; left=lo; right=hi;
-            });
+            },limit);
             if (cut<0) { _stats.EnvelopePrunes++; continue; }
             _stats.VortexTargets++;
             bool Try(float s)

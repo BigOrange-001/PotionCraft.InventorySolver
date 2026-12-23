@@ -192,6 +192,14 @@ static SearchRequest Make(IngredientDefinition[] items, Point2 goal, int stock =
     var crossingSolver = new CooperativeSearchEngine();
     var crossingRoute = crossingSolver.Search(risk, options).Candidates.FirstOrDefault();
     var plan = crossingRoute?.Plan;
+    if (plan!=null)
+    {
+        var weak=BrewFramePlan.Analyze(risk,plan);
+        var critical=BrewFramePlan.Analyze(Cross(.999f,false),plan);
+        Check(!weak.HasLocks && critical.Verified && critical.At(0)>0 &&
+            critical.LowestAt(0)<.002f && critical.At(1)==0,
+            "a 0.1 percent bone crossing is locked without flagging the following collection");
+    }
     Check(plan != null && RecipeReplay.Run(risk, plan).Success && plan.MinimumHealth > 0 &&
         plan.MinimumHealth < ReachabilitySearch.HealthReserve(risk.World.Physics),
         "risky mode can return a surviving crossing below the safety reserve");
@@ -524,6 +532,39 @@ SearchCandidate? Probe(SearchRequest r, int max = 15, double gold = double.Posit
         "an interior vortex exit cursor need not be a sampled vertex");
     ReachabilitySearch.DepartureWindows(stroke,6.01f,new(5,0),1,default,(_,_,_)=>windows.Clear());
     Check(windows.Count==1,"already consumed intervals are excluded");
+    var ordinary=BrewFramePlan.Select(3,(_,_,_,hp)=>{hp[1]=.011f; return true;});
+    Check(!ordinary.HasLocks && ordinary.At(1)==0 && ordinary.At(-1)==0,"ordinary vortex steps do not pin the clock");
+    var rateSensitive=BrewFramePlan.Select(3,(ambient,locked,pins,hp)=>{
+        var hz=pins[1] ? locked : ambient;
+        hp[1]=hz==120 ? .025f : hz==60 ? .0004f : 0;
+        return hp[1]>0;
+    });
+    Check(rateSensitive.Verified && rateSensitive.At(1)==120 && rateSensitive.LowestAt(1)==0 &&
+        rateSensitive.At(2)==0 && rateSensitive.At(0)==0,"only pin critical contact at the highest reserve cadence");
+    var failedRates=BrewFramePlan.Select(2,(_,_,_,hp)=>{hp[1]=0; return false;});
+    Check(!failedRates.Verified && !failedRates.HasLocks && failedRates.IsCritical(1),"no passing cadence is flagged without inventing a lock");
+    var segment=new Polyline(new Point2[]{default,new(2.2f,0),new(2.6f,0),new(6,0)});
+    var physics=new PhysicsSettings(.2f,default,strong:-1);
+    static ZoneShape Bone(float x,float radius=.2f) => ZoneShape.Circle(ZoneKind.Strong,new(x,0),radius);
+    var gapSweep=new ReachabilitySearch.BoneSweep(new SpatialHash(new[]{Bone(2),Bone(3)}),physics,0);
+    Check(gapSweep.Limit(segment,default,0,6)==6, "clean gap resets two separate non-lethal contacts");
+    var linked=new SpatialHash(new[]{Bone(2),Bone(2.6f)});
+    var sweep=new ReachabilitySearch.BoneSweep(linked,physics,0);
+    float end=sweep.Limit(segment,default,0,6);
+    Check(Math.Abs(end-2.601f)<.002f && Math.Abs(sweep.Limit(segment,default,0,6,reverse:true)-1.999f)<.002f,
+        "merged bone contact spans vertices and can clip a bridge from either end");
+    Check(sweep.Limit(segment,new(0,.5f),0,6)==6 && sweep.Limit(segment,default,0,6,.15f)==6 &&
+        sweep.Limit(segment,default,2.2f,6)==6, "translated, uncertain and consumed prefixes stay reachable");
+    Check(new ReachabilitySearch.BoneSweep(linked,physics,.2f).Limit(segment,default,0,6)<end-.19f,
+        "reserving health shortens the continuous interval");
+    var healed=new SpatialHash(new[]{Bone(2,1),ZoneShape.Circle(ZoneKind.Heal,new(2,0),2)});
+    Check(new ReachabilitySearch.BoneSweep(healed,physics,0).Limit(segment,default,0,6)==6,
+        "healing overlap cannot be pruned as pure bone");
+    windows.Clear();
+    ReachabilitySearch.DepartureWindows(stroke,0,new(3,0),1,new(4,0),
+        (lo,cut,hi)=>windows.Add((lo,cut,hi)),end);
+    Check(windows.Count==1 && Math.Abs(windows[0].hi-end)<.0001f && Math.Abs(windows[0].cut-end)<.0001f,
+        "clip a portal through a segment before projecting the ideal stop");
     var bent=new Polyline(new Point2[]{default,new(1,0),new(1,2)});
     var tight=ReachabilitySearch.TangentCut(bent,0,3);
     var slack=ReachabilitySearch.TangentCut(bent,0,1);
@@ -1233,6 +1274,31 @@ foreach (var rate in new[]{30,60,90,120,144,165,240})
     var result=bendSim.SimulateVortex(bend,bend.EntryCenter+new Point2(1.96f,0),0,1,.45f,
         out var spiral,i=>{frames++;return (1+.1f*MathF.Sin(i*1.43f))/rate;});
     Check(result.Success && frames>rate && spiral>3,"full spiral before flight "+rate);
+}
+
+// A point on a paid path may be spent either side of a vortex. A
+// crossing before the portal cannot be reused by the outgoing chord.
+{
+    var paidPath=new Polyline(new Point2[] {default,new(1,2),new(2,0),new(3,2)});
+    Check(ReachabilitySearch.TailCrossing(paidPath,1,new(1,0),1,out var stop) &&
+        paidPath.AtDistance(stop).DistanceTo(new(1.5f,1))<.00001f,"first future crossing");
+    Check(ReachabilitySearch.TailCrossing(paidPath,2,new(1,0),1,out stop) &&
+        paidPath.AtDistance(stop).DistanceTo(new(2.5f,1))<.00001f,"consume earlier crossing");
+    Check(!ReachabilitySearch.TailCrossing(paidPath,3,new(1,0),1,out _) &&
+        !ReachabilitySearch.TailCrossing(paidPath,0,new(1,0),3,out _),"no usable suffix");
+    const float pitch=.17f;
+    Check(!ReachabilitySearch.BridgeResidual(default,new(1,0),pitch,out _,out _) &&
+        !ReachabilitySearch.BridgeResidual(new(1,0),default,pitch,out _,out _),"reject singular spiral");
+    for (int i=1;i<=60;i++)
+    {
+        float theta=i*.102f;
+        var entry=new Point2(1.97f,0).Rotate(i*37);
+        var exit=entry.Rotate(-theta*180/MathF.PI)*(1-pitch*theta/entry.Length);
+        Check(ReachabilitySearch.BridgeResidual(entry,exit,pitch,out var sweep,out var residual) &&
+            Math.Abs(sweep-theta)<.00001f && Math.Abs(residual)<.00001f,"recover clockwise turn across angle wrap");
+        Check(ReachabilitySearch.BridgeResidual(entry,exit*.95f,pitch,out _,out residual) &&
+            residual>0,"missed radial target");
+    }
 }
 
 // Invert a point anywhere on an Archimedean turn. Translate the

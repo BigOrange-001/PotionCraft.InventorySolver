@@ -18,7 +18,7 @@ internal sealed class PanelLayoutSettings
     private readonly ConfigEntry<int> _seconds, _memoryMiB;
     private readonly ConfigEntry<bool> _segmented, _hybrid, _safeOnly, _allowVortex;
     private readonly ConfigEntry<bool> _adaptiveStop, _allowMinerals;
-    private readonly ConfigEntry<int> _transparency;
+    private readonly ConfigEntry<int> _transparency, _brewSpeed;
     private readonly ConfigEntry<int> _gapPercent;
 
     public SearchBudget Budget => new SearchBudget(_seconds.Value, _segmented.Value, _memoryMiB.Value, _hybrid.Value,
@@ -42,6 +42,7 @@ internal sealed class PanelLayoutSettings
         _allowVortex = config.Bind("Search", "AllowVortex", SearchPolicy.AllowVortexByDefault, "允许利用漩涡。");
         _allowMinerals = config.Bind("Search", "AllowMinerals", SearchPolicy.AllowMineralsByDefault, "允许新加入矿物（晶体），不影响盐和漩涡。");
         _transparency = config.Bind("Solver", "PanelTransparency", 0, "求解器面板透明度（0 到 80%）。");
+        _brewSpeed = config.Bind("AutoBrew", "SpeedTenths", 10, "自动加盐、倒基底和漩涡操作倍速。5 到 30，对应 0.5 到 3.0 倍。");
         _fastCooling = config.Bind("AutoBrew", "FastCooling", true, "Clear residual heat after collection or leaving a vortex during automatic brewing.");
         _optimization = config.Bind("Solver", "OptimizationMode", OptimizationMode.CostFirst, "CostFirst uses standard material prices; CountFirst prefers fewer ingredients. Ingredient-limit orders select CountFirst automatically.");
         _pourRay = config.Bind("MapAids", "PourRay", true, "Show a live ink line from the bottle to the base origin.");
@@ -104,6 +105,7 @@ internal sealed class PanelLayoutSettings
     public bool AutoHaggle { get => _autoHaggle.Value; set => _autoHaggle.Value = value; }
     public bool AutoHaggleStart { get => _autoHaggleStart.Value; set => _autoHaggleStart.Value = value; }
     public bool EnableExactGrindAssist { get => _exactGrind.Value; set => _exactGrind.Value = value; }
+    public int BrewSpeedTenths { get => Mathf.Clamp(_brewSpeed.Value, 5, 30); set => _brewSpeed.Value = Mathf.Clamp(value, 5, 30); }
     public bool FastCooling { get => _fastCooling.Value; set => _fastCooling.Value = value; }
     public Vector2 Position(PanelMode mode) => new Vector2(_x[mode].Value, _y[mode].Value);
     public void Save(PanelMode mode, Vector2 position) { _x[mode].Value = position.x; _y[mode].Value = position.y; }

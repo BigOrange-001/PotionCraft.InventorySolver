@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
 using PotionCraftInventorySolver.Core.Simulation;
@@ -64,6 +65,25 @@ internal sealed partial class ReachabilitySearch
             }
         }
         return true;
+    }
+
+    private static RecipeStep Shift(RecipeStep s, float delta) => new RecipeStep(s.IngredientId,s.Name,s.GrindFraction,s.Instruction,
+        s.ExpectedPosition,s.Action,s.ExpectedAngle,Math.Max(0,s.TravelDistance+delta),s.StirToEnd,
+        s.MinimumGrind,s.IsTeleportation,s.Amount,s.TargetHeat,s.ExpectedRemainingPathLength,s.GrindInterval,
+        s.PositionTolerance,s.AdaptiveStir,s.QueueOnly);
+
+    // Reuse the same joint extremum for steering and for the mandatory
+    // independent replay. Never feed a shortened trial back as a recipe.
+    private static void ShortQueueCorner(IReadOnlyList<RecipeStep> steps,RecipeStep[] altered,float[] g)
+    {
+        for (int i=0;i<steps.Count;i++)
+        {
+            var step=steps[i];
+            g[i]=Math.Max(0,step.GrindFraction-.0001f);
+            if (step.Action is RecipeAction.Ingredient or RecipeAction.Stir &&
+                !step.StirToEnd && !step.QueueOnly && !step.IsTeleportation)
+                altered[i]=Shift(step,.0005f);
+        }
     }
 
     // A finite stress screen, independent of the interval certificate. Use
@@ -174,10 +194,6 @@ internal sealed partial class ReachabilitySearch
         }
         bool Sensitive(RecipeStep s) => s.Action is RecipeAction.Pour or RecipeAction.VortexArc ||
             s.Action is RecipeAction.Stir or RecipeAction.Ingredient && !s.StirToEnd && !s.QueueOnly;
-        RecipeStep Shift(RecipeStep s, float delta) => new RecipeStep(s.IngredientId,s.Name,s.GrindFraction,s.Instruction,
-            s.ExpectedPosition,s.Action,s.ExpectedAngle,Math.Max(0,s.TravelDistance+delta),s.StirToEnd,
-            s.MinimumGrind,s.IsTeleportation,s.Amount,s.TargetHeat,s.ExpectedRemainingPathLength,s.GrindInterval,
-            s.PositionTolerance,s.AdaptiveStir,s.QueueOnly);
         bool fragileHealth=request.World.Physics.UseTriggerUpdates &&
             !request.World.Physics.InstantRegeneration && low<.20f;
         if (swamp || fragileHealth || steps.Any(Sensitive))
@@ -189,14 +205,7 @@ internal sealed partial class ReachabilitySearch
             if (steps.Any(s=>s.Action is RecipeAction.Ingredient or RecipeAction.Stir &&
                 !s.QueueOnly && !s.StirToEnd && !s.IsTeleportation))
             {
-                for (int i=0;i<steps.Count;i++)
-                {
-                    var step=steps[i];
-                    g[i]=Math.Max(0,step.GrindFraction-.0001f);
-                    if (step.Action is RecipeAction.Ingredient or RecipeAction.Stir &&
-                        !step.StirToEnd && !step.QueueOnly && !step.IsTeleportation)
-                        altered[i]=Shift(step,.0005f);
-                }
+                ShortQueueCorner(steps,altered,g);
                 if (expired()) return false;
                 var shortQueue=new RecipePlan(plan.SnapshotSequence,plan.TargetId,altered,plan.Consumption,plan.PredictedTier);
                 if (!Safe(RecipeReplay.Run(request,shortQueue,g,simulator:simulator,

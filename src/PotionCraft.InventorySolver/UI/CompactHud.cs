@@ -70,7 +70,7 @@ internal sealed class CompactHud
     public RectTransform Root { get; }
 
     public void Render(GameSnapshot snapshot, EffectTarget? target, RecipePlan? plan, StepProgress progress,
-        bool manualPending, bool grindEnabled, string brewPhase, SolverActionState actions, bool calculating, string notice)
+        bool manualPending, bool grindEnabled, string brewPhase, SolverActionState actions, bool calculating, string notice, int lockHz)
     {
         var running = brewPhase.Length > 0;
         var active = progress.ActiveIndex;
@@ -111,8 +111,9 @@ internal sealed class CompactHud
         _title.text = step.Action == RecipeAction.Ingredient
             ? step.Name + " " + (step.GrindInterval?.DescribeShort() ?? ((step.MinimumGrind ? "至少研磨 " : "研磨 ") + step.GrindFraction.ToString("P1", CultureInfo.InvariantCulture))) + " · 研钵 " + actual
             : step.Name;
+        if (lockHz > 0) _title.text = $"危险 · 锁 {lockHz} 帧   " + _title.text;
         _title.text = UguiControls.FontSafe(_title, _title.text);
-        _title.color = step.GrindInterval?.IsNarrow == true ? RuntimeSkin.Danger : RuntimeSkin.Ink;
+        _title.color = lockHz > 0 || step.GrindInterval?.IsNarrow == true ? RuntimeSkin.Danger : RuntimeSkin.Ink;
         _track.gameObject.SetActive(step.Action == RecipeAction.Ingredient);
 
         string error;
