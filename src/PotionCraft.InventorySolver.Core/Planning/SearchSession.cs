@@ -14,7 +14,6 @@ public sealed class CompletedSearch
 // Driven from one owning thread. Replacement jobs wait for cancellation of the previous worker.
 public sealed class SearchSession : IDisposable
 {
-    private readonly RecipeRouteLibrary? _routes;
     private readonly SearchRevision _revision = new SearchRevision();
     private Task<CompletedSearch>? _task;
     private CancellationTokenSource? _cancellation;
@@ -32,7 +31,6 @@ public sealed class SearchSession : IDisposable
     public bool DeadlineReached => _deadlineTicks > 0 && System.Diagnostics.Stopwatch.GetTimestamp() >= _deadlineTicks;
     private long _workerVersion;
     private bool _disposed;
-    public SearchSession(RecipeRouteLibrary? routes = null) { _routes = routes; }
     public bool IsRunning => _task != null || _queued != null;
     public SearchRequest? ActiveRequest => _queued ?? (_workerVersion == _revision.Current ? _running : null);
     public SearchRequest? RetainedRequest => _retained;
@@ -86,7 +84,7 @@ public sealed class SearchSession : IDisposable
     {
         if (_task != null || _queued == null || _disposed) return;
         var request = _queued; var options = _options!; var expected = _revision.Current;
-        var continuing = _queuedContinue; var engine = continuing ? _engine! : new BonusAwareSearch(_routes);
+        var continuing = _queuedContinue; var engine = continuing ? _engine! : new BonusAwareSearch();
         _engine = engine; _engineUsesHybrid = options.EnableHybridAStar; _queuedContinue = false;
         _queued = null; _running = request; _cancellation = new CancellationTokenSource();
         if (_deadlineTicks > 0)

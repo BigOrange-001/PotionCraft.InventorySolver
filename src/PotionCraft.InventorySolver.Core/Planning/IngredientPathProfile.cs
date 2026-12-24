@@ -21,6 +21,8 @@ public sealed class GrindTemplate
 public sealed class IngredientPathProfile
 {
     private readonly GrindPath _default, _full;
+    private readonly Lazy<WaterEnvelope> _water;
+    internal WaterEnvelope Water => _water.Value;
     private readonly Dictionary<int, GrindPath> _cached;
     // Avoid enumerating every lock of a full ConcurrentDictionary on
     // each off-template grind. All stock views share one admission count.
@@ -39,7 +41,7 @@ public sealed class IngredientPathProfile
     private static readonly ConditionalWeakTable<IngredientDefinition, IngredientPathProfile> GeometryCache = new();
     public static IngredientPathProfile For(IngredientDefinition definition,int stock) => new IngredientPathProfile(GeometryCache.GetValue(definition,d=>new IngredientPathProfile(d,0)),stock);
     private IngredientPathProfile(IngredientPathProfile source,int stock)
-    { Definition=source.Definition;Stock=stock;_default=source._default;_cached=source._cached;_prefixes=source._prefixes;_full=source._full;HasCacheDifference=source.HasCacheDifference;Templates=source.Templates; }
+    { Definition=source.Definition;Stock=stock;_default=source._default;_cached=source._cached;_prefixes=source._prefixes;_full=source._full;_water=source._water;HasCacheDifference=source.HasCacheDifference;Templates=source.Templates; }
     public IngredientPathProfile(IngredientDefinition definition, int stock)
     {
         Definition = definition; Stock = stock; _prefixes=new Prefixes();
@@ -52,6 +54,7 @@ public sealed class IngredientPathProfile
         _default = Map(definition.NativePoints ?? reconstructed);
         _cached = definition.Caches.ToDictionary(c => c.PrefixKey, c => Map(c.Path));
         _full = Source(1);
+        _water = new Lazy<WaterEnvelope>(()=>new WaterEnvelope(Full),true);
         var grinds = new List<float> { 0, 0.25f, 0.5f, 0.75f, 1 };
         var features = new List<(float Grind, float Importance)>();
         var farthest = 0; var radius = 0f;

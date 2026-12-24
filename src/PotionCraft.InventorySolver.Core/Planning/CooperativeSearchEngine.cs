@@ -32,9 +32,7 @@ public sealed class CooperativeSearchEngine
     private ReachabilitySearch.Frontier[] _geometry = Array.Empty<ReachabilitySearch.Frontier>();
     private SearchOptions? _lastOptions;
     private SearchRequest? _request;private OneStepCapture? _capture;
-    private readonly RecipeRouteLibrary? _routes;
-    private IReadOnlyList<SearchCandidate> _routeCandidates = Array.Empty<SearchCandidate>();
-    public CooperativeSearchEngine(RecipeRouteLibrary? routes = null) { _routes = routes; }
+    private IReadOnlyList<SearchCandidate> _currentHits = Array.Empty<SearchCandidate>();
     public string? RetainedRevision=>_request?.Revision;
     public SharedParetoPool Pareto=>_pool;
     internal const int MaxCorridorShare=54;
@@ -44,7 +42,7 @@ public sealed class CooperativeSearchEngine
         SearchRevision? revision=null,long expectedRevision=0)
     {
         _request = CustomerBonuses.Apply(request); _capture = null;
-        _routeCandidates = Array.Empty<SearchCandidate>(); _pool = new SharedParetoPool();
+        _currentHits = Array.Empty<SearchCandidate>(); _pool = new SharedParetoPool();
         _lastPrice=double.PositiveInfinity;
         _flatSlices=0;
         options ??= new SearchOptions();
@@ -115,13 +113,6 @@ public sealed class CooperativeSearchEngine
             var rebound = Rebind(candidate, request);
             FirstSolution(request, candidate.Plan.GrindCertificate == null ? GrindRobustness.Exact(rebound, request) : rebound);
         };
-        if (!continuing && _routes != null && options.BudgetSeconds > 0)
-        {
-            var lookupBudget = Math.Min(.4, options.BudgetSeconds * .25);
-            _routeCandidates = _routes.Find(request, options.MaxIngredients,
-                () => clock.Elapsed.TotalSeconds >= lookupBudget, cancellation)
-                .Where(c => (c.Plan.MaterialCost?.Added ?? double.PositiveInfinity) <= options.GoldLimit).ToArray();
-        }
         var haveGoal = continuing && !double.IsPositiveInfinity(_pool.GoalGold(goal, options.MaxIngredients));
         if (!haveGoal && continuing && !options.EnableHybridAStar && goal==3 &&
             options.Checkpoint && options.BudgetSeconds>=1 && request.Compound==null)
@@ -165,7 +156,7 @@ public sealed class CooperativeSearchEngine
         var geometryDeadline = options.EnableHybridAStar && options.Workers == 1
             ? (clock.Elapsed.TotalSeconds + deadline) * .5 : deadline;
         var stopTicks = geometryDeadline * Stopwatch.Frequency;
-        bool distant = groups >= 8 && request.Target.Position.DistanceTo(request.World.BasePosition) >= 28;
+        bool distant = groups >= 4 && request.Target.Position.DistanceTo(request.World.BasePosition) >= 28;
         // Give the original queues their normal time again on a price drop.
         var price=_pool.GoalGold(goal,options.MaxIngredients);
         _flatSlices=!haveGoal || price<_lastPrice-.00001 ? 0 : _flatSlices+1;
@@ -199,8 +190,14 @@ public sealed class CooperativeSearchEngine
             // few slices. Its credit decays even if another worker improves.
             var productive=_geometry[group].Work is { Scout:true, ProductiveSlices:>0 };
             if (productive) _geometry[group].BridgeShare=0;
+            // Keep some unmodified broad lanes. The others explicitly time-box
+            // rebuilding before they start fine adjustments to the same route.
+            bool structural = distant && optimize && haveGoal && request.Optimization==OptimizationMode.CostFirst &&
+                !constraints.PrefersCount && options.MemoryMiB>=256 && (_geometry[group].Round + group)%4!=0;
+            var allocation=new StructureBudget(_flatSlices,productive);
             var refitTicks = stopTicks * (productive ? .96 : distant && group % stride == 2 ? .60 : .81);
             if (_geometry[group].BridgeShare>0) refitTicks=Math.Min(refitTicks,stopTicks*(.8-.01*share));
+            if (structural) refitTicks=stopTicks*allocation.Explore;
             bool ProbeExpired()
             {
                 cancellation.ThrowIfCancellationRequested();
@@ -212,40 +209,38 @@ public sealed class CooperativeSearchEngine
             var stats = geometricStats[group];
             var hit = ReachabilitySearch.Find(request, options, stats, goal, constraints, ProbeExpired, cancellation, _geometry[group]);
             if (hit != null && _pool.Publish(request, hit)) hits[group] = hit;
+            stats.ExploreSeconds = clock.Elapsed.TotalSeconds - start;
             refining = true;
             if (optimize && (haveGoal || Volatile.Read(ref reported) != 0) && !ProbeExpired())
             {
-                ReachabilitySearch.RefitPool(request,options,stats,constraints,ProbeExpired,cancellation,_geometry[group]);
+                bool RebuildExpired() => ProbeExpired() || clock.ElapsedTicks >= stopTicks * allocation.Rebuild;
+                bool PolishExpired() => ProbeExpired() || clock.ElapsedTicks >= stopTicks * allocation.Polish;
+                var before = clock.Elapsed.TotalSeconds;
+                ReachabilitySearch.RefitPool(request,options,stats,constraints,
+                    structural ? RebuildExpired : ProbeExpired,cancellation,_geometry[group],structural);
+                if (structural)
+                {
+                    stats.RebuildSeconds = clock.Elapsed.TotalSeconds - before;
+                    before = clock.Elapsed.TotalSeconds;
+                    ReachabilitySearch.PolishPool(request,options,stats,constraints,PolishExpired,cancellation,_geometry[group]);
+                }
+                stats.PolishSeconds = clock.Elapsed.TotalSeconds - before;
                 // If local improvement saturates early, give remaining time
                 // back to the interrupted geometric frontier on this worker.
                 if (!ProbeExpired() && _geometry[group].Work?.Open.Count > 0)
+                {
+                    var resumed=clock.Elapsed.TotalSeconds;
                     ReachabilitySearch.Find(request,options,stats,goal,constraints,ProbeExpired,cancellation,_geometry[group]);
+                    stats.ExploreSeconds+=clock.Elapsed.TotalSeconds-resumed;
+                }
             }
             stats.GeometryMilliseconds = (clock.Elapsed.TotalSeconds - start) * 1000;
         }
-        var improve = options.EnableHybridAStar && !continuing && goal == 3 && RecipeRouteLibrary.IsFreshPot(request) &&
-            _routeCandidates.Any(c => c.Plan.MeetsOrder && c.Plan.PredictedTier == goal);
-        var stopAt = Math.Min(options.BudgetSeconds, clock.Elapsed.TotalSeconds + 1.25);
-        bool Expired()
-        {
-            cancellation.ThrowIfCancellationRequested();
-            revision?.Check(expected, cancellation);
-            return clock.Elapsed.TotalSeconds >= stopAt;
-        }
-        if (!continuing && _routeCandidates.Count > 0)
-        {
-            foreach (var route in _routeCandidates.OrderBy(c => c.Plan.MaterialCost?.Added))
-            {
-                if (Expired()) break;
-                if (route.Plan.PredictedTier == goal) _pool.Publish(request, route);
-            }
-        }
-        if (options.EnableHybridAStar && !improve && clock.Elapsed.TotalSeconds < options.BudgetSeconds)
+        if (options.EnableHybridAStar && clock.Elapsed.TotalSeconds < options.BudgetSeconds)
             _capture ??= options.Capture ?? new OneStepCapture(request);
-        var probes = new int[4];
-        var lanes = improve ? 4 : _engines.Length;
+        var lanes = _engines.Length;
         diagnostics.GeometryLanes = groups;
-        diagnostics.HybridLanes = improve ? 0 : lanes;
+        diagnostics.HybridLanes = lanes;
         diagnostics.SearchLanes = lanes + groups;
         var activeHere = 0; var peakHere = 0;
         var parallel = new ParallelOptions { MaxDegreeOfParallelism = options.Workers, CancellationToken = cancellation };
@@ -261,14 +256,6 @@ public sealed class CooperativeSearchEngine
                 {
                     if (job < groups) { ProbeGeometry(job); return; }
                     var lane = job - groups;
-                    if (improve)
-                    {
-                        if (Expired()) return;
-                        var optimizer = new InverseRouteSearch(request, options, _pool, Expired);
-                        optimizer.Run(lane, _routeCandidates);
-                        probes[lane] = optimizer.Probes;
-                        return;
-                    }
                     var seconds=deadline-clock.Elapsed.TotalSeconds;
                     if(seconds<=0)return;
                     var kind=lane switch
@@ -300,19 +287,21 @@ public sealed class CooperativeSearchEngine
         foreach (var stats in geometricStats)
         {
             diagnostics.AccumulateGeometry(stats);
+            diagnostics.ExploreSeconds += stats.ExploreSeconds;
+            diagnostics.RebuildSeconds += stats.RebuildSeconds;
+            diagnostics.PolishSeconds += stats.PolishSeconds;
             diagnostics.GeometryMilliseconds = Math.Max(diagnostics.GeometryMilliseconds, stats.GeometryMilliseconds);
             diagnostics.FrontierBytes += stats.FrontierBytes;
             diagnostics.CheckpointStates += stats.CheckpointStates;
         }
-        if (hits.Any(c => c != null)) _routeCandidates = _routeCandidates.Concat(hits.OfType<SearchCandidate>()).ToArray();
-        var candidates=new List<SearchCandidate>(_routeCandidates.Count+SharedParetoPool.MaxCount);
-        foreach (var candidate in _routeCandidates)
+        if (hits.Any(c => c != null)) _currentHits = _currentHits.Concat(hits.OfType<SearchCandidate>()).ToArray();
+        var candidates=new List<SearchCandidate>(_currentHits.Count+SharedParetoPool.MaxCount);
+        foreach (var candidate in _currentHits)
         {
             var rebound=Rebind(candidate,request);
             candidates.Add(rebound.Plan.GrindCertificate==null ? GrindRobustness.Exact(rebound,request) : rebound);
         }
         long expanded=diagnostics.GeometryPrefixes;var depth=diagnostics.GeometryDepth;
-        diagnostics.ImprovementProbes = probes.Sum();
         for(var i=0;i<lanes;i++)
         {
             var result=_latest[i];if(result==null)continue;expanded+=result.Expanded;depth=Math.Max(depth,result.Depth);
@@ -338,9 +327,9 @@ public sealed class CooperativeSearchEngine
             diagnostics.FirstGoalSeconds ??= d.FirstGoalSeconds;
             diagnostics.FirstCandidateSeconds=Min(diagnostics.FirstCandidateSeconds,d.FirstCandidateSeconds);
         }
-        for(var k=0;k<=SharedParetoPool.MaxCount;k++){var c=_pool.At(k);if(c!=null&&!_routeCandidates.Contains(c))candidates.Add(GrindRobustness.Exact(Rebind(c,request),request));}
+        for(var k=0;k<=SharedParetoPool.MaxCount;k++){var c=_pool.At(k);if(c!=null&&!_currentHits.Contains(c))candidates.Add(GrindRobustness.Exact(Rebind(c,request),request));}
         candidates.Sort(CandidateVerification.Compare);
-        if(!improve&&candidates.Count>0&&clock.Elapsed.TotalSeconds<polishDeadline)
+        if(candidates.Count>0&&clock.Elapsed.TotalSeconds<polishDeadline)
         {
             var polished=PlanShrinkPass.Optimize(request,candidates[0],()=>clock.Elapsed.TotalSeconds>=polishDeadline);
             if (polished != null && CandidateVerification.Compare(polished,candidates[0])<0 &&

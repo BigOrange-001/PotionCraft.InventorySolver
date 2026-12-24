@@ -17,9 +17,6 @@ internal sealed partial class SolverController : IDisposable
     private readonly RecipeMapExtractor _map = new RecipeMapExtractor();
     private readonly GameSnapshotReader _reader;
     private readonly SearchSession _session;
-    private readonly LearnedRouteStore _routes;
-    private readonly bool _freezeLearning;
-    private Task _routeIo;
     private readonly Stopwatch _elapsed = new Stopwatch();
     private readonly Action<string> _log;
     private InventoryPanel? _panel;
@@ -45,24 +42,10 @@ internal sealed partial class SolverController : IDisposable
     private WorldSnapshot? _preparedWorld;
     private Task? _prepareWorld;
 
-    public SolverController(GameSnapshotReader reader, Action<string> log, string routeFile, ExactGrindAssist grind)
+    public SolverController(GameSnapshotReader reader, Action<string> log, ExactGrindAssist grind)
     {
         _reader = reader; _log = log; _grind = grind;
-        _freezeLearning = System.IO.File.Exists(System.IO.Path.ChangeExtension(routeFile, ".probes"));
-        _routes = new LearnedRouteStore(routeFile);
-        _session = new SearchSession(_routes.Routes);
-        _routeIo = Task.Run(() =>
-        {
-            try
-            {
-                var watch = Stopwatch.StartNew();
-                _routes.Load();
-                watch.Stop();
-                log(FormattableString.Invariant($"[Physics] library rows={_routes.Routes.Count} load_ms={watch.Elapsed.TotalMilliseconds:F3}"));
-                LoadProbes(routeFile);
-            }
-            catch (Exception ex) { log("Recipe route library unavailable: " + ex.GetBaseException().Message); }
-        });
+        _session = new SearchSession();
     }
     public void Attach(InventoryPanel? panel)
     {
@@ -342,14 +325,6 @@ internal sealed partial class SolverController : IDisposable
         _choice = 0;
         if (verified != null)
         {
-            // Capture only native-approved immutable data, never Unity objects.
-            var learned = CandidateVerification.Frontier(approved, c => c.Plan.PredictedTier, _ => true);
-            if (validation.Compound == null && !_freezeLearning && RecipeRouteLibrary.IsFreshPot(validation))
-                _routeIo = _routeIo.ContinueWith(_ =>
-                {
-                    try { _routes.Learn(validation, learned); }
-                    catch (Exception ex) { _log("Local recipe save failed: " + ex.GetBaseException().Message); }
-                }, TaskScheduler.Default);
             _published = completed.Request;
             _bonusNotice = completed.Request.SelectedBonuses.Count > 0 && completed.Request.RespectOrder
                 ? "满足已选加分要求。" : "";

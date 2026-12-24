@@ -146,7 +146,7 @@ internal sealed class NativeProbeDriver
         _beforeAction = beforeAction;
         if (beforeAction != null && pulseHz != 0)
             throw new InvalidOperationException("自动炼药只能使用正常游戏时钟");
-        if ((!RecipeRouteLibrary.IsFreshPot(request) && !resumeHalf) ||
+        if ((!SearchRequest.IsFreshPot(request) && !resumeHalf) ||
             !(beforeAction != null ? BeamSearch.IsSupportedBase(request.Snapshot.BaseId) :
                 request.Snapshot.BaseId == "Water" || request.Snapshot.BaseId == "Oil") ||
             plan.Steps.Count == 0 || plan.Steps[plan.Steps.Count - 1].Action != RecipeAction.Collect ||
@@ -172,7 +172,7 @@ internal sealed class NativeProbeDriver
     internal static void SelectBase(SearchRequest current, string target)
     {
         if (!RuntimeReadiness.InputReady || !GameUiState.InAlchemy || !Application.isFocused ||
-            !RecipeRouteLibrary.IsFreshPot(current) || Managers.Tutorial.IsTutorialActive() ||
+            !SearchRequest.IsFreshPot(current) || Managers.Tutorial.IsTutorialActive() ||
             Managers.Room.CameraMover.IsMoving() || Managers.Cursor.grabbedInteractiveItem != null ||
             MapStatesManager.MapChangeLock || Managers.Potion.potionStartedAt != null)
             throw new InvalidOperationException("自动切换基底需要空冷锅与解锁的地图书签");

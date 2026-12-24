@@ -20,7 +20,7 @@ internal sealed partial class ReachabilitySearch
 
     // Use the nearest point along the whole usable curve to approach the
     // next turn. An endpoint beyond that turn can be much worse.
-    private static float Project(IngredientPathProfile profile, Point2 aim)
+    internal static float Project(IngredientPathProfile profile, Point2 aim)
     {
         var path = profile.Full;
         var min = profile.Definition.UngroundFraction * path.Length;

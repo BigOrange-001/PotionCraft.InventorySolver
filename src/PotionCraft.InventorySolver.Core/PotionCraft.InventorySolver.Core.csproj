@@ -9,5 +9,6 @@
     <InternalsVisibleTo Include="CompoundSearch" />
     <InternalsVisibleTo Include="ColdSearch" />
     <InternalsVisibleTo Include="RouteAudit" />
+    <InternalsVisibleTo Include="FixedChain" />
   </ItemGroup>
 </Project>

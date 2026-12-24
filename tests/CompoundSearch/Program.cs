@@ -36,7 +36,7 @@ ThreadPool.GetMinThreads(out var min, out var io);
 ThreadPool.SetMinThreads(Math.Max(min, workers), io);
 var budget = new SearchBudget(seconds, true, 4096, adaptiveStop:!args.Contains("--fixed-budget"));
 var progress = new SearchConvergence();
-var engine = new BonusAwareSearch(routes:null);
+var engine = new BonusAwareSearch();
 SearchCandidate? preview = null;
 double? firstSolutionSeconds = null;
 var watch = new Stopwatch();
@@ -48,6 +48,7 @@ using var process = Process.GetCurrentProcess();
 var cpuStart = process.TotalProcessorTime;
 watch.Start();
 var slices = new List<object>();
+var liveTrace = Environment.GetEnvironmentVariable("POTION_CHAIN_TRACE");
 var outcome = engine.Search(request, budget.Options(0, 0, request));
 for (int n=1;;n++)
 {
@@ -59,7 +60,17 @@ for (int n=1;;n++)
     slices.Add(new { elapsed, reason=stop ? progress.Reason : null, outcome.Detail, d?.PeakWorkers, d?.GeometryLanes, d?.GeometryPrefixes, d?.FrontierBytes,
         d?.FirstGoalSeconds, d?.DeferredEdges, d?.GeometryReplays, d?.RejectedIntervals, d?.TourDepths, d?.RefitTrials, d?.RefitWins, d?.GateRefitWins, d?.GateRefitSavings,
         d?.OrdinaryTours, d?.FreeMoves, d?.RebuildTrials, d?.RebuildWins, d?.StitchWins, d?.ExitOptions, d?.DrawTransfers, d?.SlideTransfers, d?.StirTransfers,
-        count=outcome.Candidates.Count, cost=best?.MaterialCost?.Added, best?.IngredientCount });
+        d?.ExploreSeconds, d?.RebuildSeconds, d?.PolishSeconds, d?.PairProbes, d?.CorridorLegs, d?.CorridorLinks, d?.TailCycles, d?.FragilePrefixes,
+        d?.SpliceOptions, d?.SpliceTrials, d?.SplicePortals, d?.SpliceTails, d?.SpliceReplays, d?.SpliceChecks, d?.SpliceWins, d?.SpliceSeconds,
+        d?.SpliceTripleTrials, d?.SpliceTripleWins, d?.SpliceSavings,
+        d?.OrderAttempts,d?.OrderFinishes,d?.OrderVerified,d?.TransferAttempts,d?.TransferPrices,d?.BorrowedLegs,d?.SpliceBridgeTrials,d?.SpliceBridgeWins,
+        d?.ChainTotals, d?.QueueReviews, count=outcome.Candidates.Count, cost=best?.MaterialCost?.Added, best?.IngredientCount });
+    if (!string.IsNullOrEmpty(liveTrace) && d?.ChainTotals != null)
+        File.AppendAllText(liveTrace,JsonSerializer.Serialize(new { elapsed, cost=best?.MaterialCost?.Added, d.ChainTotals, d.QueueReviews,
+            d.SpliceOptions,d.SpliceTrials,d.SplicePortals,d.SpliceTails,d.SpliceReplays,d.SpliceChecks,d.SpliceWins,d.SpliceSeconds,
+            d.SpliceTripleTrials,d.SpliceTripleWins,d.SpliceSavings,d.BorrowedLegs,d.SpliceBridgeTrials,d.SpliceBridgeWins,
+            orders=d.OrderAttempts?.Count,finishes=d.OrderFinishes?.Count,verified=d.OrderVerified?.Count,
+            probes=d.TransferAttempts?.Count,legs=d.TransferPrices?.Count }) + "\n");
     if (!more || stop) break;
     outcome = engine.Continue(budget.Options(n, elapsed, request));
 }
@@ -75,6 +86,6 @@ var plans = outcome.Candidates.Take(3).Select(c => Stress.Evaluate(request, c.Pl
 // might have been superseded before the end of its slice.
 var firstPlan = preview == null ? null : Stress.Evaluate(request, preview.Plan, first.MaxTargetTier, true, samples);
 Console.WriteLine(JsonSerializer.Serialize(new {
-    map, targets, fixedOrder, stock, seconds, workers, samples, cpu, reset, firstSolutionSeconds, elapsed=watch.Elapsed.TotalSeconds,
+    map, targets, fixedOrder, stock, safeOnly=request.SafeOnly, vortex=request.AllowVortex, seconds, workers, samples, cpu, reset, firstSolutionSeconds, elapsed=watch.Elapsed.TotalSeconds,
     overrun=watch.Elapsed.TotalSeconds>seconds, status=outcome.Status.ToString(), slices, firstPlan, plans
 }));

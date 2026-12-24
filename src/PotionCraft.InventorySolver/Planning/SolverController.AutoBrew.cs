@@ -36,7 +36,7 @@ internal sealed partial class SolverController
             var request = _published;
             if (!GameUiState.InAlchemy || !Application.isFocused || Time.timeScale <= 0)
                 throw new InvalidOperationException("请回到炼金室并关闭菜单");
-            if ((_session.IsRunning && !KeepPreview()) || _probe != null || _pendingProbe != null || AutoProbeActive || _waitingSample != 0)
+            if ((_session.IsRunning && !KeepPreview()))
                 throw new InvalidOperationException("请先等求解或对账结束");
             if (request == null || plan == null || _choice >= _choices.Count || plan != _choices[_choice].Plan ||
                 panel.HasCheckedSteps)
