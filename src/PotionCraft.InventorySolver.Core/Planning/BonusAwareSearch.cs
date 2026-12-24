@@ -6,22 +6,19 @@ namespace PotionCraftInventorySolver.Core.Planning;
 // Selected optional requirements stay binding across every search and continuation.
 public sealed class BonusAwareSearch
 {
-    private readonly RecipeRouteLibrary? _routes;
     internal Action<SearchRequest, SearchCandidate>? FirstSolution { get; set; }
-    private CooperativeSearchEngine _engine;
+    private CooperativeSearchEngine _engine = new CooperativeSearchEngine();
     private SearchRequest? _request, _effective;
     private CompoundPlanner.Frontier _compound = new CompoundPlanner.Frontier();
-    public BonusAwareSearch(RecipeRouteLibrary? routes = null)
-    { _routes = routes; _engine = new CooperativeSearchEngine(routes); }
     public string? RetainedRevision => _request?.Revision;
     public SearchOutcome Search(SearchRequest request, SearchOptions options, CancellationToken cancellation = default,
         SearchRevision? revision = null, long expectedVersion = 0)
     {
         _request = request; _effective = CustomerBonuses.Apply(request);
         if (_effective.Compound != null)
-            return CompoundPlanner.Run(_effective, options, cancellation, revision, expectedVersion, _routes,
+            return CompoundPlanner.Run(_effective, options, cancellation, revision, expectedVersion,
                 _compound = new CompoundPlanner.Frontier(), FirstSolution);
-        _engine = new CooperativeSearchEngine(_routes) { FirstSolution = FirstSolution };
+        _engine = new CooperativeSearchEngine() { FirstSolution = FirstSolution };
         return WithValidationRequest(_engine.Search(_effective, options, cancellation, revision, expectedVersion));
     }
     public SearchOutcome Continue(SearchOptions options, CancellationToken cancellation = default,
@@ -30,7 +27,7 @@ public sealed class BonusAwareSearch
         if (_request == null) throw new InvalidOperationException("No retained bonus search.");
         _engine.FirstSolution = FirstSolution;
         if (_effective?.Compound != null)
-            return CompoundPlanner.Run(_effective, options, cancellation, revision, expectedVersion, _routes, _compound, FirstSolution);
+            return CompoundPlanner.Run(_effective, options, cancellation, revision, expectedVersion, _compound, FirstSolution);
         return WithValidationRequest(_engine.Continue(options, cancellation, revision, expectedVersion));
     }
 

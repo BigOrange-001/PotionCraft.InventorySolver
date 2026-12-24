@@ -78,8 +78,7 @@ public sealed class Plugin : BaseUnityPlugin
         _reader ??= new GameSnapshotReader(_assets);
         InventoryPricing.Warning = message => Logger.LogWarning(message);
         _grindAssist ??= new ExactGrindAssist(message => Logger.LogWarning(message));
-        _solver ??= new SolverController(_reader, message => Logger.LogInfo(message),
-            System.IO.Path.Combine(Paths.ConfigPath, "PotionCraft.InventorySolver.routes"), _grindAssist);
+        _solver ??= new SolverController(_reader, message => Logger.LogInfo(message), _grindAssist);
         _inputGuard ??= new PointerInputGuard(PluginGuid, point =>
             _garden?.HitTest(point) == true || _panel?.HitTest(point) == true);
         _guardReady = _inputGuard.Install(Logger);
@@ -109,7 +108,7 @@ public sealed class Plugin : BaseUnityPlugin
         }
         if (VisibilityPolicy.KeepWhileUnfocused(_runtimeActive, Application.isFocused, inputReady))
         {
-            _solver?.AbortAutoProbe("窗口失焦，自动对账已停止");
+            _solver?.EndProbe();
             // Keep the existing Unity canvas, but do not query a native type or manager
             // while an unfocused PlayerInput is temporarily disabled.
             _inputGuard?.SetUiInputReady(false); _panel?.SuspendInteraction(); return;
@@ -154,13 +153,7 @@ public sealed class Plugin : BaseUnityPlugin
         _solver.Tick(_snapshot);
         if (!_solver.AutoBrewActive && _solver.ProbesEnabled && Application.isFocused && panelVisible && GameUiState.InAlchemy)
         {
-            try { _solver.PollProbe(Keyboard.current, Time.frameCount, Time.deltaTime, _layout.EnableExactGrindAssist ? _grindAssist : null); }
-            catch (Exception ex)
-            {
-                _solver.AbortAutoProbe(ex.GetBaseException().Message);
-                _solver.EndProbe();
-                Logger.LogWarning("Physics probe stopped: " + ex.GetBaseException().Message);
-            }
+            _solver.PollProbe(Keyboard.current, Time.frameCount, Time.deltaTime);
         }
         _panel?.RefreshRendering();
         UpdateGarden();
@@ -213,13 +206,6 @@ public sealed class Plugin : BaseUnityPlugin
         if (VisibilityPolicy.KeepWhileUnfocused(_runtimeActive, Application.isFocused, inputReady))
         { _panel?.SuspendInteraction(); return; }
         if (!_runtimeActive || !inputReady || !GameUiState.InLoadedGame) { _panel?.SetSceneVisible(false); return; }
-        if (_solver.AutoProbeActive)
-        {
-            if (!Application.isFocused || Keyboard.current == null || !_layout.EnableExactGrindAssist ||
-                !GameUiState.InAlchemy || Time.timeScale <= 0)
-                _solver.AbortAutoProbe("自动对账已停止，请保持炼金室在前台");
-            else _solver.DriveProbe(Time.frameCount);
-        }
         _panel?.SetSceneVisible(GameUiState.ShowPanelInCurrentRoom);
         _panel?.RefreshRendering();
         _autoHaggle?.Tick(_layout.AutoHaggle, _layout.AutoHaggleStart);
@@ -274,11 +260,8 @@ public sealed class Plugin : BaseUnityPlugin
             _panel = new InventoryPanel(skin, _assets, _layout, message => Logger.LogInfo(message), message => Logger.LogWarning(message));
             _panel.ExactGrindRequested = step =>
             {
-                if (_solver.AutoProbeActive || _solver.AutoBrewActive) return;
-                var probe = _solver.ActiveProbeRequest(step);
-                var message = _grindAssist?.Execute(_layout.EnableExactGrindAssist, step, _panel?.MapWorld, probe) ?? "研钵接口尚未就绪。";
-                if (probe != null)
-                    Logger.LogInfo(FormattableString.Invariant($"[PhysicsGrind] id={step.IngredientId} target={step.GrindFraction:R} result={message}"));
+                if (_solver.AutoBrewActive) return;
+                var message = _grindAssist?.Execute(_layout.EnableExactGrindAssist, step, _panel?.MapWorld) ?? "研钵接口尚未就绪。";
                 _panel?.ShowNotice(message);
                 _nextCapture = 0;
             };
@@ -335,7 +318,7 @@ public sealed class Plugin : BaseUnityPlugin
     {
         _garden?.Hide();
         _solver?.StopAutoBrew("模组已停用");
-        if (_solver?.AutoProbeActive == true) _solver.EndProbe();
+        _solver?.EndProbe();
     }
 
     private void OnApplicationQuit() => _quitting = true;

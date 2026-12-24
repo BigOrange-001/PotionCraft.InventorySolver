@@ -137,7 +137,21 @@ internal sealed partial class ReachabilitySearch
             var center=v.ColliderCenter;
             var entry=lead+(center-n.At).Rotate(-n.Turn);
             var exit=path.End+(center-goal).Rotate(-n.Turn);
-            if(entry.DistanceTo(exit)>2*radius || !path.Bounds.Expand(radius).Contains(exit))return;
+            if(!path.Bounds.Expand(radius).Contains(exit))return;
+            // The free-domain test is deliberately independent of the dry
+            // contact constraint. Try its witness first, keeping the original
+            // direct solve as fallback. Only replayable actions can advance.
+            var field=_world.Motion.Field(v);
+            if (field.CanEnter(n.At) && field.TrySuffix(path,n.Cursor,n.Turn,goal,out var from,out var to))
+            {
+                float wanted=(from+to)*.5f;
+                if (wanted>n.Cursor+.01f && wanted<path.Length-.02f)
+                {
+                    var trial=StirPart(n,wanted,false);
+                    if (trial!=null && _map.Gate(trial.At)==v && ExitAt(trial,v,goal)) return;
+                }
+            }
+            if(entry.DistanceTo(exit)>2*radius) return;
             int first=path.FirstAfter(n.Cursor,true);
             float best=float.PositiveInfinity,cut=-1;
             for(int i=first;i<path.Points.Count;i++)

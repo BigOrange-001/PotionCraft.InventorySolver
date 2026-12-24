@@ -6,5 +6,6 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../../src/PotionCraft.InventorySolver.Core/PotionCraft.InventorySolver.Core.csproj" />
+    <Compile Include="../FixedChain/IngredientCostField.cs" Link="IngredientCostField.cs" />
   </ItemGroup>
 </Project>

@@ -15,7 +15,7 @@ public static partial class CompoundPlanner
         // use only this search's incumbent and its live prefix bank. A new
         // arrival may rejoin the old suffix or regrow it all the way to the end.
         internal void Rebuild(RecipePlan winner, int round, ParallelOptions parallel, SearchDiagnostics stats,
-            Func<bool> stop, Func<bool> expired, Func<RecipeStep[], bool> submit)
+            Func<bool> stop, Func<bool> expired, Func<RecipeStep[], bool> submit, bool privateDraft=false)
         {
             if (winner.MaterialCost?.Complete != true || _stock.Length == 0 || stop()) return;
             var ledger = new MaterialCostLedger(_request.Snapshot);
@@ -64,7 +64,11 @@ public static partial class CompoundPlanner
                     opening = false;
                 }
             }
-            var priority = cuts.OrderByDescending(x => x.stake).ToArray();
+            // Spread the first batch across distinct transfers. Multiple cuts
+            // in the same expensive leg still get turns in later batches.
+            var ranked = cuts.OrderByDescending(x => x.stake).ToArray();
+            var leading = ranked.GroupBy(x => x.goal).Select(g => g.First()).ToArray();
+            var priority = leading.Concat(ranked.Except(leading)).ToArray();
             if (priority.Length == 0) return;
             var workers = Math.Min(_options.Workers, Math.Max(1, _options.MemoryMiB / 8));
             // Spend the fine grid on expensive handoffs only, after a
@@ -89,7 +93,7 @@ public static partial class CompoundPlanner
             {
                 var options = new ParallelOptions { MaxDegreeOfParallelism = workers, CancellationToken = _token };
                 var jobs = new LegSearch[workers];
-                var changes = new List<(double price, RecipeStep[] steps)>[workers];
+                var changes = new List<(double price, RecipeStep[] steps, ChainTrace? chain)>[workers];
                 Parallel.For(0, workers, options, i =>
                 {
                     if (stop()) return;
@@ -136,7 +140,8 @@ public static partial class CompoundPlanner
                             if (cost >= best - .0001 || next != null && hit.Tail != null) continue;
                             if (next != null && hit.At.DistanceTo(prefix[ends[idx] + 1].At) > 1.8f) continue;
                             var candidate = hit.Steps().Concat(steps.Skip(ends[idx] + 1)).ToArray();
-                            local.Add((cost, candidate));
+                            hit.Trace?.Mark(Stage.Complete);
+                            local.Add((cost, candidate, hit.Trace));
                         }
                     }
                 });
@@ -149,6 +154,13 @@ public static partial class CompoundPlanner
                         stats.DrawTransfers += job.DrawTransfers;
                         stats.SlideTransfers += job.SlideTransfers;
                         stats.StirTransfers += job.StirTransfers;
+                        stats.PairProbes += job.PairProbes;
+                        stats.CorridorLegs += job.CorridorLegs;
+                        stats.CorridorLinks += job.CorridorLinks;
+                        stats.TailCycles += job.TailCycles;
+                        stats.FragilePrefixes += job.FragilePrefixes;
+                        if (_cache.Splices is { } pieces)
+                            foreach (var end in job.Pieces) pieces.Record(end);
                     }
                 stats.RebuildTrials += jobs.Count(j => j != null);
                 foreach (var candidate in changes.Where(c => c != null).SelectMany(c => c).OrderBy(c => c.price))
@@ -156,8 +168,12 @@ public static partial class CompoundPlanner
                     if (expired() || candidate.price >= best - .0001) break;
                     var plan = new RecipePlan(winner.SnapshotSequence, winner.TargetId, candidate.steps, "", winner.PredictedTier);
                     var trace = new List<RecipeStep>();
-                    if (!RecipeReplay.Run(_request, plan, trace: trace, correctFinalPour: false).Success ||
-                        !submit(trace.ToArray())) continue;
+                    candidate.chain?.Mark(Stage.Tried);
+                    if (!RecipeReplay.Run(_request, plan, trace: trace, correctFinalPour: false).Success) continue;
+                    candidate.chain?.Mark(Stage.Replayed);
+                    if (!submit(trace.ToArray())) continue;
+                    // A private edit need not beat the verified result.
+                    if (!privateDraft) candidate.chain?.Mark(Stage.Accepted);
                     stats.RebuildWins++;
                     best = candidate.price;
                 }

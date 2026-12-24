@@ -5,6 +5,11 @@ using PotionCraftInventorySolver.Core.Planning;
 using PotionCraftInventorySolver.Core.Simulation;
 
 CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
+if (args is ["--atlas", var inputs, var output])
+{
+    MotionMap.Export(inputs,output);
+    return;
+}
 if (args.Length < 6) throw new ArgumentException("maps base effect tier stock|@inventory.json seconds [workers] [mode] [vortex] [memoryMiB] [segmented] [fixed|adaptive] [safeOnly]");
 var map = args[1];
 var effect = args[2];
@@ -27,7 +32,7 @@ using var process = Process.GetCurrentProcess();
 var startCpu = process.TotalProcessorTime;
 var startAllocated=GC.GetTotalAllocatedBytes();
 var startPause=GC.GetTotalPauseDuration();
-var engine = new CooperativeSearchEngine(routes: null);
+var engine = new CooperativeSearchEngine();
 SearchCandidate? firstCandidate = null;
 engine.FirstSolution = (_, candidate) => firstCandidate ??= candidate;
 var budget = new SearchBudget((int)seconds,segmented,memory,adaptiveStop:args.ElementAtOrDefault(11) != "fixed");
@@ -56,6 +61,7 @@ while (true)
     var stop = more && progress.Observe(budget,request,choice,now);
     slices.Add(new { start, now, reason=stop ? progress.Reason : null, d?.GeometryWorkerSeconds, opts.MaxIngredients, d?.CheckpointStates,d?.GeometryPrefixes,
         d?.GeometryDepth,d?.BoundPrunes,d?.EnvelopePrunes,d?.VortexTargets,d?.VortexArrivals,d?.TangentPlans,d?.BestRayGap,d?.StagnantLayers,d?.BeamLandings,d?.RepeatedLandings,d?.SkippedLandings,
+        d?.ExploreSeconds,d?.RebuildSeconds,d?.PolishSeconds,d?.PortfolioWaves,
         d?.VortexSimulations,d?.GeometryReplays,d?.JoinOffers,d?.JoinHits,d?.RefitTrials,d?.RefitWins,d?.DeferredEdges,d?.MemoryLimited,
         d?.ReverseWindows,d?.ReverseAttempts,d?.ReverseWins,d?.BridgeAttempts,d?.BridgeWins,d?.SlideAttempts,d?.SlideWins,d?.HullFamilies,d?.HullWins,d?.RotatedPairWins,
         d?.SweepPairs,d?.SweepWins,

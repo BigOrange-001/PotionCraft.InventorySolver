@@ -47,14 +47,18 @@ public static partial class CompoundPlanner
             for (int start = 0; start < steps.Length; start++)
             {
                 if (steps[start].Action != RecipeAction.Ingredient ||
-                    start > 0 && steps[start-1].ExpectedRemainingPathLength is not <= .0001f) continue;
+                    start > 0 && (steps[start-1].QueueOnly ||
+                        steps[start-1].ExpectedRemainingPathLength is not <= .0001f)) continue;
                 double price = 0;
                 int count = 0;
                 RecipeStep? collect = null;
                 for (int end = start; end < steps.Length; end++)
                 {
                     var s = steps[end];
-                    if (s.QueueOnly || !s.ExpectedPosition.HasValue) break;
+                    // A queue cannot be cut open, but a fully consumed queue
+                    // is replaceable as a whole. Turns and portals still
+                    // terminate the window and each edit gets a full replay.
+                    if (!s.ExpectedPosition.HasValue) break;
                     if (s.Action == RecipeAction.Ingredient)
                     {
                         if (++count > 8) break;
@@ -62,7 +66,7 @@ public static partial class CompoundPlanner
                     }
                     else if (s.Action == RecipeAction.Collect && collect == null && s.Amount == 1) collect = s;
                     else if (s.Action != RecipeAction.Stir && s.Action != RecipeAction.Pour) break;
-                    if (s.Action == RecipeAction.Collect || s.ExpectedRemainingPathLength is not <= .0001f ||
+                    if (s.QueueOnly || s.Action == RecipeAction.Collect || s.ExpectedRemainingPathLength is not <= .0001f ||
                         count > 4 && (collect != null || (round+start+count)%3!=0)) continue;
                     if (collect == null && count <= 5 && end + 1 < steps.Length)
                     {

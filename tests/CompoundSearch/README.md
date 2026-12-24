@@ -17,7 +17,7 @@ dotnet "$lab/compound/CompoundSearch.dll" "$lab/maps" 12 16 512 paired Dexterity
 
 ## 三道外圈题
 
-按[视频分 P](https://www.bilibili.com/video/BV1B24y1e7jd/)的目标在本机水基底独立求解。下列命令只指定药效和等级，收效顺序由搜索器决定。
+下列命令只指定药效和等级，收效顺序由搜索器决定。
 
 ```powershell
 dotnet "$lab/compound/CompoundSearch.dll" "$lab/maps" 300 6 32 full --fixed-budget --map=Water Charm:1 Curse:1 Explosion:1 Inspiration:1 Levitation:1
@@ -25,7 +25,7 @@ dotnet "$lab/compound/CompoundSearch.dll" "$lab/maps" 300 6 32 full --fixed-budg
 dotnet "$lab/compound/CompoundSearch.dll" "$lab/maps" 300 6 32 full --fixed-budget --map=Water Rejuvenation:3 Luck:2
 ```
 
-依次对应 P83、P88、P70。每段的 `RebuildTrials` 和 `RebuildWins` 表示尝试重建的次数和通过复核的降价次数。`RefitWins` 包含 `StitchWins`，后者统计保留中间材料、同时调整两端研磨的成功次数。各段的改进可能被后续路线替换。
+每段的 `RebuildTrials` 和 `RebuildWins` 表示尝试重建的次数和通过复核的降价次数。`RefitWins` 包含 `StitchWins`，后者统计保留中间材料、同时调整两端研磨的成功次数。各段的改进可能被后续路线替换。
 
 ## 贤者之盐最低价挑战
 
@@ -41,7 +41,7 @@ dotnet "$lab/check/RouteAudit.dll" "$lab/maps" "$lab/best" "$lab/recheck" 128
 ```
 
 - 去掉两处 `all` 选项（`--stage all` 和 `--all`）可只算最后一批药剂。
-- 每瓶每个基底独立计时，默认禁用路线库和停滞早停。用 `--only PhilosophersSalt-12-Water` 单跑一题。任务编号、容器名和输入哈希在 `manifest.json`。
+- 每瓶每个基底独立计时，默认禁用停滞早停。用 `--only PhilosophersSalt-12-Water` 单跑一题。任务编号、容器名和输入哈希在 `manifest.json`。
 - `score.py` 可接受多批输出，逐瓶选最低价。跨批汇总不代表单次表现。缺瓶不报总价。整条生产链按本机配方的基础产量折算，每粒成本列在 `score.json`。
 - 复核目录的 `robust` 和 `screen` 都要看。复核不向搜索器回传路线。
 

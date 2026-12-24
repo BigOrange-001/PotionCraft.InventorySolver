@@ -293,6 +293,27 @@ internal sealed partial class ReachabilitySearch
             return random.Next(_lane.Index%3==1 ? 12 : 14,20);
         }
         var shortlist=frugal ? _materials.Take(PortfolioSize()).ToArray() : _materials;
+        if (distantCost && frugal && scout && wave.Generation%3==1 && shortlist.Length<_materials.Length)
+        {
+            // Rotate only the scoring direction. Keep cheap stepping stones,
+            // then add complementary curves by projected travel per gold.
+            // The expansion loop below relies on nondecreasing prices.
+            float turn=((wave.Generation/3+_lane.Index)%5-2)*26f;
+            var heading=_axis.Rotate(turn);
+            double Gain(Material m)
+            {
+                var full=m.Path.Full;
+                var projection=Point2.Dot(full.End,heading);
+                if(!m.Path.Definition.IsTeleportation)
+                    foreach(var p in full.Points)
+                        projection=Math.Max(projection,Point2.Dot(p,heading));
+                return projection/Math.Max(.01,m.Price);
+            }
+            int keep=shortlist.Length/2;
+            shortlist=_materials.Take(keep).Concat(_materials.Skip(keep).OrderByDescending(Gain)
+                .Take(shortlist.Length-keep)).OrderBy(m=>m.Price).ToArray();
+            _stats.PortfolioWaves++;
+        }
         // Recreate the policy above, but continue sampling the contours
         // from the same random stream after a checkpoint.
         if (scout) random=wave.Stream??=random;

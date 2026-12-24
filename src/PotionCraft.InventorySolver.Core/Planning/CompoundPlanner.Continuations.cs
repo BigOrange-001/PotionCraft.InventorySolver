@@ -257,7 +257,7 @@ public static partial class CompoundPlanner
         }
         var remaining = budget - clock.Elapsed.TotalSeconds;
         if (expired() || remaining <= .006 || (!options.EnableReachability && !options.EnableHybridAStar)) return 0;
-        var result = new CooperativeSearchEngine(routes: null).Search(segment, forSegment(remaining), token, revision, expected);
+        var result = new CooperativeSearchEngine().Search(segment, forSegment(remaining), token, revision, expected);
         if (result.Diagnostics is { } sub)
         {
             stats.GeometryLanes = Math.Max(stats.GeometryLanes, sub.GeometryLanes);

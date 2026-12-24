@@ -50,8 +50,19 @@ internal sealed partial class ReachabilitySearch
 
     // Only the current request's verified Pareto pool can provide starting
     // points. No catalogue, previous query or target-specific list is consulted.
-    internal static void RefitPool(SearchRequest request, SearchOptions options, SearchDiagnostics stats,
+    internal static void PolishPool(SearchRequest request, SearchOptions options, SearchDiagnostics stats,
         OrderConstraints order, Func<bool> expired, CancellationToken token, Frontier lane)
+    {
+        if (lane.Shared.Pool == null || lane.Shared.Materials == null || expired()) return;
+        var pass = new ReachabilitySearch(request,options,stats,3,order,expired,token,lane) {
+            _materials = lane.Shared.Materials, _refitting = true
+        };
+        try { pass.Refit(); }
+        catch (EndOfProbe) { stats.GeometryTimedOut=true; }
+    }
+
+    internal static void RefitPool(SearchRequest request, SearchOptions options, SearchDiagnostics stats,
+        OrderConstraints order, Func<bool> expired, CancellationToken token, Frontier lane, bool structural=false)
     {
         if (lane.Shared.Pool == null || lane.Shared.Materials == null) return;
         var pass = new ReachabilitySearch(request,options,stats,3,order,expired,token,lane) {
@@ -107,7 +118,12 @@ internal sealed partial class ReachabilitySearch
         if (lane.Index%4==0 || lane.Index%6==1) jobs.Add(pass.Shortcut);
         if (lane.Index%3==1 || lane.Count==1) jobs.Add(pass.Splice);
         if (lane.Index%3!=1 && rotate) jobs.Add(()=>pass.Rewire(token));
-        jobs.Add(pass.Refit);
+        if (!structural) jobs.Add(pass.Refit);
+        else
+        {
+            if (lane.Index%2==0) jobs.Add(() => pass.ReplanWindow(token));
+            if (lane.Index%2!=0) jobs.Add(pass.Exchange);
+        }
         int start=lane.Round==0 ? 0 : (lane.Index+lane.Round)%jobs.Count;
         try
         {

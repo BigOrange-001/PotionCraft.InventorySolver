@@ -15,9 +15,15 @@
 - 拖动滑条设置求解时间和搜索状态的估算内存预算。单次最多 5 分钟，分段搜索共用这段时间。
 - 开启提前停止后，内圈简单目标会更快结束。外圈复杂路线会多搜一会儿，达到成本下界仍会立即停。点「继续」可接着搜。
 
+## 求解原则
+
+每次从当前锅和库存出发。知识库仅使用公式和按游戏地图生成的势能图。禁止导入玩家操作、预设材料组合、收效顺序或历史解。继续求解只沿用本轮进度。
+
+地图载入时计算加水方向、回拉范围和漩涡入口分区。求解时结合当前位置、朝向、材料曲线和剩余路径评估免费移动。势能图只影响搜索顺序和候选生成，能否执行仍由物理回放和安全设置决定。
+
 ## 安装和使用
 
-适用 Windows x64、Potion Craft 2.0.2.0。先安装 [BepInEx 5 Mono x64](https://github.com/BepInEx/BepInEx/releases/tag/v5.4.23.2)。退出游戏，把安装包里的 `BepInEx` 文件夹合并到游戏目录。可选路线库见[原作者安装包](https://github.com/Augustus-novem/PotionCraft.InventorySolver/releases/download/v0.7.0-beta.1/PotionCraft.InventorySolver-0.7.0-beta.1.zip)。
+适用 Windows x64、Potion Craft 2.0.2.0。先安装 [BepInEx 5 Mono x64](https://github.com/BepInEx/BepInEx/releases/tag/v5.4.23.2)。退出游戏，把安装包里的 `BepInEx` 文件夹合并到游戏目录。
 
 在炼金室按 **Insert** 收起或展开面板。清空研钵，等锅冷却，选好目标后点「一键求解」。完整和精简面板右上角都能求解、取消和执行。超时可点「继续」。
 

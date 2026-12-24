@@ -88,12 +88,21 @@ public sealed class WorldSnapshot
         :this(map,physics,tiers,ingredients,basePosition,baseAngle,pourDegreesPerUnit,salts,null) {}
     public WorldSnapshot(MapGeometry map, PhysicsSettings physics, TierRules tiers, IEnumerable<IngredientDefinition> ingredients,
         Point2 basePosition, float baseAngle, float pourDegreesPerUnit, RotationSaltSettings? salts,AuxiliarySaltSettings? extra)
-    { ExtraSalts=extra; Map = map; Physics = physics; Tiers = tiers; Ingredients = Frozen.Copy(ingredients); BasePosition = basePosition;
+    { _motion = new Lazy<FreeMotionAtlas>(()=>new FreeMotionAtlas(this),true);
+        ExtraSalts=extra; Map = map; Physics = physics; Tiers = tiers; Ingredients = Frozen.Copy(ingredients); BasePosition = basePosition;
         BaseAngle = baseAngle; PourDegreesPerUnit = pourDegreesPerUnit; Salts = salts ?? RotationSaltSettings.None; }
     public MapGeometry Map { get; }
     public SpatialHash SpatialIndex=>Map.SpatialIndex;
     public MapFieldAtlas FieldAtlas=>Map.FieldAtlas;
-    public void PrepareStaticGeometry(){_ = SpatialIndex;_ = FieldAtlas;_ = MapObstacleGrid.ForWorld(this);}
+    private readonly Lazy<FreeMotionAtlas> _motion;
+    internal FreeMotionAtlas Motion => _motion.Value;
+    public void PrepareStaticGeometry()
+    {
+        _ = SpatialIndex;
+        _ = FieldAtlas;
+        _ = MapObstacleGrid.ForWorld(this);
+        _ = Motion;
+    }
     public PhysicsSettings Physics { get; }
     public TierRules Tiers { get; }
     public IReadOnlyList<IngredientDefinition> Ingredients { get; }
@@ -106,6 +115,15 @@ public sealed class WorldSnapshot
 
 public sealed class SearchRequest
 {
+    public static bool IsFreshPot(SearchRequest request)
+    {
+        var brew = request.Snapshot.Brew;
+        return brew != null && brew.Health >= .9999f && brew.Heat <= .001f && request.PendingSegments.Count == 0 &&
+            brew.UsedComponents.Count == 0 && brew.CollectedEffects.Count == 0 && brew.MortarIngredientId.Length == 0 &&
+            brew.Position.DistanceTo(request.World.BasePosition) < .001f &&
+            Math.Abs(TierRules.DeltaAngle(brew.Angle, request.World.BaseAngle)) < .001f;
+    }
+
     public SearchRequest(WorldSnapshot world, GameSnapshot snapshot, EffectTarget target, float contactRadius, Polyline remainingPath,
         bool rotatePathOnPour, bool respectOrder, string revision, bool allowRotationSalts = true, bool allowVortex = SearchPolicy.AllowVortexByDefault,
         IEnumerable<PendingSegment>? pendingSegments = null, OptimizationMode optimization = OptimizationMode.CostFirst,
@@ -214,6 +232,36 @@ public sealed class SearchDiagnostics
     public int GeometryIntersections { get; internal set; }
     public int GeometryReplays { get; internal set; }
     public double GeometryMilliseconds { get; internal set; }
+    public double ExploreSeconds { get; internal set; }
+    public double RebuildSeconds { get; internal set; }
+    public double PolishSeconds { get; internal set; }
+    public int PairProbes { get; internal set; }
+    public int CorridorLegs { get; internal set; }
+    public int CorridorLinks { get; internal set; }
+    public int TailCycles { get; internal set; }
+    public int FragilePrefixes { get; internal set; }
+    public int SpliceOptions { get; internal set; }
+    public int SpliceTrials { get; internal set; }
+    public int BorrowedLegs { get; internal set; }
+    public int SpliceBridgeTrials { get; internal set; }
+    public int SpliceBridgeWins { get; internal set; }
+    public IReadOnlyDictionary<string,int>? OrderAttempts { get; internal set; }
+    public IReadOnlyDictionary<string,double>? OrderFinishes { get; internal set; }
+    public IReadOnlyDictionary<string,double>? OrderVerified { get; internal set; }
+    public IReadOnlyDictionary<string,int>? TransferAttempts { get; internal set; }
+    public IReadOnlyDictionary<string,double>? TransferPrices { get; internal set; }
+    public int SplicePortals { get; internal set; }
+    public int SpliceTails { get; internal set; }
+    public int SpliceReplays { get; internal set; }
+    public int SpliceChecks { get; internal set; }
+    public int SpliceWins { get; internal set; }
+    public int SpliceTripleTrials { get; internal set; }
+    public int SpliceTripleWins { get; internal set; }
+    public double SpliceSavings { get; internal set; }
+    public double SpliceSeconds { get; internal set; }
+    public IReadOnlyDictionary<string,int>? ChainTotals { get; internal set; }
+    public Dictionary<string,int> QueueReviews { get; } = new();
+    public int PortfolioWaves { get; internal set; }
     public double GeometryWorkerSeconds { get; internal set; }
     public bool GeometrySolved { get; internal set; }
     public bool GeometryTimedOut { get; internal set; }
@@ -389,6 +437,7 @@ public sealed class SearchDiagnostics
         JoinOffers += other.JoinOffers;
         JoinHits += other.JoinHits;
         GeometryWorkerSeconds += other.GeometryMilliseconds*.001;
+        PortfolioWaves += other.PortfolioWaves;
         GeometryDepth = Math.Max(GeometryDepth, other.GeometryDepth);
         if (other.BestRayGap is { } gap && (!BestRayGap.HasValue || gap < BestRayGap.Value)) BestRayGap = gap;
         StagnantLayers = Math.Max(StagnantLayers, other.StagnantLayers);

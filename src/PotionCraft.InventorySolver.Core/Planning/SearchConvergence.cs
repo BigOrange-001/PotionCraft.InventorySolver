@@ -15,7 +15,7 @@ public sealed class SearchConvergence
 
     internal static (int Pieces, double Gold) LowerBound(SearchRequest request)
     {
-        if (request.Compound != null || !RecipeRouteLibrary.IsFreshPot(request)) return default;
+        if (request.Compound != null || !SearchRequest.IsFreshPot(request)) return default;
         var offers = new System.Collections.Generic.List<(double, float)>();
         foreach (var item in request.Snapshot.Inventory)
         {

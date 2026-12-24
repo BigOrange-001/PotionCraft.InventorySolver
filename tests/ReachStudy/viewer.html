@@ -1,0 +1,222 @@
+<!doctype html>
+<html lang="zh-Hans">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>水基 · 逐步回放与可达域</title>
+<style>
+*{box-sizing:border-box}body{margin:0;font:14px/1.55 'Microsoft YaHei UI','PingFang SC',system-ui,sans-serif;background:#f6f5f0;color:#173932;font-variant-numeric:tabular-nums;--muted:#627973;--green:#185846;--edge:#d4ddd5;--risk:#ac3b24}
+header,nav,.bar,.bt,.legend,.over,.track{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+header{background:#113b34;color:#f9fbf6;padding:14px 22px;gap:18px}
+header span{color:#cae2d6}header .mark{border:1px solid #639184;color:#f5d696;font-weight:700;letter-spacing:.08em;padding:3px 10px;border-radius:5px}h1,h2,h3,p{margin:0}h1{font:700 21px/1.4 'Microsoft YaHei UI',sans-serif}h2{font-size:20px;line-height:1.38}h3{font-size:15px}button,select,input{font:inherit;color:inherit;accent-color:var(--green)}button,select{cursor:pointer;background:white;border:1px solid #c9d6ce;border-radius:5px;padding:5px 10px;white-space:nowrap}button:hover,button[aria-pressed=true],button:focus-visible{background:#e2f0e8;border-color:#74a695}button:disabled{opacity:.45;cursor:default}.main{background:#195f50;color:white;border-color:#195f50}.main:hover{background:#124638}.grow{flex:1}.number{font:600 14px ui-monospace,Consolas,monospace}
+nav{padding:10px 20px;background:#fffefa;border-bottom:1px solid var(--edge)}#jump{width:58px;padding:4px;border:1px solid #c9d6ce;border-radius:5px}#seek{min-width:70px;flex:1;margin:0 10px}
+main{display:grid;grid-template-columns:231px minmax(0,1fr) 300px;height:calc(100dvh - 121px);min-height:560px}
+aside{background:#fffefa;overflow:auto}aside:first-child{border-right:1px solid var(--edge)}aside:last-child{border-left:1px solid var(--edge)}
+.region{display:flex;flex-direction:column;min-width:0;overflow:hidden}
+#head{position:sticky;top:0;z-index:1;background:#fffefa;padding:12px;display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid var(--edge)}
+#head select{padding:3px 4px;font-size:13px}#timeline button{display:grid;grid-template-columns:30px auto 1fr;align-items:center;gap:6px;width:100%;border:none;border-left:4px solid transparent;border-bottom:1px solid #efefe9;padding:10px 11px 10px 6px;background:transparent;border-radius:0;font-size:13px;text-align:left}
+#timeline button:hover{background:#eef5ed}#timeline button[aria-current=true]{background:#dceee4;border-left-color:var(--green);font-weight:700}#timeline small{font:12px Consolas,monospace;color:var(--muted);text-align:right}
+#timeline span{text-align:right}#timeline button[data-risk=true],.risk{color:var(--risk)}
+.bar,.legend,.track{padding:10px 14px;font-size:13px;background:#fffefa}.bar{border-bottom:1px solid var(--edge)}.legend{border-top:1px solid var(--edge);gap:7px 15px}.bar button{padding:4px 8px}.track{padding-top:0;color:var(--muted)}label{white-space:nowrap;cursor:pointer}label input{vertical-align:-2px}
+#map{position:relative;flex:1;min-height:280px;overflow:hidden;background:#f2f2e9}
+canvas{position:absolute;width:100%;height:100%;display:block;cursor:crosshair;touch-action:none}
+#note{position:absolute;bottom:12px;left:12px;pointer-events:none;font-size:12px;color:#38544d;background:#fffefae3;border-radius:5px;padding:5px 9px}
+#scale{position:absolute;right:12px;top:12px;display:grid;gap:4px}#scale button{font-size:18px;width:34px;padding:2px 0}
+.dot{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:5px;vertical-align:0}.line{display:inline-block;width:19px;border-top:3px solid;vertical-align:4px;margin-right:5px}.dim{color:var(--muted)}
+.block{padding:14px 16px;border-bottom:1px solid var(--edge)}.block:last-child{border-bottom:none}.eyebrow{font-size:12px;letter-spacing:.06em;color:var(--muted);margin-bottom:6px}.block p{margin-top:6px;font-size:13px}.block h3{margin-bottom:6px}.metrics{display:grid;grid-template-columns:1fr 1fr;gap:10px 6px;margin-top:12px}.metrics div{font-size:12px;color:var(--muted)}.metrics b{font:600 19px/1.4 Consolas,monospace;display:block;color:#12483d}.metrics b.risk{color:var(--risk)}.bt button{font-size:12px;padding:3px 8px}.bt{gap:5px}.warn{background:#fff2e8}.good{background:#e8f3ee}#sample{background:#f0f6fa}.switch{color:#975c1f}#targets button{font-size:12px;padding:3px 6px}button.chosen{box-shadow:0 0 0 1px #409584 inset;background:#e3f1ea}a{color:inherit}
+@media(max-width:1180px){main{grid-template-columns:205px minmax(0,1fr) 262px}header{gap:10px}header .extra{display:none}.block{padding:11px}#timeline button{padding-right:6px;gap:4px}.bar{gap:5px}}
+@media(max-width:950px){main{grid-template-columns:minmax(0,1fr) 255px}aside:first-child{display:none}#keys{display:none}.bar{font-size:12px}.legend{gap:5px 9px}header{padding:10px}h1{font-size:18px}nav{padding:7px 10px}}
+@media(max-width:690px){main{height:auto;grid-template-columns:minmax(0,1fr)}.region{height:68dvh;min-height:460px}header span.grow,header .rollup{display:none}h1{font-size:17px}header .mark{font-size:12px}nav{gap:4px}nav button{padding:5px 7px}#seek{flex-basis:100%;order:5}#note{font-size:11px}.bar,.legend,.track{padding:7px}aside:last-child{border-top:1px solid var(--edge)}}
+</style>
+<header><span class="mark" id="label">水基</span><h1>逐步回放与免费可达域</h1><span class="grow extra" id="meta"></span><span class="rollup" id="total"></span></header>
+<nav><button id="prev" title="方向键向左">‹ 上一步</button><button id="play" class="main">播放</button><button id="next" title="方向键向右">下一步 ›</button>
+<input type="range" id="seek" min="0" aria-label="回放进度"><input id="jump" type="number" min="0" aria-label="跳到指定步骤"><span id="end"></span><span id="keys" class="dim">← → 逐步</span></nav>
+<main>
+<aside id="list"><div id="head"><h3>操作记录</h3><select aria-label="筛选步骤" id="filter"><option value="all">全部步骤</option><option value="risk">触底</option><option value="flight">传送</option><option value="add-ingredient">投料</option><option value="add-rotation-salt">旋转</option><option value="heat-vortex">加热</option><option value="pour-solvent">加水</option><option value="stir-cauldron">搅拌</option></select></div><div id="timeline"></div></aside>
+<section class="region">
+<div class="bar"><button id="local">跟随</button><button id="fit">看样本</button><button id="world">全图</button><button id="weak">最低血量处</button><span class="grow"></span>
+<label><input type="checkbox" id="tail" checked>剩余路线</label><label><input type="checkbox" id="dots" checked>免费终点</label><label><input type="checkbox" id="before">上一步终点</label></div>
+<div id="map"><canvas id="plot" aria-label="水基地图，拖动平移，滚轮缩放，点选蓝点查看操作"></canvas><div id="note"></div><div id="scale"><button id="plus" aria-label="放大">+</button><button id="minus" aria-label="缩小">−</button></div></div>
+<div class="legend"><span><i class="line" style="color:#00614f"></i>本步</span><span><i class="line" style="color:#df7617;border-top-style:dashed"></i>余路</span><span><i class="dot" style="background:#c9ac9a"></i>骨墙</span><span><i class="dot" style="background:#8dc4bb"></i>漩涡</span><span><i class="dot" style="background:#287abe"></i>免费终点</span><span><i class="dot" style="background:#976ab6"></i>上一步</span></div>
+<div class="track" id="targets"></div></section>
+<aside>
+<div class="block" id="info"></div>
+<div class="block good" id="joint"></div>
+<div class="block" id="sample"></div>
+<div class="block" id="safety"></div>
+<div class="block"><h3>定位关键操作</h3><div id="short" class="bt"></div><p id="guide" class="dim"></p></div>
+<div class="block"><h3>数据边界</h3><p class="dim" id="limits"></p></div>
+</aside>
+</main>
+<script>
+'use strict';
+const D=/*DATA*/null;
+const $=id=>document.getElementById(id), rows=D.rows, end=rows.length-1, risk=rows.filter(r=>r.low<=0);
+const words={'add-ingredient':'投料','add-rotation-salt':'旋转','stir-cauldron':'搅拌','heat-vortex':'漩涡加热','pour-solvent':'加水',initial:'空锅',Waterbloom:'水之花',Tangleweed:'缠结草',WitchMushroom:'女巫蘑菇',Windbloom:'风之花',TerrorBud:'恐怖花苞',SulphurShelf:'硫磺菌',Lifeleaf:'生命叶',MadMushroom:'疯狂蘑菇',Firebell:'火铃铛',Terraria:'泰拉瑞亚',DryadsSaddle:'树妖鞍',Lavaroot:'熔岩根',StinkMushroom:'臭蘑菇',moon:'月之盐',sun:'日之盐',Invisibility:'隐形',Levitation:'悬浮',Fear:'恐忧',Curse:'诅咒',Necromancy:'死灵术'};
+const fmt=(v,n=2)=>Number(v).toFixed(n),pct=v=>fmt(100*v,3)+'%',xy=p=>fmt(p[0])+', '+fmt(p[1]);
+const norm=a=>Math.hypot(...a),dist=(a,b)=>Math.hypot(a[0]-b[0],a[1]-b[1]);
+const name=r=>r.flight>=0?'漩涡传送':words[r.id]||r.id||words[r.op];
+const amount=r=>!r.index?'':r.op==='add-ingredient'?+(r.val*100).toFixed(3)+'%':r.op==='add-rotation-salt'?r.val+' 粒':String(r.val);
+const escape=s=>String(s).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;');
+let i=0,sel=0,center=[0,0],scale=1,mode='local',timer=0,w=0,h=0,drag=null;
+const cv=$('plot'),g=cv.getContext('2d'),r0=rows[0];
+$('label').textContent='水基';$('meta').textContent='Plotter 记录 · '+end+' 步    /    '+D.name;
+$('total').textContent=rows.filter(r=>r.op==='add-ingredient').length+' 份材料  ·  '+rows.filter(r=>r.flight>=0).length+' 次传送  ·  本机计价 '+fmt(rows[end].cost,1)+' 金';
+$('seek').max=$('jump').max=end;$('end').textContent='/ '+end;
+$('limits').textContent='按公开记录的距离重建，不含帧率、停顿与收效时刻。旧版加水仅平移，本机另有角度回正。'+risk.length+' 步模拟血量触底，之后从记录给出的状态继续分析，不能据此判定实机通关。';
+const button=(title,f)=>{const b=document.createElement('button');b.textContent=title;b.onclick=f;return b};
+const links=rows.map(r=>{
+ const b=button('',()=>go(r.index));b.innerHTML='<small>'+String(r.index).padStart(3,'0')+'</small><div>'+escape(name(r))+'</div><span>'+(r.low<=0?'! ':'')+amount(r)+'</span>';b.dataset.risk=r.low<=0;b.title=(r.id||words[r.op])+' · 最低血量 '+pct(r.low);$('timeline').append(b);return b;
+});
+$('filter').onchange=()=>{const f=$('filter').value;links.forEach((b,j)=>{const r=rows[j];b.style.display=(f==='all'||r.op===f||(f==='flight'&&r.flight>=0)||(f==='risk'&&r.low<=0))?'':'none'});positionList()};
+function positionList(){const b=links[i];if(!b.offsetHeight)return;const list=$('list');list.scrollTop+=b.getBoundingClientRect().top-list.getBoundingClientRect().top-list.clientHeight*.39}
+const focus=D.effects.filter(e=>rows.some(r=>dist(r.at,e.at)<2));
+for(const e of focus){
+ let best=Infinity,at=0;for(const r of rows)for(const p of [r.at,...(r.flight<0?r.path:r.path.slice(0,r.flight))]){const d=dist(p,e.at);if(d<best){best=d;at=r.index}}
+ const b=button((words[e.id]||e.id)+' · '+at,()=>go(at));b.title='记录中距中心最近的采样点约 '+fmt(best,3)+'，不代表已收效';$('targets').append(b);
+}
+$('targets').prepend('最接近药效的步骤');
+const stops=rows.filter(r=>r.low<=0||r.flight>=0||r.index===end).map(r=>r.index);
+for(const k of new Set(stops)){const b=button('#'+k+(k===end?' 终点':rows[k].flight>=0?' 传送':''),()=>go(k));if(rows[k].low<=0)b.className='risk';$('short').append(b)}
+$('guide').textContent='点击步号跳转到传送、低血量或终点。';
+
+function update(){
+ const r=rows[i],prev=rows[Math.max(0,i-1)],dif=r.length-prev.length;
+ $('info').innerHTML='<div class="eyebrow">原记录　'+i+' / '+end+'　·　'+words[r.op]+'</div><h2>'+escape(name(r))+'　'+amount(r)+'</h2><p class="dim">'+(r.id?escape(r.id)+' · ':'')+'('+xy(r.at)+')　'+fmt(r.angle)+'°</p><div class="metrics">'+
+ [['余路长度',fmt(r.length)],['上一步至今',(dif>0?'+':'')+fmt(dif)],['最低血量',pct(r.low),r.low<=.008],['结束血量',pct(r.hp)],['累计金币',fmt(r.cost,1)],['免费终点样本',r.samples.length-1]].map(([t,v,b])=>'<div>'+t+'<b class="'+(b?'risk':'')+'">'+v+'</b></div>').join('')+'</div>';
+ const clocks=D.clocks.filter(o=>o.step===i),passes=clocks.filter(o=>o.passed===o.count).sort((a,b)=>b.low-a.low);
+ const test=D.continuous,row=test.rows[i-1];
+ $('joint').innerHTML='<h3>连续试算　·　'+test.verifiedThrough+' / '+end+' 步</h3><p>调整 '+test.changes.length+' 个操作量'+(test.complete?'，全程最低 '+pct(test.minimum):'，未走完整条路线')+'。地图保留原记录。</p>'+
+ (row?'<p>这一步 '+(row.original===row.value?'操作量不变':row.original+' → <b>'+row.value+'</b>')+'，最低 <b>'+pct(row.low)+'</b>，瓶位偏移 '+fmt(row.drift,4)+'。</p>':'');
+ const nextChange=test.changes.find(q=>q.index>i)||test.changes[0];
+ if(nextChange)$('joint').append(button('查看改动 #'+nextChange.index,()=>go(nextChange.index)));
+ const tweaks=D.tweaks.filter(o=>o.target===i),op=D.opening.filter(o=>o.target===i);
+ const caseLine=o=>{const src=rows[o.control];return '<p>#'+o.control+' '+escape(name(src))+' '+amount(src)+' → <b>'+amount({...src,val:o.value})+'</b>，最低 '+pct(o.atTarget)+'</p>'};
+ let text=r.low<=0?'<h3 class="risk">原记录在模型中触底</h3>':r.low<=.008?'<h3 class="risk">余量不足 0.8%</h3>':'';
+ if(tweaks.length)text+='<p>只改一个先前动作，保留后两步和传送选择。以下各项独立试算。</p>'+tweaks.slice(0,2).map(caseLine).join('');
+ if(op.length)text+='<p>本机模型从空锅独立试算，以下每项在 60 FPS 的 64 个起始时机均进入同一漩涡。</p>'+op.map(caseLine).join('');
+ if(clocks.length)text+='<p class="dim">固定本步入口与轨迹，按本机模型测试 24–360 FPS。'+(passes.length?passes.length+' 档全部通过 64 个起始时机。最稳一档 '+passes[0].hz+' FPS，最低 '+pct(passes[0].low)+'。':'没有一档通过全部 64 个起始时机。')+'</p>';
+ if(r.flight>=0)text+='<h3>携带余路传送</h3><p>传送前余路 '+fmt(prev.length)+'，传送后 '+fmt(r.length)+'。虚线段为传送，不按普通搅拌计算。</p>';
+ if(!text)text='<h3>观察这一段</h3><p>'+(r.op==='add-ingredient'?'材料加入队尾。瓶子不动，比较橙色路径和可达终点的变化。':r.op==='pour-solvent'?'加水使药瓶向原点移动。旧记录中，整段余路随瓶位平移。':r.op==='heat-vortex'?'漩涡改变瓶位，保留尚未搅拌的材料路线。':r.op==='add-rotation-salt'?'旋转作用于尚未走完的整条路线。':'勾选上一步终点，可对照同样材料在操作前后的选择。')+'</p>';
+ $('safety').className='block '+(r.low<=.008?'warn':'good');$('safety').innerHTML=text;
+ showPoint();
+}
+function showPoint(){
+ const r=rows[i],arr=r.samples,q=arr[sel],e=focus.reduce((best,o)=>!best||dist(o.at,r.at)<dist(best.at,r.at)?o:best,null);
+ let content='<h3>免费移动　<span class="dim">·　不再投料或加盐</span></h3>';
+ if(!sel){
+  content+='<p>'+(arr.length>1?'点选蓝点，查看从这一步出发，最多四次操作能到达的终点。':'这个状态未采到额外终点。')+'</p><p class="dim">仅保留局部存活样本。点少不代表可达范围小，空白处仍可能有解。</p>';
+ }else{
+  const chain=[];for(let k=sel;k>0;k=arr[k][4]){const s=arr[k];chain.unshift((s[10]?'传送':['加水','搅拌','漩涡加热'][s[5]])+' '+fmt(s[6],4))}
+  content+='<p><b>另试一条</b>　'+chain.join(' → ')+'</p><p>终点 ('+xy(q)+') · 余路 '+fmt(q[2])+'<br>过程最低 '+pct(q[8])+' · 终点 '+pct(q[3])+'</p>';
+  if(i===end&&e)content+='<p>距'+escape(words[e.id]||e.id)+'中心 '+fmt(dist(q,e.at),3)+'</p>';
+ }
+ $('sample').innerHTML=content;
+ if(sel)$('sample').append(button('取消选择',()=>pick(0)));
+ else if(i===end&&e){
+  let k=0,best=dist(r.at,e.at);arr.forEach((s,j)=>{const d=dist(s,e.at);if(s[4]===0&&s[5]===1&&d<best){best=d;k=j}});
+  if(k>0)$('sample').append(button('试算续搅 · 原记录以外',()=>pick(k)));
+ }
+}
+function pick(k){sel=k;$('dots').checked=true;showPoint();draw()}
+function go(n,auto=false){
+ if(!auto)stop();
+ links[i].removeAttribute('aria-current');i=Math.max(0,Math.min(end,Math.round(Number(n)||0)));sel=0;
+ $('jump').value=$('seek').value=i;$('prev').disabled=!i;$('next').disabled=i===end;
+ links[i].setAttribute('aria-current','true');positionList();update();fit();
+}
+function stop(){clearInterval(timer);timer=0;$('play').textContent='播放'}
+$('play').onclick=()=>{if(timer){stop();return}if(i===end)go(0);$('play').textContent='暂停';timer=setInterval(()=>{go(i+1,true);if(i===end)stop()},950)};
+$('seek').oninput=e=>go(e.target.value);$('jump').onchange=e=>go(e.target.value);
+$('prev').onclick=()=>go(i-1);$('next').onclick=()=>go(i+1);
+document.addEventListener('keydown',e=>{if(['INPUT','SELECT'].includes(e.target.tagName))return;if(e.key==='ArrowLeft'||e.key==='ArrowRight'){e.preventDefault();go(i+(e.key==='ArrowRight'?1:-1))}});
+const screen=p=>[w*.5+(p[0]-center[0])*scale,h*.5-(p[1]-center[1])*scale];
+function fit(){
+ for(const id of ['world','local','fit','weak'])$(id).setAttribute('aria-pressed',mode===id);
+ const r=rows[i],a=rows[Math.max(0,i-1)];
+ if(mode!=='free'){
+  const ps=mode==='world'?[[-80,-80],[80,80]]:mode==='fit'?[...r.samples,...r.tail,...($('before').checked?a.samples:[])]:[a.at,r.at,...r.path,...(r.path.length===0&&r.tail.length?r.tail.slice(0,240):[])];
+  let x=Infinity,y=Infinity,X=-Infinity,Y=-Infinity;
+  for(const p of ps){x=Math.min(p[0],x);y=Math.min(p[1],y);X=Math.max(p[0],X);Y=Math.max(p[1],Y)}
+  center=[(X+x)/2,(Y+y)/2];const pad=mode==='world'?0:5;scale=Math.max(.5,Math.min((w-40)/Math.max(9,X-x+pad),(h-40)/Math.max(9,Y-y+pad)));
+ }
+ if(mode==='weak'){center=r.weak.slice();scale=Math.min(w,h)/4.5}
+ draw();
+}
+const bg=document.createElement('canvas'),ctx=bg.getContext('2d');let key='';
+function disc(c,p,r,fill,stroke,width=1){c.beginPath();c.arc(p[0],p[1],r,0,Math.PI*2);if(fill){c.fillStyle=fill;c.fill()}if(stroke){c.strokeStyle=stroke;c.lineWidth=width;c.stroke()}}
+function line(points,c,width,dash=[]){
+ if(points.length<2)return;
+ g.strokeStyle=c;g.lineWidth=width;g.setLineDash(dash);g.beginPath();
+ for(const p of points)g.lineTo(...screen(p));g.stroke();g.setLineDash([]);
+}
+function base(){
+ const id=[w,h,scale,...center].join('/');
+ if(key===id)return;key=id;bg.width=cv.width;bg.height=cv.height;
+ const c=ctx;c.setTransform(cv.width/w,0,0,cv.height/h,0,0);c.fillStyle='#f4f4eb';c.fillRect(0,0,w,h);
+ const unit=scale<7?10:scale<20?5:scale<48?2:1;
+ const [ox,oy]=screen([0,0]);c.strokeStyle='#e0e5db';c.lineWidth=1;c.beginPath();
+ for(let x=ox%(scale*unit);x<w;x+=scale*unit){c.moveTo(x,0);c.lineTo(x,h)}
+ for(let y=oy%(scale*unit);y<h;y+=scale*unit){c.moveTo(0,y);c.lineTo(w,y)}c.stroke();
+ c.strokeStyle='#bbcdbf';c.beginPath();c.moveTo(0,oy);c.lineTo(w,oy);c.moveTo(ox,0);c.lineTo(ox,h);c.stroke();
+ c.fillStyle='#d3bcab';c.beginPath();
+ for(const b of D.bones){
+  const [x,y]=screen(b),margin=(b[4]+b[5])*scale;
+  if(x< -margin||x>w+margin||y< -margin||y>h+margin)continue;
+  if(!b[5]){c.moveTo(x+margin,y);c.arc(x,y,margin,0,Math.PI*2);continue}
+  const a=b[2]*scale*b[4],u=-b[3]*scale*b[4],t=b[3]*scale*b[5],v=b[2]*scale*b[5];
+  c.moveTo(x-a-t,y-u-v);c.lineTo(x+a-t,y+u-v);c.lineTo(x+a+t,y+u+v);c.lineTo(x-a+t,y-u+v);c.closePath();
+ }c.fill();
+ for(const a of D.gates){
+  const p=screen(a.at),r=a.radius*scale;if(p[0]<-r||p[0]>w+r||p[1]<-r||p[1]>h+r)continue;
+  disc(c,p,r,'#badbd392','#71ada3');
+  if(r>6){c.beginPath();for(let t=0;t<=14;t+=.25)c.lineTo(p[0]+Math.cos(t)*t*r/17,p[1]+Math.sin(t)*t*r/17);c.strokeStyle='#73afa7';c.stroke()}
+ }
+ c.font='bold 12px Microsoft YaHei UI';c.textAlign='center';
+ for(const o of [...focus,{at:[0,0],id:'原点'}]){
+  const p=screen(o.at),r=Math.max(4,scale*.78);disc(c,p,r,'#fffdf7','#536f64',1.5);
+  c.lineWidth=4;c.strokeStyle='#fffdf7';c.fillStyle='#30564c';const t=words[o.id]||o.id;c.strokeText(t,p[0],p[1]-r-5);c.fillText(t,p[0],p[1]-r-5);
+ }
+}
+function draw(){
+ if(!w||!h)return;
+ base();g.drawImage(bg,0,0,w,h);g.lineCap='round';g.lineJoin='round';
+ const r=rows[i],a=rows[Math.max(0,i-1)];
+ const trail=(s,color,width)=>{const path=s.path;if(!path.length)return;const p=[rows[s.index-1].at,...path];if(s.flight<0)line(p,color,width);else{line(p.slice(0,s.flight+1),color,width);line(p.slice(s.flight),color,width,[4,5])}};
+ for(let j=1;j<i;j++)trail(rows[j],'#81968b99',1.7);
+ if($('tail').checked)line([r.at,...r.tail],'#ce6612',2.2,[6,5]);
+ const dots=(s,c)=>{for(let j=1;j<s.samples.length;j++){const point=screen(s.samples[j]);disc(g,point,Math.min(3,1.7+scale*.05),c)}};
+ if($('before').checked)dots(a,'#8f4ca19e');
+ if($('dots').checked)dots(r,'#176fb8a1');
+ if(i){disc(g,screen(a.at),4.7,'#fff','#44776b',1.6);trail(r,'#005e4b',3.3)}
+ const here=screen(r.at);
+ disc(g,here,Math.max(5,scale*D.bottle),'#0e746423','#005c50',1.5);disc(g,here,5,'#073e35','#fff',1.6);
+ if(r.low<=.008||mode==='weak'){
+  const p=screen(r.weak);g.setLineDash([5,3]);disc(g,p,Math.max(5,scale*D.bottle),'#a731191a','#ae4029',1.8);g.setLineDash([]);
+  disc(g,p,3.8,'#b23720','#fff',1);g.font='bold 13px Microsoft YaHei UI';g.fillStyle='#a33220';g.lineWidth=4;g.strokeStyle='#fffcf3';
+  const x=Math.max(5,Math.min(w-98,p[0]+9)),y=p[1]-9;g.strokeText(pct(r.low),x,y);g.fillText(pct(r.low),x,y);
+ }
+ if(sel&&$('dots').checked){
+  let n=sel;while(n>0){const z=r.samples[n],p=screen(z);disc(g,p,5.5,'#f5c43e','#1b494b',2);n=z[4]}
+ }
+ const visible=r.samples.slice(1).filter(z=>{const [x,y]=screen(z);return x>0&&y>0&&x<w&&y<h}).length;
+ $('note').textContent=$('dots').checked?'视野内 '+visible+' / '+(r.samples.length-1)+' 个样本　·　拖动地图，滚轮缩放':'拖动地图，滚轮缩放';
+}
+function zoom(t,x=w/2,y=h/2){
+ const k=Math.min(220,Math.max(1,scale*t));center[0]+=(x-w*.5)*(1/scale-1/k);center[1]-=(y-h*.5)*(1/scale-1/k);scale=k;mode='free';fit();
+}
+for(const id of ['world','fit','local','weak'])$(id).onclick=()=>{mode=id;fit()};
+for(const id of ['dots','tail','before'])$(id).onchange=()=>{if(id==='dots'&&!$('dots').checked){sel=0;showPoint()}fit()};
+$('plus').onclick=()=>zoom(1.45);$('minus').onclick=()=>zoom(1/1.45);
+cv.onwheel=e=>{e.preventDefault();zoom(e.deltaY<0?1.19:1/1.19,e.offsetX,e.offsetY)};
+cv.onpointerdown=e=>{stop();cv.setPointerCapture(e.pointerId);drag=[e.offsetX,e.offsetY,...center]};
+cv.onpointermove=e=>{if(!drag)return;const dx=e.offsetX-drag[0],dy=e.offsetY-drag[1];if(Math.hypot(dx,dy)<4)return;center=[drag[2]-dx/scale,drag[3]+dy/scale];mode='free';fit()};
+cv.onpointercancel=()=>drag=null;
+cv.onpointerup=e=>{
+ if(drag&&dist(drag,[e.offsetX,e.offsetY])<4&&$('dots').checked){
+  let best=13,k=0;rows[i].samples.forEach((p,j)=>{const d=dist([e.offsetX,e.offsetY],screen(p));if(j&&d<best){best=d;k=j}});pick(k);
+ }drag=null;
+};
+function resize(){w=cv.clientWidth;h=cv.clientHeight;const f=Math.min(2,window.devicePixelRatio||1);cv.width=w*f;cv.height=h*f;g.setTransform(cv.width/w,0,0,cv.height/h,0,0);key='';fit()}
+new ResizeObserver(resize).observe(cv);resize();go(risk[0]?.index||0);
+</script>
+</html>

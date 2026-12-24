@@ -45,6 +45,10 @@ internal sealed partial class ReachabilitySearch
         var spacing=thorough ? .42f : 1.15f;
         var min=path.Length*m.Path.Definition.UngroundFraction;
         var cuts=m.WaterCuts;
+        // Backsolve a continuous pour even if no selected cut lies on the ray.
+        if (FreeMotionAtlas.TryDraw(path,node.Position,origin,path.Length,aim,out var when,out var amount)
+            && when>.01f && when<path.Length-.01f && amount>.01f)
+            offer(path.Length,aim,false,new Draw(when,amount));
         var next=.05f;
         var last=-1f;
         for (int j=1;j<path.Points.Count;j++)

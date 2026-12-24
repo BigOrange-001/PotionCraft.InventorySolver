@@ -419,7 +419,23 @@ internal sealed partial class ReachabilitySearch
             if(duplicate)return null;
             var score=quality+_weight*left+Noise()*_noise;
             if (_map.Zone(at)!=0) score+=.95f*(1-hp);
-            if (_map.Gate(at)!=null && action!=RecipeAction.VortexArc) score-=.9f;
+            if (_map.Gate(at) is {} aperture)
+            {
+                var field=_world.Motion.Field(aperture);
+                if (field.CanEnter(at))
+                {
+                    // Rank by what a free transfer buys downstream. Neither
+                    // this value nor the field enters a cost bound or replay.
+                    float onward=field.CanTeleport ? Left(aperture.ExitCenter,next) : left;
+                    if (!released && _bundles && field.At(at)==VortexAccess.Free)
+                    {
+                        var aim=next<_via.Count?_via[next].EntryCenter:_target;
+                        if (field.TrySuffix(n.Path,cursor,turn,aim,out _,out _))
+                            onward=Math.Min(onward,Left(aim,next));
+                    }
+                    score-=_weight*Math.Max(0,left-onward);
+                }
+            }
             if(released) _open.Push(n,score);
             else if(queue!=null) _packed.Push(n,score);
             else _cuts.Push(n,score+(action==RecipeAction.Salt?.16f:0));
@@ -744,6 +760,28 @@ internal sealed partial class ReachabilitySearch
             float hp=n.Hp,low=n.Low;
             float next=.05f+Noise()*(gate==null?.62f:.21f);
             float max=Math.Min(length,gate==null ? 6.5f : 4.6f);
+            if (_bundles || gate!=null)
+            {
+                var field=_world.Motion;
+                var aim=n.Next<_via.Count?_via[n.Next].EntryCenter:_target;
+                var exact=field.Closest(n.At,aim);
+                float d=exact.DistanceTo(n.At);
+                if (d>.04f)
+                {
+                    var p=field.Pour(n.At,n.Heading,d,out var spin);
+                    // A forecast alone never grants a free transition.
+                    float life=n.Hp,floor=n.Low;
+                    bool ok=true;
+                    for(float t=0;t<d;)
+                    {
+                        float x=Math.Min(t+.055f,d);
+                        if(!Move(n.At+unit*x,x-t,ref life,ref floor)) { ok=false; break; }
+                        t=x;
+                    }
+                    if(ok) Offer(n,p,RecipeAction.Pour,d,life,floor,n.Active,n.Cursor,n.Released,
+                        n.Heading+spin,n.Turn+(_s._request.RotatePathOnPour?spin:0));
+                }
+            }
             if (!n.Released && n.At.DistanceTo(_target)<12 && (_anchor!=null || Noise()<.12f))
                 Intercept(n,unit,max);
             float before=0;

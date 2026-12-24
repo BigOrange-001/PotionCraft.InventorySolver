@@ -4,6 +4,7 @@ using PotionCraftInventorySolver.Core.Geometry;
 using PotionCraftInventorySolver.Core.Model;
 using PotionCraftInventorySolver.Core.Planning;
 using PotionCraftInventorySolver.Core.Simulation;
+using TourStop = PotionCraftInventorySolver.Core.Planning.CompoundPlanner.EffectTour.Stop;
 
 // Independent process; no Unity references, save files, deployed DLLs or learned routes.
 if (args.Contains("--path-cost"))
@@ -107,6 +108,129 @@ static SearchRequest Make(IngredientDefinition[] items, Point2 goal, int stock =
 }
 
 {
+    static IngredientCostField Backward(SearchRequest req) => new(req,
+        req.World.Ingredients.Select(h=>IngredientPathProfile.For(h,99)).ToArray(),
+        new MaterialCostLedger(req.Snapshot),.008f,()=>false);
+    // Control cases use artificial materials, no actions from any solution.
+    var straight=Herb("line",6,0);
+    var dearerLine=Herb("line2",6,0);
+    var here=new Point2(.3f,.3f);
+    var drawGoal=here+new Point2(6,0);
+    var open=Backward(Make([straight,dearerLine],drawGoal,origin:here));
+    Check(open.Guide(here,false).Herb?.Definition.Id=="line" && open.Cost(here)<2.1f,
+        "reverse price selects cheaper of two equal ingredient paths");
+    Check(open.Cost(here+new Point2(12,0))<open.Cost(here),
+        "inward water is cheaper than the opposite paid displacement");
+    var wall=Backward(Make([straight,dearerLine],drawGoal,origin:here,
+        walls:[ZoneShape.Circle(ZoneKind.Excluded,new Point2(3.3f,.3f),1.55f)]));
+    Check(wall.Cost(here)>open.Cost(here)+1 && !float.IsFinite(wall.Cost(new Point2(3.3f,.3f))),
+        "reverse price checks the interior of a path across a forbidden wall");
+    var paid=Backward(Make([],drawGoal,origin:here));
+    var via=Backward(Make([],drawGoal,origin:here,portals:[new VortexDefinition("link",here,here,1.3f,drawGoal)]));
+    Check(via.Cost(here)+3<paid.Cost(here) && via.Guide(here,false).Move==IngredientCostField.Kind.Portal,
+        "reverse propagation across a portal stops at the entry region");
+}
+{
+    // Arbitrary interior pour, with no sample exactly at the solution.
+    var elbow=new Polyline(new Point2[]{ default,new(4,0),new(4,4) });
+    var goal=new Point2(2.31f,2.55f);
+    Check(FreeMotionAtlas.TryDraw(elbow,default,default,7.5f,goal,out var t,out var pour)
+        && t>4 && t<7.5f,"invert a continuous draw before a partial stop");
+    var at=elbow.AtDistance(t);
+    Check((elbow.AtDistance(7.5f)-at*(pour/at.Length)).DistanceTo(goal)<.00001f,
+        "replay of the analytic water witness");
+    Check(!FreeMotionAtlas.TryDraw(elbow,default,default,8,new(3,2),out _,out _),
+        "outside the filled triangle");
+    var miss=WaterEnvelope.NearestDraw(elbow,default,default,new(3,2),out float arc,out float draw);
+    Check(Math.Abs(miss-MathF.Sqrt(.5f))<.00001f && Math.Abs(arc-8)<.00001f &&
+        Math.Abs(draw-1.5f*MathF.Sqrt(2))<.00001f,"project to an edge of the one-pour region");
+    var radial=new Polyline(new Point2[]{default,new(3,0),new(3,0),new(1,0)});
+    Check(WaterEnvelope.NearestDraw(radial,new(-1,1),new(-1,1),new(-2,1),out _,out var length)<.00001f &&
+        Math.Abs(length-2)<.00001f,"collinear and repeated points");
+    var randomDraw=new Random(493);
+    bool reconstructed=true;
+    for(int i=0;i<512;i++)
+    {
+        Point2 Any()=>new(40*randomDraw.NextSingle()-20,40*randomDraw.NextSingle()-20);
+        var path=new Polyline(new Point2[]{default,Any(),Any(),Any()});
+        var start=Any();var home=Any();
+        var cursor=randomDraw.NextSingle()*path.Length;
+        var target=start+path.End-(start+path.AtDistance(cursor)-home)*randomDraw.NextSingle();
+        var error=WaterEnvelope.NearestDraw(path,start,home,target,out var s,out var d);
+        var radius=start+path.AtDistance(s)-home;
+        var end=start+path.End-radius*(d/Math.Max(1e-8f,radius.Length));
+        reconstructed&=error<.0001f && end.DistanceTo(target)<.0002f && d>=0 && d<=radius.Length+.0001f;
+    }
+    Check(reconstructed,"recover a physical single pour from 512 arbitrary translated trajectories");
+    var petals=new Polyline(new Point2[]{default,new(4,0),default,new(0,4),new(0,2)});
+    var petalsHull=new WaterEnvelope(petals);
+    var wanted=new Point2(-1,1);
+    Check(!FreeMotionAtlas.TryDraw(petals,default,default,petals.Length,wanted,out _,out _),
+        "single draw cannot span disconnected material lobes");
+    Check(petalsHull.Pair(default,default,wanted,out float firstArc,out float f1,out float secondArc,out float f2)
+        && firstArc<secondArc && (petals.End-petals.AtDistance(firstArc)*(f1*(1-f2))-
+            petals.AtDistance(secondArc)*f2).DistanceTo(wanted)<1e-5f,
+        "two pours reconstruct a point in the filled hull between lobes");
+    Check(!petalsHull.Pair(default,default,new(-3,-1),out _,out _,out _,out _),
+        "a bounding rectangle cannot replace the water envelope");
+    var h=FreeMotionAtlas.Support(elbow,new(5,0),new(1,0),6.7f,new(1,0),out var support);
+    Check(Math.Abs(h-9)<.0001f && support.DistanceTo(new(9,2.7f))<.0001f,
+        "same material, different start, fractional progress");
+    Check(FreeMotionAtlas.Support(elbow,default,default,8,new(-1,1),out var north)==4 &&
+        north.DistanceTo(new(0,4))<.0001f,"a complete draw at the corner suppresses the first edge");
+
+    var gate=new VortexDefinition("arc",new(8,0),new(8,0),1.6f,new(30,5));
+    var atlas=Make(Array.Empty<IngredientDefinition>(),default,portals:new[]{gate}).World.Motion;
+    var other=Make(Array.Empty<IngredientDefinition>(),default,origin:new(16,0),portals:new[]{gate}).World.Motion;
+    var a=atlas.Field(gate); var b=other.Field(gate);
+    Check(a.CanTeleport && a.FreeCells>1 && a.ReachableCells>=a.FreeCells,
+        "heat/water closure has a recurrent component and a separate flight");
+    Check(a.Patches().Any(p=>a.At(p.point)!=b.At(p.point)) &&
+        a.Patches().All(p=>a.At(p.point)==b.At(gate.EntryCenter*2-p.point)),
+        "moving the base changes the accessible sector and rotates the field");
+    var closedCore=Make(Array.Empty<IngredientDefinition>(),default,portals:new[]{gate},
+        walls:new[]{ZoneShape.Circle(ZoneKind.Excluded,new(8,0),.45f)}).World.Motion;
+    Check(closedCore.Field(gate).At(new(8,0))==VortexAccess.DeadEnd && !closedCore.Field(gate).CanTeleport &&
+        !closedCore.Field(gate).CanLeave(new(8,0)),"entrance graph keeps an excluded hole");
+    Check(closedCore.Trace(new(12,0),null)<4 && atlas.Trace(new(12,0),null)==12,
+        "inward potential stops at the wall");
+    Check(other.Pour(new(12,0),30,2,out float angle).DistanceTo(new(14,0))<1e-5 && Math.Abs(angle+10)<1e-5,
+        "projected water and partial rotation use the actual base");
+    Check(atlas.Closest(new(12,0),new(20,2)).DistanceTo(new(12,0))<1e-6,
+        "no free outward motion");
+    var suffix=new Polyline(new Point2[]{default,new(-14,0),new(-4,0)});
+    Check(a.TrySuffix(suffix,0,0,new(17,0),out var lo,out var hi) && hi>lo && lo>10 &&
+        a.CanLeave(new Point2(17,0)-suffix.End+suffix.AtDistance(.5f*(lo+hi))),
+        "continuous exit interval after discarding a long reverse leg");
+    Check(!a.TrySuffix(suffix,hi,90,new(17,0),out _,out _),
+        "the cursor and the rotated paid tail remain coupled");
+    var windows=new List<(float x,float y)>();
+    var wave=new Polyline(new Point2[]{default,new(12,0),default,new(12,0)});
+    Check(a.TrySuffix(wave,0,0,new(14,0),out var begin,out var finish,
+        (x,y)=>windows.Add((x,y))) && windows.Count==3 && windows[0].y<windows[1].x &&
+        windows[1].y<windows[2].x && finish>begin,
+        "the same vortex can accept disjoint continuous suffix windows without filling the gaps");
+    Check(atlas.WaterEdges(()=>true)==null,"cancellation does not publish an incomplete fan");
+    Check(typeof(SearchRequest).Assembly.GetTypes().All(t=>t.Name!="RecipeRouteLibrary" && t.Name!="LearnedRouteStore"),
+        "no stored recipe transport in the solver assembly");
+}
+{
+    var normal = new StructureBudget(0);
+    var pairEast = IngredientPathProfile.For(Herb("east",10,0),1);
+    var pairNorth = IngredientPathProfile.For(Herb("north",0,10),1);
+    var delta = new Point2(6.177f,3.24f);
+    var northEnd = pairNorth.EndAtGrind(ReachabilitySearch.Project(pairNorth,delta));
+    var firstGrind = ReachabilitySearch.Project(pairEast,delta - northEnd);
+    Check((pairEast.EndAtGrind(firstGrind) + northEnd).DistanceTo(delta) < .001f &&
+        ReachabilitySearch.Project(pairNorth,new(0,.1f)) < .0001f &&
+        ReachabilitySearch.Project(pairEast,new(11,5)) > .9999f,
+        "inverse placement of a second stroke respects continuous grind and both bounds");
+    var plateau = new StructureBudget(4);
+    var productive = new StructureBudget(4, productive:true);
+    Check(new[]{normal,plateau,productive}.All(x => x.Explore > .5 && x.Explore < x.Rebuild &&
+            x.Rebuild < x.Polish && x.Polish < 1) && plateau.Explore == normal.Explore &&
+            plateau.Rebuild > normal.Rebuild && productive.Explore > plateau.Explore,
+        "expanded rebuild slice on plateaus, retain a productive scout and time for verification");
     Check(CooperativeSearchEngine.CorridorShare(0)==0 &&
         CooperativeSearchEngine.CorridorShare(3)<CooperativeSearchEngine.CorridorShare(8) &&
         CooperativeSearchEngine.CorridorShare(8)<CooperativeSearchEngine.CorridorShare(20) &&
@@ -506,9 +630,6 @@ static SearchRequest Make(IngredientDefinition[] items, Point2 goal, int stock =
         "risky mode can return a surviving crossing below the safety reserve");
     Check(crossingSolver.Search(safe, options).Candidates.Count == 0, "safe mode excludes the same crossing");
     Check(crossingSolver.Search(Cross(1.5f, false), options).Candidates.Count == 0, "risky mode still excludes fatal crossings");
-    var stored = new RecipeRouteLibrary();
-    Check(stored.Remember(risk, crossingRoute!) && stored.Find(risk, 1).Count > 0 && stored.Find(safe, 1).Count == 0,
-        "a previously recorded risky route cannot bypass the active safety filter");
 }
 
 {
@@ -1935,7 +2056,7 @@ var side = new EffectTarget("Water/Side", "Side", "Side", new(3.75f, 2.79f), 0, 
 var mixBase = Make(new[] { east,up }, diagonal.Target.Position, stock:4);
 var compound = new SearchRequest(mixBase.World,mixBase.Snapshot,diagonal.Target,.4f,Polyline.Empty,true,false,"mix",
     compound:new CompoundSpec(new[]{ new EffectGoal(diagonal.Target,3,.4f), new EffectGoal(side,2,.4f) }));
-var multi = new BonusAwareSearch(null).Search(compound, new SearchOptions(.45,workers:2));
+var multi = new BonusAwareSearch().Search(compound, new SearchOptions(.45,workers:2));
 Check(multi.Diagnostics is { GeometryLanes: > 0, HybridLanes:0, GeometryReplays: > 0 } &&
     multi.Diagnostics.GeometryLanes == Math.Min(2, new SearchOptions(workers: 2).Workers),
     "compound planner uses geometric segments");
@@ -2008,6 +2129,21 @@ Check(multi.Candidates.Any(c=>c.Plan.Steps.Count(s=>s.Action==RecipeAction.Colle
         cheaper.Steps.First(s=>s.Action==RecipeAction.Collect).ExpectedRemainingPathLength>2 &&
         RecipeReplay.Run(joint,cheaper,correctFinalPour:false).Success,
         "joint refit solves grinds, intervening pour and paid path crossing a collect");
+    {
+        var delayed = Costed(new RecipeStep[]{
+            new("costly","",1,"",null,queueOnly:true),
+            new("","",0,"",null,RecipeAction.Stir,travelDistance:3.68f,stirToEnd:false)
+        }.Concat(oldJoint.Steps.Skip(1)));
+        var pendingTrace = new List<RecipeStep>();
+        Check(RecipeReplay.Run(joint,delayed,trace:pendingTrace,correctFinalPour:false).Success,
+            "queue and partial stir preserve the original cross-collect fixture");
+        RecipePlan? replacement=null;
+        improve.Refit(Costed(pendingTrace),steps=>{ replacement=Costed(steps);return true; },
+            ()=>false,new SearchDiagnostics(),new ParallelOptions{MaxDegreeOfParallelism=2},()=>false);
+        Check(replacement?.MaterialCost?.Added==3 && replacement.Steps.All(s=>!s.QueueOnly) &&
+            RecipeReplay.Run(joint,replacement,correctFinalPour:false).Success,
+            "replace a consumed queue as a whole, including its intermediate collection");
+    }
     {
         var scene = Make(new[]{Herb("test",4,0)},new(0,3), start:new(28,0));
         var w = scene.World;
@@ -2166,7 +2302,7 @@ Check(multi.Candidates.Any(c=>c.Plan.Steps.Count(s=>s.Action==RecipeAction.Colle
         new EffectGoal(new EffectTarget("Water/e"+x,"e"+x,"e"+x,new(x,0),0,EffectDiscovery.Known),1,.4f))).ToArray();
     var tour = new SearchRequest(row.World,row.Snapshot,row.Target,.4f,Polyline.Empty,true,false,"sweep",
         maxTargetTier:1,compound:new CompoundSpec(goals));
-    var tourEngine = new BonusAwareSearch(routes:null);
+    var tourEngine = new BonusAwareSearch();
     var result = tourEngine.Search(tour,new SearchOptions(.6,maxIngredients:1,workers:2,goldLimit:1));
     var plan = result.Candidates.FirstOrDefault()?.Plan;
     Check(plan != null && result.Diagnostics?.TourDepths?[5] > 0 && plan.IngredientCount==1 &&
@@ -2244,6 +2380,487 @@ Check(multi.Candidates.Any(c=>c.Plan.Steps.Count(s=>s.Action==RecipeAction.Colle
                 stats.ExitOptions>0 && Math.Abs(answer.Steps[0].ExpectedRemainingPathLength!.Value-2)<.02f) &&
             RecipeReplay.Run(ask,answer,correctFinalPour:false).Success,
             "portal with limited stock, pull="+pull+", slide="+slide);
+    }
+    // Neither partial recipe covers all three goals. Reuse the last
+    // transfer of B,C after a cheaper A,B prefix and check the whole pot.
+    foreach (var (stock,ordered) in new[]{(3,false),(2,false),(3,true)})
+    {
+        var pot=Make(new[]{Herb("line",5,0,1),Herb("premium",5,0,1)},new(5.32f,0),stock:stock,tier:1);
+        EffectGoal Goal(string id,int x)=>new(new EffectTarget("Water/"+id,id,id,new(x+.32f,0),0,EffectDiscovery.Known),1,.4f);
+        var joinGoals=new[]{new EffectGoal(pot.Target,1,.4f),Goal("B",10),Goal("C",15)};
+        var request=new SearchRequest(pot.World,pot.Snapshot,pot.Target,.4f,Polyline.Empty,true,false,"join",
+            compound:new CompoundSpec(ordered ? new[]{joinGoals[0],joinGoals[2],joinGoals[1]} : joinGoals,fixedOrder:ordered));
+        var spliceTour=new CompoundPlanner.EffectTour(request,new SearchOptions(1,maxIngredients:3,workers:2),
+            new OrderConstraints(null,false),default,new CompoundPlanner.EffectTour.Cache());
+        var bank=new CompoundPlanner.EffectTour.SpliceBank(spliceTour,joinGoals);
+        TourStop Step(TourStop s,int x)=>new(new(x,0),1,s,new RecipeStep("line","line",1,"",new(x,0)),1);
+        TourStop Collect(TourStop s,string id)=>new(s.At,1,s,new RecipeStep("effect:"+id,id,0,"",s.At,RecipeAction.Collect,amount:1));
+        var root=new TourStop(default,1);
+        bank.Record(Collect(Step(Collect(Step(root,5),"Test"),10),"B"));
+        bank.Record(Collect(Step(Collect(Step(Step(root,5),10),"B"),15),"C"));
+        var flowStats=new SearchDiagnostics();
+        RecipePlan? mergedPlan=null;
+        bank.Search(spliceTour,new ParallelOptions{MaxDegreeOfParallelism=2},()=>false,()=>false,()=>3.1,
+            s=>{ mergedPlan=new RecipePlan(1,request.Target.Id,s,"",1);return true; },flowStats);
+        Check(flowStats.SpliceTrials>0 && (stock<3 || ordered ? mergedPlan==null :
+            mergedPlan?.IngredientCount==3 && flowStats.SpliceWins==1 && RecipeReplay.Run(request,mergedPlan,correctFinalPour:false).Success),
+            "cross-order suffix requires compatible goals and total stock "+stock+"/"+ordered+" trials="+flowStats.SpliceTrials+" replays="+flowStats.SpliceReplays);
+        if (!ordered)
+        {
+            var race=new CompoundPlanner.EffectTour.Competition();
+            var actual=Collect(Step(Collect(Step(root,5),"Test"),10),"B");
+            int abc=spliceTour.OrderKey(joinGoals);
+            int bac=spliceTour.OrderKey(new[]{joinGoals[1],joinGoals[0],joinGoals[2]});
+            var complete=Collect(Step(actual,15),"C");
+            spliceTour.ShareArrival(race,complete);
+            Check(race.Prefixes[abc][0]==complete && race.Observed[(2,4)][0].From==actual &&
+                race.Observed[(2,4)][0].Price==1 && race.Legs.Count==0,
+                "a screened worker shares its actual order and only charges the final edge");
+            Check(abc!=bac && !race.Prefixes.ContainsKey(bac),"equal masks and last effects do not merge order-specific arrivals");
+            var donorOrigin=Collect(new TourStop(new(10,0),1),"B");
+            var isolated=Collect(Step(donorOrigin,15),"C");
+            spliceTour.ShareArrival(race,Collect(Step(new TourStop(new(10,0),1,null,donorOrigin.Step),15),"C"));
+            Check(race.Prefixes.Count==1,"a marked synthetic boundary never becomes a screened route");
+            Check(race.Add((2,4),donorOrigin,isolated) && !race.Add((2,4),donorOrigin,isolated) &&
+                race.Legs[(2,4)][0].Steps.Length==2 && race.Legs[(2,4)][0].Price==1 && !race.Legs.ContainsKey((4,2)),
+                "independent transfer excludes the hypothetical start and is directional");
+            var cuts=new CompoundPlanner.EffectTour.SpliceBank(spliceTour,joinGoals);
+            cuts.RecordTransfer(2,4,donorOrigin,isolated);
+            var tally=new SearchDiagnostics();
+            void SearchTransfer()=>cuts.Search(spliceTour,new ParallelOptions{MaxDegreeOfParallelism=1},
+                ()=>false,()=>false,()=>3.1,s=>s.Count(a=>a.Action==RecipeAction.Ingredient)==3,tally);
+            SearchTransfer();
+            Check(tally.SpliceTrials==0,"a detached transfer cannot provide a free prefix");
+            cuts.Record(actual);
+            SearchTransfer();
+            Check(tally.SpliceTrials>0 && tally.SpliceWins==(stock>=3?1:0),"a reused transfer pays for the real route and stock");
+
+            // Neither the detached crossing nor the back reaches the first
+            // goal from the brew. Only a real prefix can connect all three.
+            var gate=new VortexDefinition("gap",new(10,0),new(10,0),.45f,new(20,0),
+                new Polyline(new Point2[]{default,new(10,0)}));
+            var map=Make(new[]{Herb("line",5,0,1)},new(5.32f,0),stock:stock+1,tier:1,portals:new[]{gate});
+            var order=new[]{new EffectGoal(map.Target,1,.4f),Goal("B",25),Goal("C",30)};
+            var q=new SearchRequest(map.World,map.Snapshot,map.Target,.4f,Polyline.Empty,true,false,"gap",
+                allowVortex:true,compound:new CompoundSpec(order));
+            var test=new CompoundPlanner.EffectTour(q,new SearchOptions(1,maxIngredients:4,workers:1),
+                new OrderConstraints(null,false),default,new CompoundPlanner.EffectTour.Cache());
+            var bank2=new CompoundPlanner.EffectTour.SpliceBank(test,order);
+            TourStop Exit(TourStop p)=>new(new(20,0),1,p,new RecipeStep("vortex:gap","",0,"",new(20,0),
+                RecipeAction.Vortex,targetHeat:.8f));
+            var counter=new SearchDiagnostics();
+            bank2.RecordBridge(Exit(Step(Collect(new TourStop(new(5,0),1),"Test"),10)));
+            bank2.Record(Collect(Step(Collect(Step(Exit(root),25),"B"),30),"C"));
+            void TryBridge()=>bank2.Search(test,new ParallelOptions{MaxDegreeOfParallelism=1},
+                ()=>false,()=>false,()=>4.1,s=>s.Count(a=>a.Action==RecipeAction.Ingredient)==4,counter);
+            TryBridge();
+            Check(counter.SpliceBridgeTrials==0,"a detached crossing cannot replace the approach");
+            bank2.Record(Collect(Step(root,5),"Test"));
+            TryBridge();
+            Check(counter.SpliceBridgeTrials==1 && counter.SpliceBridgeWins==(stock>=3?1:0),
+                "a movement-only vortex bridge checks real stock across both junctions "+stock+" "+
+                counter.SpliceBridgeTrials+"/"+counter.SpliceBridgeWins);
+        }
+        // No two fragments meet the ceiling. The middle must be borrowed
+        // from an otherwise too expensive prefix, then followed by B to C.
+        if (stock==3 && !ordered)
+        {
+            var three=new CompoundPlanner.EffectTour.SpliceBank(spliceTour,joinGoals);
+            var premium=new TourStop(new(5,0),1,root,new RecipeStep("premium","",1,"",new(5,0)),2);
+            three.Record(Collect(Step(root,5),"Test"));
+            three.Record(Collect(Step(Collect(premium,"Test"),10),"B"));
+            three.Record(Collect(Step(Collect(Step(Step(root,5),10),"B"),15),"C"));
+            var measured=new SearchDiagnostics();
+            three.Search(spliceTour,new ParallelOptions{MaxDegreeOfParallelism=2},()=>false,()=>false,()=>3.1,
+                s=>s.All(action=>action.IngredientId!="premium"),measured);
+            Check(measured.SpliceTripleWins==1 && measured.SpliceWins==1,"bridge three partial routes below a shared cost ceiling");
+        }
+    }
+    // Two gate entries have equal remaining length. Only the
+    // incoming paid stroke may be used after the cut.
+    foreach (var bendTail in new[]{false,true})
+    {
+        var tilted=new Point2(1,MathF.Sqrt(3));
+        var pot=Make(new[]{Herb("hook",bendTail ? 5 : 6,bendTail ? tilted.Y : 0,1,
+            native:bendTail ? new Point2[]{default,new(4,0),new(5,tilted.Y)} : null)},new(32,10),portals:new[]{carryPortal});
+        var joinGoals=new[]{new EffectGoal(pot.Target,3,.4f)};
+        var request=new SearchRequest(pot.World,pot.Snapshot,pot.Target,.4f,Polyline.Empty,true,false,"jump",
+            allowVortex:true,compound:new CompoundSpec(joinGoals));
+        var spliceTour=new CompoundPlanner.EffectTour(request,new SearchOptions(1,maxIngredients:1,workers:1),
+            new OrderConstraints(null,false),default,new CompoundPlanner.EffectTour.Cache());
+        var bank=new CompoundPlanner.EffectTour.SpliceBank(spliceTour,joinGoals);
+        var exit=carryPortal.ExitCenter;
+        var root=new TourStop(default,1);
+        var paid=new TourStop(new(4,0),1,root,new RecipeStep("hook","hook",1,"",new(4,0),
+            travelDistance:4,stirToEnd:false),1);
+        var jump=new RecipeStep("vortex:"+carryPortal.Id,"",0,"",exit,RecipeAction.Vortex,targetHeat:.45f);
+        TourStop Arrive(bool north,double extra)=>new(exit,1,paid,jump,extra,
+            new Polyline(new Point2[]{default,north ? tilted : new(2,0)}));
+        TourStop End(TourStop s,string id)=>new(s.At,1,s,new RecipeStep("effect:"+id,"",0,"",s.At,RecipeAction.Collect,amount:3));
+        var tip=new Point2(32,10);
+        var donor=new TourStop(tip,1,Arrive(false,4),new RecipeStep("","",0,"",tip,RecipeAction.Stir,travelDistance:2));
+        bank.Record(End(donor,"Test"));
+        bank.Record(Arrive(bendTail,0));
+        var flowStats=new SearchDiagnostics();
+        bank.Search(spliceTour,new ParallelOptions{MaxDegreeOfParallelism=1},()=>false,()=>false,()=>2,s=>true,flowStats);
+        Check(flowStats.SplicePortals==1 && flowStats.SpliceTails==1 && flowStats.SpliceWins==(bendTail ? 0 : 1),
+            "use actual paid tail at the portal even for equal-length strokes "+bendTail+" trials="+flowStats.SpliceTrials+" wins="+flowStats.SpliceWins);
+    }
+    // A clean receiving stroke can follow a partial portal entry only
+    // if the first material can really be shortened to the entrance.
+    foreach (var minimum in new[]{.1f,1f})
+    {
+        var pot=Make(new[]{Herb("along",9,0,minimum),Herb("rise",0,5,1),Herb("short",4,0,1)},
+            new(30,15),portals:new[]{carryPortal});
+        var joinGoals=new[]{new EffectGoal(pot.Target,3,.4f)};
+        var request=new SearchRequest(pot.World,pot.Snapshot,pot.Target,.4f,Polyline.Empty,true,false,"trim",
+            allowVortex:true,compound:new CompoundSpec(joinGoals));
+        var spliceTour=new CompoundPlanner.EffectTour(request,new SearchOptions(1,maxIngredients:2,workers:1),
+            new OrderConstraints(null,false),default,new CompoundPlanner.EffectTour.Cache());
+        var bank=new CompoundPlanner.EffectTour.SpliceBank(spliceTour,joinGoals);
+        var root=new TourStop(default,1);
+        var entry=new Point2(4,0);
+        var jump=new RecipeStep("vortex:"+carryPortal.Id,"",0,"",carryPortal.ExitCenter,RecipeAction.Vortex,targetHeat:.45f);
+        var cut=new TourStop(entry,1,root,new RecipeStep("along","",1,"",entry,travelDistance:4,stirToEnd:false),1);
+        bank.Record(new TourStop(carryPortal.ExitCenter,1,cut,jump,tail:new Polyline(new Point2[]{default,new(5,0)})));
+        var direct=new TourStop(entry,1,root,new RecipeStep("short","",1,"",entry),3);
+        var exit=new TourStop(carryPortal.ExitCenter,1,direct,jump);
+        var finish=new TourStop(pot.Target.Position,1,exit,new RecipeStep("rise","",1,"",pot.Target.Position),2);
+        bank.Record(new TourStop(finish.At,1,finish,new RecipeStep("effect:Test","",0,"",finish.At,RecipeAction.Collect,amount:3)));
+        var flowStats=new SearchDiagnostics();
+        bank.Search(spliceTour,new ParallelOptions{MaxDegreeOfParallelism=1},()=>false,()=>false,()=>4,
+            s=>s.First().StirToEnd && s.First().GrindFraction<1,flowStats);
+        Check(flowStats.SpliceWins==(minimum<1 ? 1 : 0),"trim at portal respects minimum grind "+minimum);
+    }
+    // Queue angles act on prefixes. The second throw starts in map space
+    // even when the first stroke has already been turned.
+    {
+        var ikPot = Make(new[] { Herb("east",6,0), Herb("up",0,5) },new(3,4));
+        var links = ikPot.World.Ingredients.Select((d,i) =>
+            new CompoundPlanner.EffectTour.Material(ikPot.Snapshot.Inventory[i],d)).ToArray();
+        var grind = new[]{1f,1f};
+        var spins = new float[2];
+        var fitted = CompoundPlanner.EffectTour.FitChain(links,grind,spins,new(3,4),0,0,()=>false);
+        Check(fitted.DistanceTo(new(3,4)) < .05f && spins.All(v => v==0) && grind.All(v => v is > 0 and < 1),
+            "joint continuous grind with no salt in inventory");
+        var expected = (new Point2(6,0).Rotate(24)+new Point2(0,5)).Rotate(-72);
+        fitted = CompoundPlanner.EffectTour.FitChain(links,new[]{1f,1f},new[]{24f,-72f},expected,-180,180,()=>false);
+        Check(fitted.DistanceTo(expected)<.0001f,"per-throw rotation then a global turn");
+        var paid=new Point2(3,-2);
+        var continued=expected+paid.Rotate(-48);
+        fitted=CompoundPlanner.EffectTour.FitChain(links,new[]{1f,1f},new[]{24f,-72f},continued,-180,180,()=>false,paid);
+        Check(fitted.DistanceTo(continued)<.0001f,"existing paid geometry turns with every later throw");
+        var rigid = Make(new[]{Herb("r",5,0,1),Herb("s",4,0,1)},new(7,4));
+        var rods = rigid.World.Ingredients.Select((d,i) =>
+            new CompoundPlanner.EffectTour.Material(rigid.Snapshot.Inventory[i],d)).ToArray();
+        var angular = new float[2];
+        var aim = new Point2(9,0).Rotate(18);
+        fitted = CompoundPlanner.EffectTour.FitChain(rods,new[]{1f,1f},angular,aim,0,30,()=>false);
+        Check(angular.All(v => v is >= 0 and <= 30) && fitted.DistanceTo(aim)<.08f,
+            "one-direction joint steering with fixed grinds");
+    }
+    // A short sideways move to a gate beats going straight. Only a
+    // forward traversal can use the free jump. Disabling gates removes it.
+    {
+        var gate = new VortexDefinition("hub",new(0,5),new(0,5),1.1f,new(22,0));
+        var origin = Make(new[]{Herb("a",5,0), Herb("b",0,5), Herb("c",-5,0), Herb("d",0,-5)},
+            new(23,0),portals:new[]{gate},tier:1);
+        var chain = new[]{new EffectGoal(origin.Target,1,.4f),
+            new EffectGoal(new EffectTarget("Water/test2","test2","test2",new(0,5),0,EffectDiscovery.Known),1,.4f)};
+        CompoundPlanner.EffectTour.Corridors? Map(bool allow,bool stop)
+        {
+            var ask = new SearchRequest(origin.World,origin.Snapshot,origin.Target,.4f,Polyline.Empty,true,false,"grid",
+                allowVortex:allow,maxTargetTier:1,compound:new CompoundSpec(chain));
+            var search = new CompoundPlanner.EffectTour(ask,new SearchOptions(3,workers:2),
+                new OrderConstraints(null,false),default,new CompoundPlanner.EffectTour.Cache());
+            return CompoundPlanner.EffectTour.Corridors.Build(search,chain,new ParallelOptions{MaxDegreeOfParallelism=2},()=>stop);
+        }
+        var via = Map(true,false)!;
+        var plain = Map(false,false)!;
+        Check(Map(true,true)==null,"cancelled price map never published");
+        Check(via.Price(0,default)<plain.Price(0,default) &&
+            Math.Abs(via.Through(via.Source(default),0,0)-via.Price(0,default))<.001f,
+            "forward plus reverse cost finds off-axis gate");
+        Check(via.Price(0,new(0,5))<via.Price(1,new(22,0)) &&
+            plain.Price(1,new(0,18)) < plain.Price(1,default),
+            "directional portal and one-way pour discount");
+        Check(via.Aim(0,default,15).DistanceTo(gate.ColliderCenter)<.01f,
+            "approach targets the entrance rather than steering across a jump");
+        Check(plain.Price(1,new(0,55))==0 && plain.Aim(1,new(0,55),15).DistanceTo(new(0,5))<1,
+            "a long, unobstructed inward draw counts as one waypoint on the heatmap");
+    }
+    // Free closure from one portal's fixed exit, along a return ray and
+    // through a second portal. A wall in the middle must break the free link.
+    {
+        var gates=new[]{
+            new VortexDefinition("outer",new(0,6),new(0,6),1.3f,new(23,0)),
+            new VortexDefinition("inner",new(6,0),new(6,0),1.3f,new(0,29))};
+        float Transfer(bool withWall,bool allow)
+        {
+            var herbs=new[]{Herb("e",4,0),Herb("w",-4,0),Herb("n",0,4),Herb("s",0,-4)};
+            var walls=withWall?new[]{ZoneShape.Circle(ZoneKind.Excluded,new(14,0),1.6f)}:null;
+            var origin=Make(herbs,new(0,29),walls:walls,portals:gates,tier:1);
+            var chain=new[]{new EffectGoal(origin.Target,1,.4f),
+                new EffectGoal(new EffectTarget("Water/other","other","other",new(6,0),0,EffectDiscovery.Known),1,.4f)};
+            var ask=new SearchRequest(origin.World,origin.Snapshot,origin.Target,.4f,Polyline.Empty,true,false,"fan",
+                allowVortex:allow,maxTargetTier:1,compound:new CompoundSpec(chain));
+            var tour=new CompoundPlanner.EffectTour(ask,new SearchOptions(3,workers:2),
+                new OrderConstraints(null,false),default,new CompoundPlanner.EffectTour.Cache());
+            var field=CompoundPlanner.EffectTour.Corridors.Build(tour,chain,new ParallelOptions{MaxDegreeOfParallelism=2},()=>false)!;
+            return field.Price(0,new(0,6));
+        }
+        Check(Transfer(false,true)==0,"free closure composes two directed flights and an intervening draw");
+        Check(Transfer(true,true)>0,"blocked return ray cannot silently cross an excluded wall");
+        Check(Transfer(false,false)>0,"no gate edges in the water-only field");
+    }
+    // Two paths have the same end and length but opposite lateral bends.
+    // They can touch different gates. An empty state cannot evict either one.
+    {
+        var paidPool=new CompoundPlanner.EffectTour.CarryPool(new(10,0),p=>p.DistanceTo(new(10,0)),3);
+        var left=new Polyline(new Point2[]{default,new(2,3),new(4,0)});
+        var right=new Polyline(new Point2[]{default,new(2,-3),new(4,0)});
+        paidPool.Remember(new TourStop(default,1,tail:left,price:4));
+        paidPool.Remember(new TourStop(default,1,tail:right,price:5));
+        paidPool.Remember(new TourStop(default,1,tail:left,price:3));
+        paidPool.Remember(new TourStop(default,1));
+        Check(paidPool.Count==2 && paidPool.Take(1)?.Cost==3 && paidPool.Take(1)?.Tail==right && paidPool.Count==0,
+            "paid curve diversity and cheaper duplicate replacement");
+        var prefixes=new List<TourStop>{new(default,1,price:2),new(default,1,price:3)};
+        CompoundPlanner.EffectTour.KeepPrefix(prefixes,new(default,1,tail:left,price:4),2);
+        Check(prefixes.Count==2 && prefixes[0].Cost==2 && prefixes[1].Tail==left,
+            "screened handoff protects one paid curve without losing the cheapest empty state");
+        Check(CompoundPlanner.EffectTour.CoursePull(new(4,3),default,new(1,3),new(1,0))==0 &&
+            CompoundPlanner.EffectTour.CoursePull(new(4,3),default,new(1,3),new(4,3))==0,
+            "parallel and already aligned curves do not create water cycles");
+    }
+    // Each throw adds a lateral offset. A homeward correction between
+    // successive cuts keeps x constant. All six throws are paid up front.
+    {
+        float y=20;
+        for (int i=0;i<6;i++) y=(y-1)*10/11;
+        foreach (var (stock,wall) in new[]{(6,false),(5,false),(6,true)})
+        {
+            var pot=Make(new[]{Herb("diagonal",1,-1,1)},new(10,y),stock:stock,start:new(10,20),
+                settings:new PhysicsSettings(.04f,default,strong:-1),
+                walls:wall ? new[]{ZoneShape.Circle(ZoneKind.Strong,new(10,13),3)} : null);
+            var chain=new[]{new EffectGoal(pot.Target,3,.4f)};
+            var ask=new SearchRequest(pot.World,pot.Snapshot,pot.Target,.4f,Polyline.Empty,true,false,"guide",
+                allowVortex:false,compound:new CompoundSpec(chain));
+            var cache=new CompoundPlanner.EffectTour.Cache();
+            var search=new CompoundPlanner.EffectTour(ask,new SearchOptions(.25,maxIngredients:6,workers:1),
+                new OrderConstraints(null,false),default,cache);
+            var para=new ParallelOptions{MaxDegreeOfParallelism=1};
+            cache.Prices=CompoundPlanner.EffectTour.Corridors.Build(search,chain,para,()=>false);
+            RecipePlan? found=null;
+            int ticks=0;
+            search.Run(new List<EffectGoal[]>{chain},0,para,()=>found!=null || ++ticks>5500,()=>6,
+                steps=>{
+                    if (steps.Length<6 || !steps.Take(6).All(a=>a.QueueOnly) ||
+                        steps.Count(a=>a.Action==RecipeAction.Pour)<6) return false;
+                    found=new RecipePlan(1,ask.Target.Id,steps,"",3);
+                    return true;
+                },new SearchDiagnostics());
+            var totals=cache.Chains.Snapshot();
+            Check(stock==5 || wall ? found==null : found?.IngredientCount==6 && totals["LongQueue"]>0 &&
+                totals["Guided"]>0 && RecipeReplay.Run(ask,found,correctFinalPour:false).Success,
+                $"guided long queue honors stock={stock}, wall={wall} and replays; proposals={totals["LongQueue"]} guided={totals["Guided"]}");
+        }
+    }
+    // The first effect is mid-stroke. Allow the second throw immediately
+    // after collection while the paid horizontal segment is still present.
+    {
+        var pot=Make(new[]{Herb("to-east",5,0,1),Herb("to-north",0,4,1)},new(2,0));
+        var upper=new EffectTarget("Water/Bend","Bend","Bend",new(5,4),0,EffectDiscovery.Known);
+        var chain=new[]{new EffectGoal(pot.Target,3,.4f),new EffectGoal(upper,2,.4f)};
+        var ask=new SearchRequest(pot.World,pot.Snapshot,pot.Target,.4f,Polyline.Empty,true,false,"handoff",
+            allowVortex:false,compound:new CompoundSpec(chain,fixedOrder:true));
+        var cache=new CompoundPlanner.EffectTour.Cache();
+        var search=new CompoundPlanner.EffectTour(ask,new SearchOptions(.25,maxIngredients:2,workers:1),
+            new OrderConstraints(null,false),default,cache);
+        RecipePlan? found=null;
+        int ticks=0;
+        search.Run(new List<EffectGoal[]>{chain},0,new ParallelOptions{MaxDegreeOfParallelism=1},
+            ()=>found!=null || ++ticks>4000,()=>3,steps=>{
+                int i=Array.FindIndex(steps,s=>s.Action==RecipeAction.Collect);
+                if (i<0 || i+1>=steps.Length || !steps[i+1].QueueOnly || steps[i].ExpectedRemainingPathLength is not > 2)
+                    return false;
+                found=new RecipePlan(1,ask.Target.Id,steps,"",3);
+                return true;
+            },new SearchDiagnostics());
+        var totals=cache.Chains.Snapshot();
+        Check(found?.IngredientCount==2 && totals["Extended"]>0 &&
+            RecipeReplay.Run(ask,found,correctFinalPour:false).Success &&
+            new MaterialCostLedger(ask.Snapshot).Estimate(found.Steps).Added==3,
+            $"append across collection without charging twice; extended={totals["Extended"]}, accepted={totals["Accepted"]}");
+    }
+    // Accept only a real two-throw queue. A numerical endpoint or a
+    // conventional throw-stir-throw route cannot satisfy this check.
+    {
+        var pot = Make(new[]{Herb("across",6,0,1),Herb("rise",0,5,1)},new(6,5));
+        var chain = new[]{new EffectGoal(pot.Target,3,.4f)};
+        var ask = new SearchRequest(pot.World,pot.Snapshot,pot.Target,.4f,Polyline.Empty,true,false,"queued",
+            allowVortex:false,compound:new CompoundSpec(chain));
+        var cache = new CompoundPlanner.EffectTour.Cache();
+        var search = new CompoundPlanner.EffectTour(ask,new SearchOptions(.25,maxIngredients:2,workers:1),
+            new OrderConstraints(null,false),default,cache);
+        var para = new ParallelOptions{MaxDegreeOfParallelism=1};
+        cache.Prices = CompoundPlanner.EffectTour.Corridors.Build(search,chain,para,()=>false);
+        var stats = new SearchDiagnostics();
+        RecipePlan? found = null;
+        int ticks = 0;
+        search.Run(new List<EffectGoal[]>{chain},0,para,()=>found!=null || ++ticks>2500,()=>3,
+            s=>{
+                if (s.Count(step=>step.QueueOnly)!=2) return false;
+                found=new RecipePlan(1,ask.Target.Id,s,"",3);
+                return true;
+            },stats);
+        Check(stats.CorridorLinks>0 && found?.IngredientCount==2 &&
+            RecipeReplay.Run(ask,found,correctFinalPour:false).Success,"guided preloaded chain survives full replay");
+        var flow=cache.Chains.Snapshot();
+        Check(flow["Built"]==stats.CorridorLinks && flow["Hit"]>=flow["Kept"] &&
+            flow["Kept"]>=flow["Complete"] && flow["Complete"]>=flow["Tried"] &&
+            flow["Tried"]>=flow["Replayed"] && flow["Replayed"]>=flow["Accepted"] &&
+            flow["Accepted"]==1 && flow["SaltBuilt"]==0,
+            "count each accepted preloaded chain once across all of its descendants");
+        var materials=pot.World.Ingredients.Select((d,i)=>
+            new CompoundPlanner.EffectTour.Material(pot.Snapshot.Inventory[i],d)).ToArray();
+        var pairTable=CompoundPlanner.EffectTour.PairIndex.Build(materials,()=>false)!;
+        Check(pairTable.Buckets[(6,5)].Count==2 && pairTable.Buckets[(6,5)].All(x=>x.Price==3) &&
+            !pairTable.Buckets.ContainsKey((12,0)) && !pairTable.Buckets.ContainsKey((0,10)) &&
+            CompoundPlanner.EffectTour.PairIndex.Build(materials,()=>true)==null,
+            "price both orders, respect single-copy stock and abandon interrupted pair builds");
+        var counts=new CompoundPlanner.EffectTour.ChainCounts();
+        var firstLink=new CompoundPlanner.EffectTour.ChainTrace(counts,null,false,2);
+        var laterLink=new CompoundPlanner.EffectTour.ChainTrace(counts,firstLink,true,4);
+        Parallel.For(0,64,_=>laterLink.Mark(CompoundPlanner.EffectTour.Stage.Hit));
+        var sums=counts.Snapshot();
+        Check(sums["Built"]==2 && sums["Hit"]==2 && sums["SaltHit"]==1,
+            "shared history receives one milestone despite parallel reuse");
+    }
+    // A longer prefix must compete independently from short combinations,
+    // retain its real tail and get only a bounded number of restart slots.
+    {
+        var pot=Make(new[]{Herb("paid",1,0,1)},new(5,0),stock:5);
+        var paidGoals=new[]{new EffectGoal(pot.Target,3,.4f)};
+        var ask=new SearchRequest(pot.World,pot.Snapshot,pot.Target,.4f,Polyline.Empty,true,false,"protected",
+            allowVortex:false,compound:new CompoundSpec(paidGoals,fixedOrder:true));
+        var bank=new CompoundPlanner.EffectTour.LongChainBank();
+        var cache=new CompoundPlanner.EffectTour.Cache{LongPaths=bank};
+        var shortLink=new CompoundPlanner.EffectTour.ChainTrace(cache.Chains,null,false,6,2);
+        var longLink=new CompoundPlanner.EffectTour.ChainTrace(cache.Chains,null,false,5,5);
+        var shortStop=new TourStop(default,1){Trace=shortLink};
+        bank.Save(new CompoundPlanner.EffectTour.Checkpoint(shortStop,paidGoals,0,1));
+        Check(bank.Count==0,"a high total ingredient count does not qualify as a long queue");
+        var start=new TourStop(default,1);
+        var queueStep=new RecipeStep("paid","",1,"",default(Point2),queueOnly:true);
+        for (int i=1;i<=5;i++)
+            start=new TourStop(default,1,start,queueStep,1,new Polyline(new Point2[]{default,new(i,0)}));
+        start.Trace=longLink;
+        var paidPrefix=new CompoundPlanner.EffectTour.Checkpoint(start,paidGoals,0,6);
+        bank.Save(paidPrefix);
+        bank.Save(paidPrefix);
+        Check(bank.Count==1 && bank.Take(3).Single().State==start && bank.Take(3).Single().State.Tail!.Length==5 &&
+            bank.Count==0,"bounded independent restarts retain the exact paid prefix");
+        var lateSlot=new CompoundPlanner.EffectTour.Checkpoint(start,paidGoals,0,6);
+        bank.Save(lateSlot);
+        bank.Defer(bank.Take(3).Single());
+        Check(lateSlot.Visits==0 && bank.Take(3).Single().Visits==1,
+            "the slice deadline cannot spend an unstarted continuation");
+        bank.Defer(bank.Take(3).Single());
+        Check(lateSlot.Visits==1 && bank.Take(3).Single().Visits==2 && bank.Count==0,
+            "the second reserved attempt also survives a missed batch");
+        var suffixGoals=new[]{new EffectGoal(pot.Target,1,.4f)}.Concat(new[]{6,8,13}.Select(x =>
+            new EffectGoal(new EffectTarget("Water/a"+x,"a"+x,"a"+x,new(x,0),0,EffectDiscovery.Known),1,.4f))).ToArray();
+        var keepPrefix=new CompoundPlanner.EffectTour.Checkpoint(start,suffixGoals,1,0){Visits=2};
+        var alternativesPaid=new List<EffectGoal[]>{
+            new[]{suffixGoals[1],suffixGoals[0],suffixGoals[2],suffixGoals[3]},
+            new[]{suffixGoals[0],suffixGoals[3],suffixGoals[1],suffixGoals[2]},
+            new[]{suffixGoals[0],suffixGoals[2],suffixGoals[3],suffixGoals[1]}};
+        foreach (bool fixedPaid in new[]{false,true})
+        {
+            var requestPaid=new SearchRequest(pot.World,pot.Snapshot,pot.Target,.4f,Polyline.Empty,true,false,"suffix",
+                allowVortex:false,compound:new CompoundSpec(suffixGoals,fixedOrder:fixedPaid));
+            var priceTour=new CompoundPlanner.EffectTour(requestPaid,new SearchOptions(1,workers:1),
+                new OrderConstraints(null,false),default,cache);
+            Check(priceTour.ContinuationOrder(keepPrefix,alternativesPaid)==(fixedPaid?suffixGoals:alternativesPaid[2]),
+                "only free orders can reprice the uncollected suffix using the remaining paid path");
+        }
+        var end=new Point2(5,0);
+        var stir=new RecipeStep("","",0,"",end,RecipeAction.Stir,travelDistance:5);
+        var moved=new TourStop(end,1,start,stir);
+        var finish=new TourStop(end,1,moved,new RecipeStep("effect:Test","",0,"",end,RecipeAction.Collect,amount:3));
+        Check(CompoundPlanner.EffectTour.HasLongQueue(finish.Steps()) &&
+            !CompoundPlanner.EffectTour.HasLongQueue(new[]{queueStep,queueStep,stir,queueStep,queueStep,queueStep}),
+            "separate short queues do not inherit long status after splicing");
+        var dropped=new CompoundPlanner.EffectTour.ChainTrace(cache.Chains,longLink,false,7,2);
+        dropped.Mark(CompoundPlanner.EffectTour.Stage.Complete);
+        Check(dropped.HasLong && cache.Chains.Snapshot()["LongOnlyComplete"]==1,
+            "a long ancestor is counted once when its continuation completes");
+        foreach (int limit in new[]{4,5})
+        {
+            var paidTour=new CompoundPlanner.EffectTour(ask,new SearchOptions(1,maxIngredients:5,workers:1,goldLimit:limit),
+                new OrderConstraints(null,false),default,cache);
+            bank.Complete(finish,3);
+            int submissions=0;
+            paidTour.RefineLong(1,new ParallelOptions{MaxDegreeOfParallelism=1},new SearchDiagnostics(),
+                ()=>false,()=>false,steps=>{submissions++; return false;},()=>3);
+            Check(limit==4 ? bank.Draft==null && submissions==0 :
+                bank.Draft?.MaterialCost?.Added==5 && submissions==1 &&
+                cache.Chains.Snapshot()["LongOnlyDeferredReplay"]==1 && cache.Chains.Snapshot()["LongOnlyAccepted"]==0,
+                "allow a nominal challenger above the incumbent but never exceed the explicit gold limit or claim acceptance");
+        }
+    }
+    // The paid stroke goes too far east. Spend the surplus in the gate by
+    // repeatedly pulling and stirring, then teleport with its north leg.
+    {
+        var gate = new VortexDefinition("loop",new(12,0),new(12,0),1.5f,new(30,0),
+            new Polyline(new Point2[]{default,new(18,0)}));
+        var hookHerb = Herb("bent",6,10,1,native:new Point2[]{default,new(6,0),new(6,10)});
+        var pot = Make(new[]{hookHerb},new(30,10),start:new(10,0),portals:new[]{gate});
+        var chain = new[]{new EffectGoal(pot.Target,3,.4f)};
+        var ask = new SearchRequest(pot.World,pot.Snapshot,pot.Target,.4f,Polyline.Empty,true,false,"rim",
+            allowVortex:true,compound:new CompoundSpec(chain));
+        var cache = new CompoundPlanner.EffectTour.Cache();
+        var search = new CompoundPlanner.EffectTour(ask,new SearchOptions(.25,maxIngredients:1,workers:1),
+            new OrderConstraints(null,false),default,cache);
+        var para = new ParallelOptions{MaxDegreeOfParallelism=1};
+        cache.Prices=CompoundPlanner.EffectTour.Corridors.Build(search,chain,para,()=>false);
+        var stats = new SearchDiagnostics();
+        RecipePlan? found = null;
+        int ticks=0;
+        search.Run(new List<EffectGoal[]>{chain},0,para,()=>found!=null || ++ticks>2500,()=>1,
+            s=>{found=new RecipePlan(1,ask.Target.Id,s,"",3);return true;},stats);
+        Check(stats.TailCycles>1 && found?.IngredientCount==1 &&
+            found.Steps.Count(s=>s.Action==RecipeAction.Pour)>1 &&
+            found.Steps.Any(s=>s.Action==RecipeAction.Vortex && s.ExpectedRemainingPathLength>9) &&
+            RecipeReplay.Run(ask,found,correctFinalPour:false).Success,"spend surplus in a gate, preserve the remaining paid path");
+    }
+    // One copy of each plant. The first must stop between the standard
+    // grind samples so the paid vertical stroke can collect all four effects.
+    {
+        const float x = 6.177f;
+        var pot = Make(new[]{Herb("across",10,0),Herb("up",0,10)},new(x,5.5f),tier:1);
+        var chain = new[]{new EffectGoal(pot.Target,1,.4f)}.Concat(new[]{7,8,9}.Select(y =>
+            new EffectGoal(new EffectTarget("Water/y"+y,"y"+y,"y"+y,new(x,y),0,EffectDiscovery.Known),1,.4f))).ToArray();
+        var ask = new SearchRequest(pot.World,pot.Snapshot,pot.Target,.4f,Polyline.Empty,true,false,"pair",
+            maxTargetTier:1,compound:new CompoundSpec(chain,fixedOrder:true));
+        foreach (int cap in new[]{1,2})
+        {
+            var pairTour = new CompoundPlanner.EffectTour(ask,new SearchOptions(.25,maxIngredients:cap,workers:1),
+                new OrderConstraints(null,false),default,new CompoundPlanner.EffectTour.Cache());
+            var diagnostics = new SearchDiagnostics();
+            int ticks = 0;
+            RecipePlan? found = null;
+            pairTour.Run(new List<EffectGoal[]>{chain},0,new ParallelOptions{MaxDegreeOfParallelism=1},
+                ()=>found!=null || ++ticks>1500,()=>3,
+                s=>{found=new RecipePlan(1,ask.Target.Id,s,"",1);return true;},diagnostics);
+            Check(cap == 1 ? found == null && diagnostics.PairProbes == 0 :
+                diagnostics.PairProbes > 0 && found?.IngredientCount == 2 &&
+                found.Steps.Where(s => s.Action==RecipeAction.Ingredient).Select(s => s.IngredientId)
+                    .SequenceEqual(new[]{"across","up"}) &&
+                RecipeReplay.Run(ask,found,correctFinalPour:false).Success,
+                "continuous two-ingredient approach respects stock, cap and tail, cap="+cap);
+        }
     }
     // One plant is stirred partway, pulled radially into a portal, then
     // consumed over four ordered effects. No second ingredient is available.
@@ -2698,36 +3315,9 @@ using (var cancelled = new CancellationTokenSource())
     try { new CooperativeSearchEngine().Search(route,cancellation:cancelled.Token); Check(false,"ignored cancellation"); }
     catch (OperationCanceledException) { passed++; }
 }
-var library = new RecipeRouteLibrary();
-Check(library.Remember(diagonal,hit), "seed a verified reusable route");
-{
-    // Stored labels may belong to a different language. Reuse the same
-    // library across requests to catch accidental edits to cached routes.
-    var foreign = Make(new[] { Herb("Waterbloom", 4, 0) }, new(2, 0), rotation:20, salt:20);
-    var catalog = new RecipeRouteLibrary();
-    Check(catalog.Remember(foreign, Probe(foreign)!), "seed a route with an ingredient and a salt");
-    var source = foreign.Snapshot;
-    var inventory = source.Inventory.Select(i => new InventoryEntry(i.Id, i.IsIngredient ? "水之花" : "月盐",
-        i.Category, i.Count, i.IsIngredient, i.BasePrice, i.RarityWeight, i.PriceKnown));
-    var translated = new GameSnapshot(source.Sequence, source.Availability, "", source.BaseId, source.BaseName,
-        source.Order, source.Brew, inventory, source.Targets);
-    var localized = new SearchRequest(foreign.World, translated, foreign.Target, foreign.ContactRadius,
-        Polyline.Empty, true, false, "translated");
-    var goal = new EffectGoal(foreign.Target, 3, foreign.ContactRadius);
-    var template = catalog.CompoundTemplates(localized, goal, 8, () => false).First();
-    Check(template.Any(s => s.IngredientId == "Waterbloom" && s.Name == "水之花") &&
-        template.Any(s => s.IngredientId == "Moon" && s.Name == "月盐" && s.Amount == 20),
-        "compound templates use current inventory names for ingredients and salts");
-    var cuts = catalog.CompoundTemplates(localized, new EffectGoal(foreign.Target, 1, foreign.ContactRadius),
-        8, () => false).ToArray();
-    Check(cuts.Length > 0 && cuts.All(c => c.First(s => s.Action == RecipeAction.Ingredient).Name == "水之花"),
-        "a lower-tier cut keeps the localized name");
-    Check(catalog.CompoundTemplates(foreign, goal, 8, () => false).First()
-        .Any(s => s.IngredientId == "Waterbloom" && s.Name == "Waterbloom"), "keep catalog labels request-local");
-}
-var cached = new CooperativeSearchEngine(library).Search(diagonal,new SearchOptions(.5,workers:2));
-Check(cached.Diagnostics is { GeometrySolved:true, HybridLanes:0, ImprovementProbes:0 } &&
-    cached.Candidates.Any(c=>RecipeReplay.Run(diagonal,c.Plan).Success), "cache hit keeps geometry and avoids legacy optimizer");
+var coldAgain = new CooperativeSearchEngine().Search(diagonal,new SearchOptions(.5,workers:2));
+Check(coldAgain.Diagnostics is { GeometrySolved:true, HybridLanes:0 } &&
+    coldAgain.Candidates.Any(c=>RecipeReplay.Run(diagonal,c.Plan).Success), "fresh geometry search succeeds without a stored route");
 var checkpoint = new ReachabilitySearch.Frontier(new ReachabilitySearch.Inputs(),0,1);
 var interrupted = new SearchDiagnostics();
 var rules = new OrderConstraints(null,false);
