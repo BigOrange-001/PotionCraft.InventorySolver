@@ -56,6 +56,7 @@ internal sealed partial class SolverController : IDisposable
         _session.Cancel(); _published = null; _preview = null; _panel = panel; _round = 0; _preparing = "";
         if (panel == null) return;
         panel.SolveRequested = () => Start(false);
+        panel.ReplayRequested = LoadReplay;
         panel.ContinueRequested = () => Start(true);
         panel.AlternativeRequested = ChoosePlan;
         panel.AutoBrewRequested = ToggleAutoBrew;
@@ -179,16 +180,17 @@ internal sealed partial class SolverController : IDisposable
     }
 
     private bool TryPanelRequest(GameSnapshot snapshot, EffectTarget target, InventoryPanel panel,
-        out SearchRequest? request, out string reason, bool plainRainbowFallback) =>
+        out SearchRequest? request, out string reason, bool plainRainbowFallback, bool replay = false) =>
         _map.TryCreateRequest(snapshot, target, panel.RespectOrder, panel.AllowRotationSalts, panel.AllowVortex,
             out request, out reason, panel.Optimization, panel.SelectedBonuses, panel.MaxTargetTier, panel.CompoundGoals,
-            panel.SafeOnly, panel.AllowMinerals, panel.AllowSaltedRainbowCap, plainRainbowFallback);
+            panel.SafeOnly, replay || panel.AllowMinerals, panel.AllowSaltedRainbowCap, plainRainbowFallback);
 
     private bool Matches(GameSnapshot snapshot, SearchRequest request)
     {
         var target = _panel?.SelectedTarget;
         return target != null &&
-            TryPanelRequest(snapshot, target, _panel!, out var current, out _, request.RainbowCap == RainbowCapMode.Plain) &&
+            TryPanelRequest(snapshot, target, _panel!, out var current, out _, request.RainbowCap == RainbowCapMode.Plain,
+                ReferenceEquals(request, _replayRequest)) &&
             current!.Revision == request.Revision;
     }
     private void Preview(CompletedSearch early)

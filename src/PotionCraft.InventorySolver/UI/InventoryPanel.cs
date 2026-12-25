@@ -239,6 +239,8 @@ internal sealed partial class InventoryPanel : IDisposable
             _timelineTab = _ui.Button(tabs, "Timeline", "行动时间线", () => OpenTab(RecipeTab.Timeline));
             _materialsTab = _ui.Button(tabs, "Materials", "用料清单", () => OpenTab(RecipeTab.Materials));
             _routesTab = _ui.Button(tabs, "Compare", "路线比较", () => OpenTab(RecipeTab.Routes));
+            _replayTab = _ui.Button(tabs, "Replay", "配方回放", () => OpenTab(RecipeTab.Replay));
+            BuildReplayList(steps);
             _steps = _ui.Scroll(steps, "StepList");
             _materials = _ui.Scroll(steps, "MaterialList");
             _choiceBar = _ui.Scroll(steps, "Routes");
@@ -317,6 +319,7 @@ internal sealed partial class InventoryPanel : IDisposable
         if (!visible)
         {
             if (_dropdown != null && _dropdown.IsExpanded) { try { _dropdown.Hide(); } catch { } }
+            if (_replayDropdown != null && _replayDropdown.IsExpanded) _replayDropdown.Hide();
             _interaction.interactable = false; _interaction.blocksRaycasts = false; _waypoints.Hide();
             _aids.Hide();
         }
@@ -332,6 +335,7 @@ internal sealed partial class InventoryPanel : IDisposable
     private void ApplyMode()
     {
         _dropdown.Hide();
+        _replayDropdown.Hide();
         _panel.gameObject.SetActive(_mode.Mode == PanelMode.Full);
         _hud.Root.gameObject.SetActive(_mode.Mode == PanelMode.Compact);
         _bookmark.gameObject.SetActive(_mode.Mode == PanelMode.Bookmark);
@@ -352,7 +356,7 @@ internal sealed partial class InventoryPanel : IDisposable
     public bool HitTest(Vector2 position)
     {
         if (!_root.activeInHierarchy || !_renderBinding.IsReady) return false;
-        if (_mode.Mode == PanelMode.Full && _dropdown.IsExpanded) return true;
+        if (_mode.Mode == PanelMode.Full && (_dropdown.IsExpanded || _replayDropdown.IsExpanded)) return true;
         return RectTransformUtility.RectangleContainsScreenPoint(View(_mode.Mode), position, _renderBinding.EventCamera);
     }
 
@@ -417,6 +421,7 @@ internal sealed partial class InventoryPanel : IDisposable
         var actions = new SolverActionState(ready, calculating, _autoBrewing, _plan != null, active >= 0, HasCheckedSteps,
             _verifiedPreview);
         _actions.Render(actions);
+        _loadReplay.interactable = _snapshot.IsReady && !calculating && !_autoBrewing && _replayDropdown.options.Count > 0;
         _bookmarkExecute.gameObject.SetActive(actions.CanExecute);
         _bookmarkExecuteLabel.text = actions.ExecuteTitle;
         _bookmarkLabel.text = actions.BookmarkTitle(active, _progress.Count, Time.unscaledTime < _noticeUntil ? _bookmarkNotice : "");
@@ -1129,6 +1134,7 @@ internal sealed partial class InventoryPanel : IDisposable
     {
         _aids.Dispose();
         _waypoints.Dispose();
+        if (_replayDropdown != null && _replayDropdown.IsExpanded) _replayDropdown.Hide();
         if (_dropdown != null && _dropdown.gameObject != null && _dropdown.IsExpanded)
         {
             try { _dropdown.Hide(); } catch { }

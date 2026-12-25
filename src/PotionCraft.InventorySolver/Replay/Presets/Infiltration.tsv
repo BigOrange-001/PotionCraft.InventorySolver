@@ -1,0 +1,41 @@
+5效地牢潜入药剂	Water	水基	各Ⅰ级	无盐 · 每种限1份	263.1	0.012210686
+Ingredient	Firebell	0.4117647	-3.6545873	0.8364388	0	4.641123	True	False	False	1	0	0	False	False	火铃铛　研磨 41.1765% · 搅到底
+Ingredient	Fluffbloom	1	-4.972723	5.646574	0	22.090143	False	False	False	1	0	4.122288	False	False	绒之花　研磨 100.0000% · 行进 22.0901
+Vortex	vortex:-4.5650005,12.605	0	-4.5650005	12.605	0	0	True	False	False	1	0.45	4.122288	False	False	漩涡传送
+Stir		0	-3.9868658	16.674864	0	4.122288	True	False	False	1	0	0	False	False	搅拌到底
+Ingredient	WitchMushroom	0.7058824	-0.408473	19.4998	0	5.146692	True	False	False	1	0	0	False	False	巫术蘑菇　研磨 70.5882% · 搅到底
+Ingredient	Tangleweed	1	-0.25298324	19.102367	0	0.4362352	False	False	False	1	0	19.42149	False	False	缠枝草　研磨 100.0000% · 行进 0.4362
+Collect	effect:Swiftness	0	-0.25298324	19.102367	0	0	True	False	False	1	0	19.42149	False	False	收取 加速 Ⅰ
+Stir		0	7.7315264	19.4998	0	19.42149	True	False	False	1	0	0	False	False	搅拌到底
+Ingredient	ThunderThistle	1	11.102207	25.15631	0	12.715061	False	False	False	1	0	0.42175514	False	False	雷蓟　研磨 100.0000% · 行进 12.7151
+VortexArc	vortex:17.419998,19.599998	0	11.943779	27.694717	0	3.0664928	True	False	False	1	0	0.42175514	False	False	漩涡转动 3.0665
+Stir		0	12.273097	27.958206	0	0.42175514	True	False	False	1	0	0	False	False	搅拌到底
+Ingredient	MadMushroom	2.3841858e-07	10.426645	29.80907	0	3.7545218	True	False	False	1	0	0	False	False	疯癫蘑菇　研磨 0.0000% · 搅到底
+Ingredient	Windbloom	0.9299196	10.297354	34.795593	0	6.4087095	True	False	False	1	0	0	False	False	风之花　研磨 92.9920% · 搅到底
+Collect	effect:Invisibility	0	10.297354	34.795593	0	0	True	False	False	1	0	0	False	False	收取 隐形 Ⅰ
+Pour	base:Water	0	9.048677	30.576214	0	4.4002676	False	False	False	1	0	0	False	False	加水 4.4003
+Ingredient	Lifeleaf	1	10.866411	27.295853	0	5.1579456	False	False	False	1	0	2.07677	False	False	生命叶　研磨 100.0000% · 行进 5.1579
+Vortex	vortex:17.419998,19.599998	0	17.419998	19.599998	0	0	True	False	False	1	0.45	2.07677	False	False	漩涡传送
+Stir		0	18.33548	19.057756	0	1.0905752	False	False	False	1	0	0.98619515	False	False	搅拌 1.0906
+Pour	base:Water	0	17.856955	18.56038	0	0.6901947	False	False	False	1	0	0.98619515	False	False	加水 0.6902
+Vortex	vortex:20.97,16.43	0	20.97	16.43	0	0	True	False	False	1	0.45	0.98619515	False	False	漩涡传送
+Stir		0	21.936785	16.552603	0	0.98619515	True	False	False	1	0	0	False	False	搅拌到底
+Ingredient	Mudshroom	1	22.08943	11.033287	0	6.2674284	False	False	False	1	0	6.58452	False	False	泥浆菇　研磨 100.0000% · 行进 6.2674
+Collect	effect:MagicalVision	0	22.08943	11.033287	0	0	True	False	False	1	0	6.58452	False	False	收取 透视 Ⅰ
+Stir		0	21.672142	10.937551	0	0.42989266	False	False	False	1	0	6.1546264	False	False	搅拌 0.4299
+Pour	base:Water	0	19.903854	10.045127	0	1.9807224	False	False	False	1	0	6.1546264	False	False	加水 1.9807
+Stir		0	20.168495	4.5601773	0	6.1546264	True	False	False	1	0	0	False	False	搅拌到底
+Ingredient	Waterbloom	1	20.83335	4.1473665	0	0.82680476	False	False	False	1	0	5.655968	False	False	水之花　研磨 100.0000% · 行进 0.8268
+Collect	effect:Dexterity	0	20.83335	4.1473665	0	0	True	False	False	1	0	5.655968	False	False	收取 灵巧 Ⅰ
+Stir		0	25.348495	4.5601764	0	5.655968	True	False	False	1	0	0	False	False	搅拌到底
+Ingredient	KrakenMushroom	0.30485982	30.550398	6.768091	0	11.044043	True	False	False	1	0	0	False	False	海怪蘑菇　研磨 30.4860% · 搅到底
+Ingredient	LifeCrystal	0.576046	34.939323	3.7963245	0	11.658938	True	False	True	1	0	0	False	False	生命水晶　研磨 57.6046% · 搅到底
+Ingredient	Icefruit	1	40.85932	3.7963238	0	13.509104	True	False	False	1	0	0	False	False	冰果　研磨 100.0000% · 搅到底
+Ingredient	Coldleaf	1	48.97073	2.8417428	0	9.40844	False	False	False	1	0	0.21707654	False	False	寒叶　研磨 100.0000% · 行进 9.4084
+VortexArc	vortex:60.795,2.382499	0	52.10749	4.2346153	0	6.749274	True	False	False	1	0	0.21707654	False	False	漩涡转动 6.7493
+Pour	base:Water	0	50.94916	4.1404815	0	1.1621476	False	False	False	1	0	0.21707654	False	False	加水 1.1621
+Vortex	vortex:60.795,2.382499	0	60.795	2.382499	0	0	True	False	False	1	0.45	0.21707654	False	False	漩涡传送
+Stir		0	60.82359	2.5970793	0	0.21707654	True	False	False	1	0	0	False	False	搅拌到底
+Ingredient	Bloodthorn	0.07857773	60.82359	2.5970793	0	0	True	False	False	1	0	4.413844	False	True	血棘　研磨 7.8578% · 先不搅拌
+Stir		0	58.88753	6.3266788	0	4.413844	True	False	False	1	0	0	False	False	搅拌到底
+Collect	effect:Shrinking	0	58.88753	6.3266788	0	0	True	False	False	1	0	0	False	False	收取 缩小 Ⅰ

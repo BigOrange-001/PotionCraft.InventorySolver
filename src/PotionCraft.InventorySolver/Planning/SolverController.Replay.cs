@@ -1,0 +1,68 @@
+using System;
+using System.Linq;
+using PotionCraftInventorySolver.Core.Planning;
+using PotionCraftInventorySolver.Replay;
+using PotionCraftInventorySolver.Snapshotting;
+
+namespace PotionCraftInventorySolver.Planning;
+
+internal sealed partial class SolverController
+{
+    // Only an explicit replay may use its recorded minerals irrespective of search filters.
+    private SearchRequest? _replayRequest;
+
+    private void LoadReplay(ReplayPreset preset)
+    {
+        var panel = _panel;
+        if (panel == null) return;
+        try
+        {
+            if (AutoBrewActive || _session.IsRunning || _searching)
+                throw new InvalidOperationException("请先停止自动执行或搜索");
+            var snap = _reader.Capture();
+            var brew = snap.Brew;
+            if (!snap.IsReady || snap.BaseId != preset.BaseId || brew == null || brew.UsedComponents.Any(i => i.IsIngredient)
+                || brew.CollectedEffects.Count != 0 || !string.IsNullOrEmpty(brew.MortarIngredientId)
+                || brew.Position.Length > .01f || brew.Motion?.RemainingPathLength > .001f)
+                throw new InvalidOperationException("请准备对应基底的空锅，并清空研钵");
+            var world = _map.World ?? throw new InvalidOperationException("地图正在载入，请稍后再试");
+            var steps = preset.Resolve(exit => world.Map.Vortexes.SingleOrDefault(v => (v.ExitCenter - exit).Length < .05f)?.Id
+                ?? throw new InvalidOperationException("当前地图找不到回放所需的漩涡"));
+            var goals = steps.Where(s => s.Action == RecipeAction.Collect).Select(s =>
+                new EffectGoal(snap.Targets.FirstOrDefault(t => "effect:" + t.EffectId == s.IngredientId)
+                    ?? throw new InvalidOperationException("当前地图缺少 " + s.Name), s.Amount)).ToArray();
+            var missing = steps.Where(s => s.Action is RecipeAction.Ingredient or RecipeAction.Salt)
+                .GroupBy(s => s.IngredientId)
+                .Where(g => snap.Inventory.Where(i => i.Id == g.Key).Sum(i => i.Count) < g.Sum(s => s.Amount))
+                .Select(g => g.First().Name).ToArray();
+            if (missing.Length > 0) throw new InvalidOperationException("缺少 " + string.Join("、", missing));
+            panel.SetSnapshot(snap);
+            panel.SelectReplayGoals(goals);
+            if (!TryPanelRequest(snap, goals[0].Target, panel, out var request, out var reason, false, replay: true) || request == null)
+                throw new InvalidOperationException(reason);
+            var tier = goals[0].Tier;
+            var plan = new RecipePlan(snap.Sequence, request.Target.Id, steps, preset.Title, tier, preset.MinimumHealth,
+                saltGrains: steps.Where(s => s.Action == RecipeAction.Salt).Sum(s => s.Amount),
+                usesVortex: steps.Any(s => s.Action is RecipeAction.Vortex or RecipeAction.VortexArc or RecipeAction.VortexPulse),
+                goalTier: tier, materialCost: new MaterialCostLedger(snap).Estimate(steps));
+            var replay = RecipeReplay.Run(request, plan, correctFinalPour: false);
+            if (!replay.Success || replay.Tier != tier || replay.MinimumHealth < .008f)
+                throw new InvalidOperationException("当前地图回放复核失败 " + replay.Failure);
+            var candidate = new SearchCandidate(plan, replay.Position, replay.Angle, 1f);
+            _choices = PlanAlternative.Select(new[] { candidate }, request.SafeOnly);
+            if (_choices.Count == 0) throw new InvalidOperationException("当前设置未通过回放复核");
+            _published = _replayRequest = request;
+            _preview = null;
+            _publishedTechDetail = preset.Label;
+            _bonusNotice = "回放 · " + preset.Title + " · ";
+            try { ShowChoice(panel, request, 0); }
+            finally { _bonusNotice = ""; }
+            _log($"[Replay] loaded {preset.Title} steps={steps.Length} minimum={replay.MinimumHealth}");
+        }
+        catch (Exception e)
+        {
+            panel.ShowNotice(e.Message);
+            _log("[Replay] " + e);
+        }
+    }
+}

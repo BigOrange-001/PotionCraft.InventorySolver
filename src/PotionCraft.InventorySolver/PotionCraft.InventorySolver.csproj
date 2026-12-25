@@ -1,4 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <EmbeddedResource Include="Replay/Presets/*.tsv" LogicalName="Replay.%(Filename).tsv" />
+  </ItemGroup>
   <PropertyGroup>
     <AssemblyName>PotionCraft.InventorySolver</AssemblyName>
     <RootNamespace>PotionCraftInventorySolver</RootNamespace>
