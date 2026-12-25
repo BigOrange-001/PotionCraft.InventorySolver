@@ -9,9 +9,20 @@ using PotionCraftInventorySolver.Core.Planning;
 using PotionCraftInventorySolver.Integrations;
 using PotionCraftInventorySolver.Planning;
 using PotionCraftInventorySolver.Snapshotting;
+using PotionCraftInventorySolver.Replay;
 
 // Synthetic checkpoint fixtures only. No game process, save or Unity assemblies.
 var passed = 0;
+var infiltration = ReplayPreset.Catalog().Single(p => p.Title == "5效地牢潜入药剂");
+var recorded = infiltration.Resolve(exit => "live/" + exit.X + "/" + exit.Y);
+Check(infiltration.BaseId == "Water" && recorded.Length == 40 && infiltration.Label.Contains("263.1"), "replay metadata");
+Check(recorded.Where(s => s.Action == RecipeAction.Collect).Select(s => s.IngredientId).SequenceEqual(
+    new[] { "effect:Swiftness", "effect:Invisibility", "effect:MagicalVision", "effect:Dexterity", "effect:Shrinking" }), "replay effects");
+Check(recorded.All(s => s.Amount == 1 && s.Action != RecipeAction.Salt) &&
+    recorded.Where(s => s.Action == RecipeAction.Ingredient).GroupBy(s => s.IngredientId).Count(g => g.Count() == 1) == 15, "one each");
+var spins = recorded.Where(s => s.Action is RecipeAction.Vortex or RecipeAction.VortexArc).ToArray();
+Check(spins.Length == 6 && spins.Select(s => s.IngredientId).Distinct().Count() == 4 &&
+    spins.All(s => s.IngredientId.StartsWith("vortex:live/")), "resolve live vortex identifiers");
 void Check(bool ok, string name)
 {
     if (!ok) throw new Exception(name);

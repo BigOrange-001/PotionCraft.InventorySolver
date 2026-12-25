@@ -10,7 +10,7 @@ namespace PotionCraftInventorySolver.UI;
 
 internal sealed partial class InventoryPanel
 {
-    private enum RecipeTab { Timeline, Materials, Routes }
+    private enum RecipeTab { Timeline, Materials, Routes, Replay }
     private readonly Button _timelineTab, _materialsTab, _routesTab;
     private readonly RectTransform _materials, _timeProgress;
     private readonly BudgetSlider _timeSlider, _memorySlider;
@@ -99,6 +99,9 @@ internal sealed partial class InventoryPanel
         _steps.parent.parent.gameObject.SetActive(tab == RecipeTab.Timeline);
         _materials.parent.parent.gameObject.SetActive(tab == RecipeTab.Materials);
         _choiceBar.parent.parent.gameObject.SetActive(tab == RecipeTab.Routes);
+        if (tab != RecipeTab.Replay && _replayDropdown.IsExpanded) _replayDropdown.Hide();
+        _replayList.parent.parent.gameObject.SetActive(tab == RecipeTab.Replay);
+        UguiControls.Select(_replayTab, tab == RecipeTab.Replay);
         UguiControls.Select(_timelineTab, tab == RecipeTab.Timeline);
         UguiControls.Select(_materialsTab, tab == RecipeTab.Materials);
         UguiControls.Select(_routesTab, tab == RecipeTab.Routes);
