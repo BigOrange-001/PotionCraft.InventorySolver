@@ -13,6 +13,7 @@ using PotionCraftInventorySolver.Replay;
 
 // Synthetic checkpoint fixtures only. No game process, save or Unity assemblies.
 var passed = 0;
+RecipeStorageChecks.Run(Check);
 var infiltration = ReplayPreset.Catalog().Single(p => p.Title == "5效地牢潜入药剂");
 var recorded = infiltration.Resolve(exit => "live/" + exit.X + "/" + exit.Y);
 Check(infiltration.BaseId == "Water" && recorded.Length == 40 && infiltration.Label.Contains("263.1"), "replay metadata");

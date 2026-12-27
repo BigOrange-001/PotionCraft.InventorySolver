@@ -128,7 +128,7 @@ public sealed class Plugin : BaseUnityPlugin
         var panelVisible = GameUiState.ShowPanelInCurrentRoom;
         _panel?.SetSceneVisible(panelVisible);
         var toggleKey = _shortcut.Value;
-        if (panelVisible && Application.isFocused && toggleKey is not (Key.None or Key.F8) &&
+        if (panelVisible && _panel?.EditingRecipe != true && Application.isFocused && toggleKey is not (Key.None or Key.F8) &&
             Keyboard.current is { } keyboard && keyboard[toggleKey].wasPressedThisFrame)
         {
             if (_panel != null) _panel.Toggle(); else _startCollapsed = !_startCollapsed;
