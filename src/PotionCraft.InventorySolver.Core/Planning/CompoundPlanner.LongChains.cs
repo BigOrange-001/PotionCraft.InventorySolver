@@ -82,7 +82,8 @@ public static partial class CompoundPlanner
                     best.Visits++;
                     selected.Add(best);
                 }
-                // A different search configuration gets a second chance.
+                // Each shape gets at most two attempts. Reaching a pickup
+                // says little when one pot has more paid path left than another.
                 foreach (var c in selected) if (c.Visits<2) _pending.Add(c);
                 return selected.ToArray();
             }
@@ -91,15 +92,6 @@ public static partial class CompoundPlanner
             {
                 if (unused.Visits==2) _pending.Add(unused);
                 unused.Visits--;
-            }
-
-            // An unconnected edit has already had a local search. Fund a
-            // second global continuation only after it reaches another
-            // effect. Surviving children keep their own independent slots.
-            internal void ObserveRepair(Checkpoint start,int reached,long expanded)
-            {
-                if (start.FromRepair && expanded>0 && reached<=start.Next)
-                    _pending.Remove(start);
             }
         }
 

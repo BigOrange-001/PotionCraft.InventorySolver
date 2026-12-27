@@ -138,12 +138,12 @@ public static partial class CompoundPlanner
             private double _idle;
             private double _best = double.PositiveInfinity;
             internal PaidFront? Pending;
-            internal bool UseQueue;
+            internal bool UseQueue, FromBottle;
             internal double Opportunity;
             internal Trial(Checkpoint start) => Start = start;
 
             // Measure work in typical visits. Only improvements to this
-            // branch's own delivered estimate reset the charge. A promising
+            // branch's own verified bottle reset the charge. A promising
             // but new start never needs to beat a polished pot to earn time.
             internal void Spend(double work) => _idle += work;
             internal void Delivered(double price)
@@ -180,7 +180,48 @@ public static partial class CompoundPlanner
                 trial.Spend(Math.Max(.25,expanded/average));
             }
 
-            internal void Observe(EffectTour tour, Stop end, List<EffectGoal[]> orders, Trial? parent,
+            // Only completed, admitted programs provide the reference bill.
+            // Compare that bill with a restart at each *payment*, including
+            // those before any collection and those with a loaded curve.
+            // A large gap earns an experiment, never a discount or a cut.
+            private readonly List<Trial> _restarts=new();
+            internal void RecordBottle(EffectTour tour,Stop[] route)
+            {
+                var spec=tour._request.Compound!;
+                var order=route.Where(p=>p.Step?.Action==RecipeAction.Collect)
+                    .Select(p=>spec.Find(p.Step!.IngredientId)!).ToArray();
+                if (order.Length!=spec.Goals.Count || order.Any(g=>g==null)) return;
+                var starts=new List<Trial>();
+                for (int i=1;i<route.Length;++i)
+                {
+                    var s=route[i].Step!;
+                    if (s.Action is not (RecipeAction.Salt or RecipeAction.Ingredient)) continue;
+                    var p=route[i-1];
+                    if (p.Collected>=order.Length) break;
+                    double quote=tour.Estimate(order,p,p.Collected)-WeakBranches.Penalty(p);
+                    double opportunity=route[^1].Cost-quote;
+                    if (opportunity<=0) continue;
+                    starts.Add(new Trial(new Checkpoint(p,order,p.Collected,quote))
+                        { Opportunity=opportunity, FromBottle=true });
+                }
+                // Different positions on the same program get independent
+                // chances. Repeated near-duplicates cannot reset their work.
+                var cuts=starts.OrderByDescending(t=>t.Opportunity)
+                    .GroupBy(t=>(t.Start.State.Count/4,GeometryClass(t.Start.State))).Select(g=>g.First());
+                foreach (var t in cuts.Take(6))
+                {
+                    var p=t.Start.State;
+                    bool known=_restarts.Any(r=>r.Start.Next==t.Start.Next &&
+                        r.Start.Order.SequenceEqual(t.Start.Order) && r.Start.State.At.DistanceTo(p.At)<.32f &&
+                        Math.Abs(Simulation.TierRules.DeltaAngle(r.Start.State.Angle,p.Angle))<1 &&
+                        Math.Abs(r.Start.State.Cost-p.Cost)<.01 && SimilarBend(p,r.Start.State) &&
+                        (p.Tail?.End ?? default).DistanceTo(r.Start.State.Tail?.End ?? default)<.3f);
+                    if (!known) _restarts.Insert(0,t);
+                }
+                if (_restarts.Count>48) _restarts.RemoveRange(48,_restarts.Count-48);
+            }
+
+            internal void Observe(EffectTour tour, Stop end, List<EffectGoal[]> orders,
                 SearchDiagnostics stats)
             {
                 if (end.Step?.Action != RecipeAction.Collect) return;
@@ -214,7 +255,8 @@ public static partial class CompoundPlanner
                     if (price<best) { best=price; order=path; }
                 }
                 if (order==null) return;
-                parent?.Delivered(depth+1==order.Length ? end.Cost : best);
+                // Only the caller holding the final replay verdict may credit
+                // a worker. A new pickup and a lower estimate pay no reward.
                 if (gate!=null) Save(gate, gate.Step!.IngredientId);
                 if (previous!=null) Save(previous,previous.Step!.IngredientId);
 
@@ -226,6 +268,7 @@ public static partial class CompoundPlanner
                 {
                     Stop? fork=null,early=null;
                     double waste=0,gap=0;
+                    double after=depth+1==order.Length ? end.Cost : tour.Estimate(order,end,depth+1);
                     for (var p=end.Parent;p?.Parent!=null && p!=previous;p=p.Parent)
                     {
                         if (p.Step!.Action is not (RecipeAction.Ingredient or RecipeAction.Salt)) continue;
@@ -234,7 +277,9 @@ public static partial class CompoundPlanner
                         double quote=tour.Fare(before.At,goal,before.Tail,before.Angle);
                         double regret=p.Cost-before.Cost+tour.Fare(p.At,goal,p.Tail,p.Angle)-quote;
                         if (regret>waste) { waste=regret; fork=before; }
-                        double deficit=end.Cost-before.Cost-quote;
+                        // A queue bought early only looks expensive until
+                        // the unused suffix is allowed to cover later travel.
+                        double deficit=after-tour.Estimate(order,before,depth);
                         if (deficit>gap) { gap=deficit; early=before; }
                     }
                     if (fork!=null) Save(fork,"pay",waste);
@@ -305,10 +350,20 @@ public static partial class CompoundPlanner
                     var choices=ordered.Where(t=>t.Visits<2 && !queue.Contains(t)).Take(12).ToArray();
                     if (choices.Length>0) queue[queue.Length-1]=choices[_wave/3%choices.Length];
                 }
+                if (_wave%3!=1 && _restarts.Count!=0)
+                {
+                    _restarts.RemoveAll(r=>r.Visits>=3 || r.Start.State.Cost>limit+.001 ||
+                        tour._cache.BadStarts?.Contains(r.Start.State.Steps())==true);
+                    var selected=_restarts.OrderBy(t=>t.Priority(unit))
+                        .GroupBy(t=>tour.OrderKey(t.Start.Order)).Select(g=>g.First())
+                        .Take(Math.Max(1,count/4)).ToArray();
+                    if (selected.Length>0)
+                        queue=selected.Concat(queue).Take(count).ToArray();
+                }
                 int n=0;
                 foreach (var trial in queue)
                 {
-                    trial.UseQueue=tour._options.MemoryMiB>=1024 && trial.Visits%4!=2 && n<6 &&
+                    trial.UseQueue=!trial.FromBottle && tour._options.MemoryMiB>=1024 && trial.Visits%4!=2 && n<6 &&
                         tour._cache.Paid.ContainsKey(trial.Start.Order[trial.Start.Next]);
                     if (!trial.UseQueue) continue;
                     ++n;

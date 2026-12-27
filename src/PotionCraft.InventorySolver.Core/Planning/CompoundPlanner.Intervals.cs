@@ -129,6 +129,7 @@ public static partial class CompoundPlanner
             // Called by the normal acceptance gate, never by parallel workers.
             internal void Note(RecipePlan plan)
             {
+                if (plan.Steps.Count>512) return;
                 _fresh.Add(plan);
                 if (_fresh.Count>6) _fresh.RemoveAt(0);
             }
@@ -259,7 +260,13 @@ public static partial class CompoundPlanner
                     if (!finish && (at.Tail!=null && next.Action!=RecipeAction.Vortex ||
                         next.Action is not (RecipeAction.Ingredient or RecipeAction.Vortex or RecipeAction.Collect))) continue;
                     var goal=next.Action==RecipeAction.Collect ? tour._request.Compound!.Find(next.IngredientId) : null;
-                    if (goal!=null && goal.Tier!=1) continue;
+                    // Higher grades have a tighter angle and position test.
+                    // Preserve the donor pose and let replay check the tier.
+                    if (goal!=null && goal.Tier!=1)
+                    {
+                        if (at.Tail!=null && !finish) continue;
+                        goal=null;
+                    }
                     var gate=next.Action==RecipeAction.Vortex ?
                         Array.Find(tour._gates,g=>"vortex:"+g.Id==next.IngredientId) : null;
                     var (arrival,tolerance)=next.Action==RecipeAction.Ingredient ? Approach(tour,route,j) : (at.At,.032f);
@@ -406,7 +413,8 @@ public static partial class CompoundPlanner
                 }
             }
             if (!changed || pending<=last) return null;
-            return Index(new RecipePlan(_request.Snapshot.Sequence,_request.Target.Id,steps,"",1));
+            return Index(new RecipePlan(_request.Snapshot.Sequence,_request.Target.Id,steps,"",
+                _request.Compound!.Goals[0].Tier));
         }
 
         internal sealed class Change

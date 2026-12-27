@@ -2701,6 +2701,16 @@ Check(multi.Candidates.Any(c=>c.Plan.Steps.Count(s=>s.Action==RecipeAction.Colle
         var donorOrigin=Collect(new TourStop(new(10,0),1),"B");
         orderTour.ShareArrival(race,Collect(Step(new TourStop(new(10,0),1,null,donorOrigin.Step),15),"C"));
         Check(race.Prefixes.Count==1,"a marked synthetic boundary never becomes a screened route");
+        var lowStock=new CompoundPlanner.EffectTour(request,new SearchOptions(1,maxIngredients:6,workers:2),
+            new OrderConstraints(null,false),default,new CompoundPlanner.EffectTour.Cache());
+        var stockRace=new CompoundPlanner.EffectTour.Competition();
+        var paidInstead=new TourStop(new(5,0),1,root,new RecipeStep("premium","premium",1,"",new(5,0)),2);
+        var saveLine=Collect(Step(Collect(paidInstead,"Test"),10),"B");
+        lowStock.ShareArrival(stockRace,actual);
+        lowStock.ShareArrival(stockRace,saveLine);
+        lowStock.ShareArrival(stockRace,saveLine);
+        Check(stockRace.Prefixes.Values.Single().Count==2,
+            "a dearer prefix preserving a scarce ingredient stays available at an identical landing");
         orderTour.ShareArrival(race,actual);
         double withoutTail=orderTour.Estimate(joinGoals);
         var carried=new TourStop(actual.At,1,actual.Parent,actual.Step,1,
@@ -2742,18 +2752,27 @@ Check(multi.Candidates.Any(c=>c.Plan.Steps.Count(s=>s.Action==RecipeAction.Colle
             && stocked.Take(10)==inexpensive && stocked.Take(10)==direct,
             "identical positions with different remaining supplies stay in competition");
         var schedule = new CompoundPlanner.EffectTour.RaceStarts();
-        var workerBid=new CompoundPlanner.EffectTour.Trial(new CompoundPlanner.EffectTour.Checkpoint(actual,joinGoals,2,20));
+        var workerPool=new CompoundPlanner.EffectTour.RaceStarts();
+        var jobs=new List<EffectGoal[]>{joinGoals};
+        var seen=new SearchDiagnostics();
+        workerPool.Observe(orderTour,actual,jobs,seen);
+        var workerBid=workerPool.Take(orderTour,1,100,seen).Single();
         double openingBid=workerBid.Priority(6);
         workerBid.Visits++;
-        schedule.NoteWork(workerBid,500);
-        workerBid.Delivered(23);
+        workerPool.NoteWork(workerBid,500);
+        double spent=workerBid.Priority(6);
+        workerPool.Observe(orderTour,complete,jobs,seen);
+        Check(workerPool.Take(orderTour,4,100,seen).Contains(workerBid) && workerBid.Priority(6)==spent,
+            "a screened arrival, even a final one, cannot credit a branch before admission");
+        double bill=workerBid.Start.Score+3;
+        workerBid.Delivered(bill);
         var credited=workerBid.Priority(6);
-        schedule.NoteWork(workerBid,1000);
-        workerBid.Delivered(23);
+        workerPool.NoteWork(workerBid,1000);
+        workerBid.Delivered(bill);
         var stalled=workerBid.Priority(6);
-        workerBid.Delivered(22);
+        workerBid.Delivered(bill-1);
         Check(openingBid<credited && credited<stalled && workerBid.Priority(6)<credited,
-            "charge idle work by branch and restore priority when its own completion estimate improves");
+            "charge idle work by branch and restore priority when its own completed price improves");
         var options = new List<EffectGoal[]> { new[]{joinGoals[1],joinGoals[0],joinGoals[2]}, joinGoals };
         race.Attempts[abc]=30;
         race.Attempts[bac]=1;
@@ -2770,7 +2789,7 @@ Check(multi.Candidates.Any(c=>c.Plan.Steps.Count(s=>s.Action==RecipeAction.Colle
         var exit = new TourStop(new(12,0),.73f,actual,
             new RecipeStep("vortex:exit","",0,"",new(12,0),RecipeAction.Vortex,expectedAngle:33),
             tail:new Polyline(new Point2[]{default,new(1,2)}));
-        schedule.Observe(orderTour,Collect(Step(exit,15),"C"),options,null,log);
+        schedule.Observe(orderTour,Collect(Step(exit,15),"C"),options,log);
         var restarts=schedule.Take(orderTour,4,3,log);
         Check(restarts.Length==2 && restarts.Any(t=>t.Start.State==actual) &&
             restarts.Any(t=>t.Start.State==exit && t.Start.Next==2 && t.Start.Order==joinGoals &&
@@ -2790,7 +2809,7 @@ Check(multi.Candidates.Any(c=>c.Plan.Steps.Count(s=>s.Action==RecipeAction.Colle
         var costly=new TourStop(new(15,0),1,beforePayment,
             new RecipeStep("premium","",1,"",new(15,0)),75);
         var directedStarts=new CompoundPlanner.EffectTour.RaceStarts();
-        directedStarts.Observe(quoted,Collect(costly,"C"),options,null,log);
+        directedStarts.Observe(quoted,Collect(costly,"C"),options,log);
         var bid=directedStarts.Take(quoted,1,5,log).Single();
         Check(bid.Start.State==beforePayment && bid.Start.Next==2 && bid.Opportunity>10,
             "an expensive action reopens the exact pre-purchase state including intervening pours");
@@ -3241,12 +3260,10 @@ Check(multi.Candidates.Any(c=>c.Plan.Steps.Count(s=>s.Action==RecipeAction.Colle
             "the second reserved attempt also survives a missed batch");
         var failedEdit=new CompoundPlanner.EffectTour.Checkpoint(start,paidGoals,0,6,fromRepair:true);
         bank.Save(failedEdit);
-        bank.ObserveRepair(bank.Take(1).Single(),0,12);
-        Check(bank.Count==0,"a fully attempted interval without progress frees its second continuation");
-        var liveEdit=new CompoundPlanner.EffectTour.Checkpoint(start,paidGoals,0,6,fromRepair:true);
-        bank.Save(liveEdit);
-        bank.ObserveRepair(bank.Take(1).Single(),1,12);
-        Check(bank.Take(1).Single()==liveEdit,"a productive interval keeps a second continuation");
+        Check(bank.Take(1).Single()==failedEdit && bank.Count==1,
+            "an unfinished interval can compete with a different continuation before another pickup");
+        Check(bank.Take(1).Single()==failedEdit && bank.Count==0,
+            "unverified continuations have a bounded number of attempts");
         var suffixGoals=new[]{new EffectGoal(pot.Target,1,.4f)}.Concat(new[]{6,8,13}.Select(x =>
             new EffectGoal(new EffectTarget("Water/a"+x,"a"+x,"a"+x,new(x,0),0,EffectDiscovery.Known),1,.4f))).ToArray();
         var keepPrefix=new CompoundPlanner.EffectTour.Checkpoint(start,suffixGoals,1,0){Visits=2};
@@ -3303,6 +3320,123 @@ Check(multi.Candidates.Any(c=>c.Plan.Steps.Count(s=>s.Action==RecipeAction.Colle
             !drawTour.Refit(task,()=>true,12).TriedPickup,
             "skip the two-pair search when there is no price or time margin");
     }
+    // Two tight pairs on opposite sides of the pot. The graph should
+    // prioritize neighbors, not exhaust every permutation before refining.
+    {
+        var pot=Make(new[]{Herb("one",1,0)},new(18,7),stock:50,tier:1);
+        var list=new List<EffectGoal>{new(pot.Target,1,.4f)};
+        foreach (var xy in new[]{new Point2(18,8),new(-17,8),new(-17,7),new(0,-16)})
+        {
+            string id="near"+list.Count;
+            list.Add(new EffectGoal(new EffectTarget("Water/"+id,id,id,xy,0,EffectDiscovery.Known),1,.4f));
+        }
+        var ask=new SearchRequest(pot.World,pot.Snapshot,pot.Target,.4f,Polyline.Empty,true,false,"neighbors",
+            allowVortex:false,maxTargetTier:1,compound:new CompoundSpec(list));
+        var ordering=new CompoundPlanner.EffectTour(ask,new SearchOptions(5,maxIngredients:50,workers:4),
+            new OrderConstraints(null,false),default,new CompoundPlanner.EffectTour.Cache());
+        var valid=new List<EffectGoal[]>();
+        void Arrange(EffectGoal[] prefix)
+        {
+            if (prefix.Length==list.Count) valid.Add(prefix);
+            else foreach (var g in list) if (!prefix.Contains(g)) Arrange(prefix.Append(g).ToArray());
+        }
+        Arrange(Array.Empty<EffectGoal>());
+        var shortlist=new CompoundPlanner.EffectTour.OrderSelection();
+        var initial=shortlist.Choose(ordering,valid);
+        bool Both(EffectGoal[] v) =>
+            Math.Abs(Array.IndexOf(v,list[0])-Array.IndexOf(v,list[1]))==1 &&
+            Math.Abs(Array.IndexOf(v,list[2])-Array.IndexOf(v,list[3]))==1;
+        Check(valid.Count==120 && initial.Count==10 && initial.Take(3).All(Both) &&
+            initial.Select(o=>o[0]).Distinct().Count()>1,
+            "prioritize neighboring pairs while opening several different approaches");
+        var outsider=valid.First(v=>!initial.Contains(v));
+        shortlist.Complete(ordering.OrderKey(outsider),80);
+        Check(shortlist.Choose(ordering,valid).Contains(outsider),
+            "an unseeded route can enter on evidence from a complete bottle");
+        for (int i=0;i<24;i++) shortlist.Choose(ordering,valid);
+        Check(shortlist.Count>initial.Count && shortlist.Count<24 && shortlist.Revisions>0,
+            "stagnation widens the shortlist without forcing a full permutation sweep");
+        var report=new SearchDiagnostics();
+        shortlist.Started(ordering.OrderKey(initial[0]));
+        shortlist.Started(ordering.OrderKey(initial[0]));
+        shortlist.Complete(0,1);
+        shortlist.Complete(ordering.OrderKey(outsider),99);
+        shortlist.Report(ask.Compound!,valid,report);
+        Check(report.OrderExplored==1 && report.OrderVerified!.Count==1 &&
+            report.OrderVerified!.Single().Value==80 && report.OrderActive==shortlist.Count &&
+            ask.Compound!.OrderKey(new EffectGoal?[]{list[1],null})==0 &&
+            valid.All(v=>ask.Compound!.OrderKey(v)==ordering.OrderKey(v)),
+            "separate attempted and actual completed orders in the mixed-tier report");
+        var four=valid.Where(v=>v[4]==list[4]).Select(v=>v.Take(4).ToArray()).ToList();
+        var quartet=new CompoundPlanner.EffectTour.OrderSelection();
+        Check(four.Count==24 && quartet.Choose(ordering,four).Count==6,
+            "a four-effect request starts with six competing approaches");
+        var shortOrders=new List<EffectGoal[]>{list.Take(2).ToArray(),list.Take(2).Reverse().ToArray()};
+        Check(new CompoundPlanner.EffectTour.OrderSelection().Choose(ordering,shortOrders)==shortOrders,
+            "short orders keep all legal alternatives");
+        var dry=new CompoundPlanner.EffectTour.OrderSelection();
+        for (int i=0;i<42;i++) dry.Choose(ordering,valid);
+        Check(dry.Count==120,"a failed prior cannot make a feasible order permanently unreachable");
+    }
+    // Effect order differs from the input list. Buy once, keep the same
+    // curve through all four contacts and stop before consuming the tail.
+    {
+        var pot=Make(new[]{Herb("path",10,0,1)},new(6,0),stock:1,tier:1);
+        var askGoals=new[]{new EffectGoal(pot.Target,1,.4f)}.Concat(new[]{2,8,4}.Select(x=>
+            new EffectGoal(new EffectTarget("Water/k"+x,"k"+x,"k"+x,new(x,0),0,
+                EffectDiscovery.Known),1,.4f))).ToArray();
+        var ask=new SearchRequest(pot.World,pot.Snapshot,pot.Target,.4f,Polyline.Empty,true,false,"course",
+            allowVortex:false,maxTargetTier:1,compound:new CompoundSpec(askGoals));
+        var cache=new CompoundPlanner.EffectTour.Cache();
+        var explorer=new CompoundPlanner.EffectTour(ask,new SearchOptions(5,maxIngredients:1,workers:3,
+            memoryMiB:1024),new OrderConstraints(null,false),default,cache);
+        var counts=new SearchDiagnostics();
+        RecipePlan? full=null;
+        int ticks=0;
+        explorer.Run(new List<EffectGoal[]>{askGoals},1,new ParallelOptions { MaxDegreeOfParallelism=3 },
+            ()=>full!=null || System.Threading.Interlocked.Increment(ref ticks)>30000,()=>1,
+            s=>{full=new RecipePlan(1,ask.Target.Id,s,"",1); return true;},counts);
+        Check(counts.CourseContacts>=4 && counts.CourseFinishes>0 && counts.CourseAccepted>0 &&
+            full?.IngredientCount==1 && full.Steps[^1].ExpectedRemainingPathLength>1 &&
+            RecipeReplay.Run(ask,full,correctFinalPour:false).Success,
+            "a single purchase can satisfy an unordered set of four constraints across time slices");
+    }
+    // A cheap edit needs *two* control changes across the same pickup:
+    // extend a partial stir within one herb and grow the following grind.
+    {
+        var pot=Make(new[]{Herb("flex",4,0,0),Herb("unit",1,0,1)},new(3.3f,0),stock:4,tier:1);
+        var flexGoals=new[]{new EffectGoal(pot.Target,1,.4f),
+            new EffectGoal(new EffectTarget("Water/End","End","End",new(6.3f,0),0,EffectDiscovery.Known),1,.4f)};
+        var ask=new SearchRequest(pot.World,pot.Snapshot,pot.Target,.4f,Polyline.Empty,true,false,"joint",
+            allowVortex:false,maxTargetTier:1,compound:new CompoundSpec(flexGoals,fixedOrder:true));
+        var steps=new[]{
+            new RecipeStep("unit","",1,"",default(Point2),queueOnly:true),
+            new RecipeStep("flex","",.875f,"",default(Point2),queueOnly:true),
+            new RecipeStep("flex","",.375f,"",default(Point2),queueOnly:true),
+            new RecipeStep("","",0,"",new(3,0),RecipeAction.Stir,0,3,false),
+            new RecipeStep("effect:Test","",0,"",new(3,0),RecipeAction.Collect),
+            new RecipeStep("","",0,"",new(6,0),RecipeAction.Stir,0,3),
+            new RecipeStep("effect:End","",0,"",new(6,0),RecipeAction.Collect)};
+        var cache=new CompoundPlanner.EffectTour.Cache();
+        var fitTour=new CompoundPlanner.EffectTour(ask,new SearchOptions(1,maxIngredients:4,workers:2),
+            new OrderConstraints(null,false),default,cache);
+        RecipePlan Bottle(RecipeStep[] a)=>new(1,ask.Target.Id,a,"",1,
+            materialCost:new MaterialCostLedger(pot.Snapshot).Estimate(a));
+        var path=fitTour.Index(Bottle(steps));
+        Check(path!=null && path[^1].Cost==4,"retuning starts with a valid paid queue");
+        cache.Tuning.Add(fitTour,path!,()=>false);
+        var jobs=cache.Tuning.Take(8,4).SelectMany(a=>a).Where(a=>a.Index==1 &&
+            a.Substitute==null && a.Remove==0).ToArray();
+        Check(jobs.Length==1 && jobs[0].Program.Until[4]==2 && jobs[0].Program.Until[6]==3,
+            "stir cuts retain their ingredient coordinates");
+        var fit=fitTour.Retune(jobs,4,()=>false);
+        Check(fit.Steps!=null && fit.Cost==2 && fit.Steps.Count(s=>s.Action==RecipeAction.Ingredient)==2 &&
+            fit.Steps.Any(s=>s.GrindFraction>.39f && s.GrindFraction<.8f) &&
+            RecipeReplay.Run(ask,Bottle(fit.Steps),correctFinalPour:false).Success,
+            "remove a throw and fit the entire two-pickup bottle without refunding material");
+        Check(fitTour.Retune(jobs,2,()=>false).Steps==null && fitTour.Retune(jobs,4,()=>true).Tried==0,
+            "a joint fit obeys the price cap and cancellation");
+    }
     // A first-tier pickup in the middle of a six-purchase interval. Three
     // longer throws can cross it without emptying the cauldron at the effect.
     {
@@ -3339,6 +3473,50 @@ Check(multi.Candidates.Any(c=>c.Plan.Steps.Count(s=>s.Action==RecipeAction.Colle
             indexed.First(p=>p.Step?.Action==RecipeAction.Collect).Tail!.Length>2.8 &&
             RecipeReplay.Run(ask,edited,correctFinalPour:false).Success,"refit retains queued tail across a pickup");
         Check(refitter.Refit(request,()=>false,3).Changes.Count==0,"refit must beat the whole bottle");
+        var stop=indexed!.First(p=>p.Step?.Action==RecipeAction.Collect);
+        var laterPurchase=CompoundPlanner.EffectTour.HoldBack(stop,out double saved);
+        Check(laterPurchase!=null && Math.Abs(saved-1)<.0001 && laterPurchase.Count(s=>s.QueueOnly)==2 &&
+            stop.Steps().Count(s=>s.QueueOnly)==3 && stop.Cost==3,
+            "defer the untouched throw without discounting the paid alternative");
+        var delayed=PlanFor(laterPurchase!.Append(indexed![3].Step!).Concat(indexed.SkipWhile(p=>p!=stop)
+            .Skip(1).Select(p=>p.Step!)).ToArray());
+        var delayedEnd=refitter.Index(delayed);
+        Check(delayedEnd!=null && delayedEnd[^1].At.DistanceTo(indexed[^1].At)<.0001f &&
+            delayedEnd[^1].Cost==indexed[^1].Cost && delayedEnd.First(p=>p.Step?.Action==RecipeAction.Collect).Cost==2,
+            "changing when an untouched throw is bought preserves the finished pot after replay");
+        var turn=new TourStop(stop.At,stop.Health,stop,new RecipeStep("sun","",0,"",stop.At,
+            RecipeAction.Salt,10),.1,stop.Tail!.Rotate(10));
+        var draw=new TourStop(stop.At,stop.Health,turn,new RecipeStep("water","",0,"",stop.At,
+            RecipeAction.Pour,0),0,stop.Tail);
+        Check(CompoundPlanner.EffectTour.HoldBack(turn,out _)==null &&
+            CompoundPlanner.EffectTour.HoldBack(draw,out _)==null &&
+            CompoundPlanner.EffectTour.HoldBack(indexed[^1],out _)==null,
+            "do not move purchases past turns, counter-rotating draws, or the end of a consumed queue");
+        // Two complete plans with identical prices. One paid less to
+        // enter the middle, the other has a cheaper suffix. The useful
+        // exchange is at a purchase, before either plan has an effect.
+        var market=new CompoundPlanner.EffectTour.RecipeExchange();
+        var left=PlanFor(new[]{new RecipeStep("stride","",1,"",new(2,0))}
+            .Concat(raw.Skip(2)).ToArray());
+        var right=PlanFor(raw.Take(4).Append(new RecipeStep("stride","",1,"",new(5,0)))
+            .Concat(raw.Skip(6)).ToArray());
+        Check(left.MaterialCost!.Added==9 && right.MaterialCost!.Added==9 &&
+            RecipeReplay.Run(ask,left).Success && RecipeReplay.Run(ask,right).Success,
+            "both full-priced donor programs are independently valid");
+        market.Note(left);
+        market.Note(right);
+        Check(market.Take(refitter,10,9,()=>true).Length==0,
+            "an expired exchange cannot index or consume an offer");
+        _=market.Take(refitter,64,9,()=>false);
+        var transfer=market.Take(refitter,256,9,()=>false).First(s=>s.Crossing &&
+            s.From.At.DistanceTo(new(2,0))<.0001f && s.Suffix.At.At.DistanceTo(new(2,0))<.0001f && s.From.Cost==1);
+        var swapped=refitter.Exchange(transfer,0,()=>false,9);
+        Check(swapped.Steps!=null && swapped.Price==6 && transfer.From.Collected==0 &&
+            RecipeReplay.Run(ask,PlanFor(swapped.Steps),correctFinalPour:false).Success,
+            "reduce full cost before any pickup by recombining completed programs");
+        Check(refitter.Exchange(transfer,0,()=>false,6).Steps==null &&
+            refitter.Exchange(transfer,0,()=>true,9).Steps==null,
+            "no exchange may exceed the remaining budget or need a refund");
         var staggered=refitter.DeferPurchases(indexed!);
         Check(staggered!=null && staggered[^1].Cost==indexed![^1].Cost &&
             staggered[^1].At.DistanceTo(indexed[^1].At)<.001f &&

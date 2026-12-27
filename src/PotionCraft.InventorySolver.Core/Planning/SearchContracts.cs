@@ -254,6 +254,33 @@ public sealed class SearchDiagnostics
     public int ReturnTrials { get; internal set; }
     public int PaidCrossings { get; internal set; }
     public int TrialFinishes { get; internal set; }
+    public int ExchangeAttempts { get; internal set; }
+    public int ExchangeReplays { get; internal set; }
+    public int ExchangeMatches { get; internal set; }
+    public int ExchangeAccepted { get; internal set; }
+    public int ExchangeCrossWins { get; internal set; }
+    public int ExchangeRecords { get; internal set; }
+    public int TuneAttempts { get; internal set; }
+    public int TuneFitted { get; internal set; }
+    public int TuneReplayed { get; internal set; }
+    public int TuneAccepted { get; internal set; }
+    public int TuneRecords { get; internal set; }
+    public int TuneProtected { get; internal set; }
+    public int TuneRecovered { get; internal set; }
+    public int CoursePops { get; internal set; }
+    public int CoursePurchases { get; internal set; }
+    public int CourseFree { get; internal set; }
+    public int CourseContacts { get; internal set; }
+    public int CourseFinishes { get; internal set; }
+    public int CourseAccepted { get; internal set; }
+    public int OrderActive { get; internal set; }
+    public int OrderExplored { get; internal set; }
+    public int OrderWidenings { get; internal set; }
+    public int DeferredBatches { get; internal set; }
+    public int DeferredScreens { get; internal set; }
+    public int FullRollouts { get; internal set; }
+    public int FullFinishes { get; internal set; }
+    public int FullAccepted { get; internal set; }
     public int TrialWins { get; internal set; }
     public int PurchaseForks { get; internal set; }
     public int PurchaseWins { get; internal set; }

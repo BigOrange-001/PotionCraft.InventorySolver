@@ -34,6 +34,20 @@ public sealed class CompoundSpec
         Compatible = Frozen.Copy(compatible ?? Array.Empty<EffectGoal>());
     }
     public EffectGoal? Find(string key) => Goals.Concat(Compatible).FirstOrDefault(g => key == "effect:" + g.Target.EffectId);
+    // Five bits per entry, in the same coordinates as EffectTour._bits.
+    // A missing or foreign goal must not alias a shorter legal order.
+    internal int OrderKey(IEnumerable<EffectGoal?> path)
+    {
+        int key=0;
+        foreach (var goal in path)
+        {
+            int i=0;
+            while (i<Goals.Count && Goals[i]!=goal) ++i;
+            if (i==Goals.Count) return 0;
+            key=(key<<5)|(1<<i);
+        }
+        return key;
+    }
     public bool Matches(SearchRequest request, IEnumerable<RecipeStep> steps)
     {
         var seen = request.Snapshot.Brew!.CollectedEffects.GroupBy(id => id).ToDictionary(g => g.Key, g => g.Count());
@@ -270,20 +284,17 @@ public static partial class CompoundPlanner
                 CandidateVerification.Compare(verified, c) < 0);
             alternatives?.Add(verified);
             if (!covered) results.Add(verified);
-            if (options.MemoryMiB>=512 && fixedGoals.Length>=4 && fixedGoals.All(g=>g.Tier==1))
-                frontier.Tour?.Refits.Note(verified.Plan);
-            if (frontier.Tour?.Race is { } competition)
+            if (options.MemoryMiB>=512 && frontier.Tour is {} active)
             {
-                int sequence=0;
-                foreach (var s in all)
-                    if (s.Action==RecipeAction.Collect)
-                    {
-                        var g=spec.Find(s.IngredientId);
-                        if (g==null) continue;
-                        for (int index=0;index<spec.Goals.Count;++index)
-                            if (spec.Goals[index]==g) { sequence=(sequence<<5)|(1<<index); break; }
-                    }
-                if (competition.Labels.ContainsKey(sequence) &&
+                active.Exchange.Note(verified.Plan);
+                active.Refits.Note(verified.Plan);
+            }
+            if (frontier.Tour is {} searches && fixedGoals.Length>=4)
+            {
+                int sequence=spec.OrderKey(all.Where(s=>s.Action==RecipeAction.Collect)
+                    .Select(s=>spec.Find(s.IngredientId)));
+                searches.Selection.Complete(sequence,cost.Added);
+                if (searches.Race is {} competition && competition.Labels.ContainsKey(sequence) &&
                     (!competition.Verified.TryGetValue(sequence,out var old) || old>cost.Added))
                     competition.Verified[sequence]=cost.Added;
             }
@@ -311,8 +322,9 @@ public static partial class CompoundPlanner
             // A final batch can use the whole expansion window. Its results still
             // need wall time for full replay and the mandatory perturbation checks.
             bool competing = !mixed && fixedGoals.Length >= 4 && paths.Count > 1;
+            double review = competing ? .25 : options.Workers>=3 ? .12 : 0;
             double until = results.Count == 0 ? options.BudgetSeconds * (mixed ? .50 : .78)
-                : options.BudgetSeconds - (competing ? Math.Min(.25, options.BudgetSeconds * .08) : 0);
+                : options.BudgetSeconds - Math.Min(review, options.BudgetSeconds * .08);
             double Limit() => results.Count == 0 ? options.GoldLimit :
                 Math.Min(options.GoldLimit, results.Min(c => c.Plan.MaterialCost!.Added));
             var phase = clock.Elapsed.TotalSeconds;
@@ -444,13 +456,15 @@ public static partial class CompoundPlanner
             }
         }
         // Give the whole chain a chance before spending a search slice
-        // on any one handoff. The normal lanes still explore every order.
+        // on any one handoff. A non-tour search keeps the original sweep.
         if (!tour && round == 0 && options.EnableReachability && ranked[0].Length > 1 && !Expired())
         {
             opening = true;
             Visit(ranked[0], quick: true);
             opening = false;
         }
+        if (tour && frontier.Tour?.Selection is { Count: >0 } selected)
+            ranked=ranked.Where(path=>selected.Selected(spec.OrderKey(path))).ToArray();
         var startIndex = frontier.Cursor;
         for (int k = 0; k < ranked.Length && !Expired(); k++)
         {
@@ -460,6 +474,8 @@ public static partial class CompoundPlanner
             frontier.Cursor = (index + 1) % ranked.Length;
             if (results.Count >= 32 + round * 16) break;
         }
+        if (tour && fixedGoals.Length>=4)
+            frontier.Tour!.Selection.Report(spec,paths,stats);
         results.Sort(CandidateVerification.Compare);
         return results.Count == 0 ? Finish(SolverStatus.BudgetExhausted, "未找到完整多效方案，可继续扩大搜索。") :
             Finish(SolverStatus.OrderPlanReady, $"多效首解 {firstMs} ms，候选宽度 {width}，按顺序收效并等待冷却。");
