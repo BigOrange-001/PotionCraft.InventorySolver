@@ -202,11 +202,20 @@ internal sealed partial class ReachabilitySearch
         finally { _movingEntry=false; }
     }
 
+    // An even refresh-rate cycle would otherwise pair each frequency with
+    // only one cooling order. Flip the phase on each complete pass.
+    internal static PulseTiming MixedTiming(int seed,int ordinary,int cycle)
+    {
+        int pass=cycle>0 && seed>=ordinary ? (seed-ordinary)/cycle : 0;
+        return (seed+pass)%2==0 ? PulseTiming.AfterCooling : PulseTiming.WithCooling;
+    }
+
     // A finite stress screen, independent of the interval certificate. Use
     // fixed-distance pours even when replay could automatically re-aim one.
     internal static bool ToleratesDrift(SearchRequest request, RecipePlan plan, Func<bool> expired,
         BrewingSimulator? simulator = null, Action? checkpoint = null,
-        Action<RecipeReplayResult>? rejected = null, ParallelOptions? parallel = null, Action<float>? minimum = null)
+        Action<RecipeReplayResult>? rejected = null, ParallelOptions? parallel = null, Action<float>? minimum = null,
+        Action<int>? cadenceFailure = null)
     {
         // Reserve health against contact-order drift.
         // This is a candidate filter; an in-progress brew is never stopped here.
@@ -249,7 +258,45 @@ internal sealed partial class ReachabilitySearch
                 return (result, probe.SwampFrames > 0);
             }
             var workers = checkpoint == null && steps.Count > 4 ? parallel : null;
-            if (!CheckCadences(workers, expired, Frame, Safe, ref swamp)) return false;
+            bool AcceptFrame(RecipeReplayResult r)
+            {
+                // Only this group uses the same, unperturbed controls at
+                // every cadence. Random grind/corner failures do not qualify.
+                if (r.FailedStrokePrefix>0) cadenceFailure?.Invoke(r.FailedStrokePrefix);
+                return Safe(r);
+            }
+            if (!CheckCadences(workers, expired, Frame, AcceptFrame, ref swamp)) return false;
+        }
+        // Long compound plans can require hundreds of independent full
+        // replays. Keep private simulators, produce inputs in original RNG
+        // order and fold results on the caller in that same order.
+        int lanes=checkpoint==null && simulator!=null && request.Compound is { Goals.Count: >=4 } &&
+            steps.Count>10 && finalTier==1 ? Math.Clamp(parallel?.MaxDegreeOfParallelism??1,1,24) : 1;
+        var probes=new BrewingSimulator?[lanes];
+        probes[0]=simulator;
+        var results=new RecipeReplayResult[lanes];
+        bool CheckGroup(int count,Func<int,BrewingSimulator?,RecipeReplayResult> run)
+        {
+            for (int start=0;start<count;start+=lanes)
+            {
+                if (expired()) return false;
+                if (lanes==1)
+                {
+                    results[0]=run(start,simulator);
+                    if (!Safe(results[0])) return false;
+                    continue;
+                }
+                int n=Math.Min(lanes,count-start);
+                int offset=start;
+                Parallel.For(0,n,parallel!,i=>
+                {
+                    var probe=probes[i]??=simulator!.CopyForReplay();
+                    results[i]=run(offset+i,probe);
+                });
+                if (expired()) return false;
+                for (int i=0;i<n;i++) if (!Safe(results[i])) return false;
+            }
+            return true;
         }
         // A small position shift can remove a single clear frame between
         // two bone patches. Probe a wider contact band on a separate
@@ -259,16 +306,15 @@ internal sealed partial class ReachabilitySearch
             low<.14f && steps.Count>4)
         {
             float margin=Math.Min(.005f,.001f+.00016f*plan.IngredientCount);
-            foreach (int hz in new[] {30,60,144,240})
-            for (int phase=0;phase<5;phase++)
+            if (!CheckGroup(20,(i,worker)=>
             {
-                if (expired()) return false;
-                var probe=simulator.WithBoneMargin(hz,(phase+.25f)/5,margin);
-                var stressed=RecipeReplay.Run(request,plan,simulator:probe,checkpoint:checkpoint,
+                int hz=(i/5) switch { 0=>30,1=>60,2=>144,_=>240 };
+                int phase=i%5;
+                var probe=worker!.WithBoneMargin(hz,(phase+.25f)/5,margin);
+                return RecipeReplay.Run(request,plan,simulator:probe,checkpoint:checkpoint,
                     pulseDelta:(_,_)=>1f/hz,pulseTiming:phase%2==0 ? PulseTiming.AfterCooling : PulseTiming.WithCooling,
                     correctFinalPour:false);
-                if (!Safe(stressed)) return false;
-            }
+            })) return false;
         }
         var g = new float[steps.Count];
         for (var trial = 0; trial < 6; trial++)
@@ -285,19 +331,25 @@ internal sealed partial class ReachabilitySearch
         var bends = steps.Any(s => s.Action is RecipeAction.VortexArc or RecipeAction.Vortex);
         if (bends)
         {
-            foreach(var corner in EntryCorners(request,plan))
+            var corners=new List<RecipePlan>(lanes);
+            bool CheckCorners() => CheckGroup(corners.Count,(i,worker)=>
+                RecipeReplay.Run(request,corners[i],simulator:worker,checkpoint:checkpoint,correctFinalPour:false));
+            foreach (var corner in EntryCorners(request,plan))
             {
-                if(expired() || !Safe(RecipeReplay.Run(request,corner,simulator:simulator,
-                    checkpoint:checkpoint,correctFinalPour:false)))return false;
+                corners.Add(corner);
+                if (corners.Count<lanes) continue;
+                if (!CheckCorners()) return false;
+                corners.Clear();
             }
-            foreach (int fps in new[] { 30, 60, 90, 120, 144, 165, 240 })
-            foreach (var timing in new[] {PulseTiming.WithCooling, PulseTiming.AfterCooling})
+            if (!CheckCorners()) return false;
+            int[] rates={30,60,90,120,144,165,240};
+            if (!CheckGroup(rates.Length*2,(i,worker)=>
             {
-                if (expired()) return false;
-                var moved = RecipeReplay.Run(request, plan, simulator:simulator, checkpoint:checkpoint,
-                    pulseDelta:(_,_) => 1f/fps, pulseTiming:timing, correctFinalPour:false);
-                if (!Safe(moved)) return false;
-            }
+                int fps=rates[i/2];
+                var timing=i%2==0 ? PulseTiming.WithCooling : PulseTiming.AfterCooling;
+                return RecipeReplay.Run(request,plan,simulator:worker,checkpoint:checkpoint,
+                    pulseDelta:(_,_)=>1f/fps,pulseTiming:timing,correctFinalPour:false);
+            })) return false;
         }
         // A high refresh rate can change the very last cooling tick
         // while an arc is still moving. Require a small positional margin
@@ -315,9 +367,13 @@ internal sealed partial class ReachabilitySearch
         }
         bool Sensitive(RecipeStep s) => s.Action is RecipeAction.Pour or RecipeAction.VortexArc ||
             s.Action is RecipeAction.Stir or RecipeAction.Ingredient && !s.StirToEnd && !s.QueueOnly;
-        bool fragileHealth=request.World.Physics.UseTriggerUpdates &&
-            !request.World.Physics.InstantRegeneration && low<.20f;
-        if (swamp || fragileHealth || steps.Any(Sensitive))
+        // A nominally safe instant-regeneration route can still spend an
+        // extra fraction of a stir in bones when the grind, stir and spoon
+        // phase move together. Probe those controls jointly near the reserve.
+        bool narrow=physics.UseTriggerUpdates && physics.InstantRegeneration &&
+            request.Compound!=null && low<reserve*2;
+        bool fragileHealth=physics.UseTriggerUpdates && !physics.InstantRegeneration && low<.20f;
+        if (swamp || fragileHealth || narrow || steps.Any(Sensitive))
         {
             var altered = steps.ToArray();
             // Every queued grind can shorten the available stroke while
@@ -332,69 +388,82 @@ internal sealed partial class ReachabilitySearch
                 if (!Safe(RecipeReplay.Run(request,shortQueue,g,simulator:simulator,
                     checkpoint:checkpoint,correctFinalPour:false))) return false;
             }
-            bool Test(int fps, PulseTiming timing, int seed, BrewingSimulator? probe=null)
-            {
-                var other = new RecipePlan(plan.SnapshotSequence,plan.TargetId,altered,plan.Consumption,plan.PredictedTier);
-                var result = RecipeReplay.Run(request,other,g,simulator:probe ?? simulator,checkpoint:checkpoint,
-                    pulseTiming:timing,correctFinalPour:false,
-                    pulseDelta:!bends ? null : (step,frame) =>
-                        (1 + .16f * MathF.Sin(step*3.31f+frame*1.61f+seed)) / fps);
-                if (!Safe(result)) return false;
-                if (probe==null || finalTier!=3) return true;
-                var allowance=swamp ? .006f : .002f;
-                if (request.World.Tiers.RawPower(result.Position.DistanceTo(finalTarget.Position)+allowance,
-                    TierRules.DeltaAngle(result.Angle,finalTarget.Rotation))>=1) return true;
-                rejected?.Invoke(new RecipeReplayResult(false,result.Position,result.Angle,result.MinimumHealth,0,"Collect"));
-                return false;
-            }
             var rand = new Random(152401);
             int ordinary=bends || plan.SaltGrains>0 ? 32 : 8;
             // Changing the input phase can move the exact point where a
             // swamp starts deleting path. Perturb it jointly with the grind
             // and travel controls. The audit uses a separate random stream.
-            int frames=swamp ? 192 : fragileHealth ? 96 : hot && request.World.Physics.UseTriggerUpdates ? 24 : 0;
+            int frames=swamp ? 192 : fragileHealth || narrow ? 96 : hot && physics.UseTriggerUpdates ? 24 : 0;
+            int cycle=swamp || fragileHealth ? 0 : narrow ? 8 : hot ? 6 : 0;
+            // The sinusoidal probe has little accumulated timing drift.
+            // Also check independent per-frame jitter on multi-effect arcs.
+            bool jitter=hot && request.Compound!=null && frames>0;
+            if (jitter && frames<48) frames=48;
             if (frames!=0) simulator??=new BrewingSimulator(request.World.Map,request.World.Physics,
                 allowVortex:request.AllowVortex,useAtlas:false);
-            for (int k=0; k<ordinary+frames; k++)
+            var samples=new (RecipePlan plan,float[] grinds,int hz)[lanes];
+            for (int offset=0;offset<ordinary+frames;offset+=lanes)
             {
-                if (expired()) return false;
-                for (int i=0; i<steps.Count; ++i)
+                int count=Math.Min(lanes,ordinary+frames-offset);
+                for (int j=0;j<count;j++)
                 {
-                    var s = steps[i];
-                    g[i] = Math.Clamp(s.GrindFraction + (float)(rand.NextDouble()*2-1)*.0001f,0,1);
-                    if (Sensitive(s))
-                        altered[i] = Shift(s,(k<2 ? 2*k-1 : (float)(rand.NextDouble()*2-1))*.0005f);
+                    int k=offset+j;
+                    if (expired()) return false;
+                    var grinds=samples[j].grinds??new float[steps.Count];
+                    for (int i=0;i<steps.Count;i++)
+                    {
+                        var s=steps[i];
+                        grinds[i]=Math.Clamp(s.GrindFraction+(float)(rand.NextDouble()*2-1)*.0001f,0,1);
+                        if (Sensitive(s))
+                            altered[i]=Shift(s,(k<2 ? 2*k-1 : (float)(rand.NextDouble()*2-1))*.0005f);
+                    }
+                    int hz=(k%3) switch {0=>30,1=>144,_=>240};
+                    if (k>=ordinary)
+                    {
+                        hz=(k%9) switch { 0=>30,1=>60,2=>90,3=>120,4=>144,5=>165,6=>240,7=>360,_=>rand.Next(30,361) };
+                        if (narrow && !swamp)
+                            hz=(k%8) switch { 0=>30,1=>90,2=>165,3=>210,4=>240,5=>260,6=>300,_=>360 };
+                        else if (hot && !swamp && !fragileHealth)
+                            hz=(k%6) switch { 0=>30,1=>144,2=>210,3=>260,4=>300,_=>360 };
+                    }
+                    var variant=new RecipePlan(plan.SnapshotSequence,plan.TargetId,altered,plan.Consumption,plan.PredictedTier);
+                    samples[j]=(variant,grinds,hz);
                 }
-                var timing=k%2==0 ? PulseTiming.AfterCooling : PulseTiming.WithCooling;
-                if (k<ordinary)
+                if (!CheckGroup(count,(j,worker)=>
                 {
-                    if (!Test((k%3) switch { 0=>30, 1=>144, _=>240 },timing,k)) return false;
-                }
-                else
+                    var (sample,grinds,hz)=samples[j];
+                    int seed=offset+j;
+                    var probe=seed<ordinary ? worker : worker!.WithSpoonFrames(hz,(seed*.618034f)%1);
+                    var clock=jitter && seed>=ordinary+frames/2 ? new Random(152401+seed) : null;
+                    return RecipeReplay.Run(request,sample,grinds,simulator:probe,checkpoint:checkpoint,
+                        pulseTiming:MixedTiming(seed,ordinary,cycle),correctFinalPour:false,
+                        pulseDelta:!bends ? null : (step,frame) =>
+                            (1+.16f*(clock==null ? MathF.Sin(step*3.31f+frame*1.61f+seed) : (float)(2*clock.NextDouble()-1)))/hz);
+                })) return false;
+                // The sole tier-III worker must still check final alignment.
+                if (finalTier==3 && offset>=ordinary)
                 {
-                    var hz=(k%9) switch { 0=>30,1=>60,2=>90,3=>120,4=>144,5=>165,6=>240,7=>360,_=>rand.Next(30,361) };
-                    if (hot && !swamp && !fragileHealth)
-                        hz=(k%6) switch { 0=>30,1=>144,2=>210,3=>260,4=>300,_=>360 };
-                    var phase=(k*.618034f)%1;
-                    if (!Test(hz,timing,k,simulator!.WithSpoonFrames(hz,phase))) return false;
+                    var result=results[0];
+                    var allowance=swamp ? .006f : .002f;
+                    if (request.World.Tiers.RawPower(result.Position.DistanceTo(finalTarget.Position)+allowance,
+                        TierRules.DeltaAngle(result.Angle,finalTarget.Rotation))<1)
+                    {
+                        rejected?.Invoke(new RecipeReplayResult(false,result.Position,result.Angle,result.MinimumHealth,0,"Collect"));
+                        return false;
+                    }
                 }
             }
             if (bends || plan.SaltGrains > 0)
             {
-                for (int i=0; i<steps.Count; ++i) { g[i] = steps[i].GrindFraction; altered[i] = steps[i]; }
-                for (int i=0; i<steps.Count; ++i)
+                var controls=Enumerable.Range(0,steps.Count).Where(i=>Sensitive(steps[i])).ToArray();
+                if (!CheckGroup(controls.Length*2,(j,worker)=>
                 {
-                    if (!Sensitive(steps[i])) continue;
-                    foreach (float delta in new[] {-.0005f,.0005f})
-                    {
-                        if (expired()) return false;
-                        altered[i] = Shift(steps[i],delta);
-                        var input = new RecipePlan(plan.SnapshotSequence,plan.TargetId,altered,plan.Consumption,plan.PredictedTier);
-                        var replay = RecipeReplay.Run(request,input,simulator:simulator,checkpoint:checkpoint,correctFinalPour:false);
-                        if (!Safe(replay)) return false;
-                    }
-                    altered[i] = steps[i];
-                }
+                    var changed=steps.ToArray();
+                    int i=controls[j/2];
+                    changed[i]=Shift(steps[i],j%2==0 ? -.0005f : .0005f);
+                    var input=new RecipePlan(plan.SnapshotSequence,plan.TargetId,changed,plan.Consumption,plan.PredictedTier);
+                    return RecipeReplay.Run(request,input,simulator:worker,checkpoint:checkpoint,correctFinalPour:false);
+                })) return false;
             }
         }
         // Opposite local errors can cancel in the all-positive test. Near

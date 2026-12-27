@@ -198,7 +198,6 @@ public sealed partial class BrewingSimulator
     private readonly bool _allowVortex;
     private readonly MapFieldAtlas? _atlas;
     private readonly List<ZoneShape> _nearby = new List<ZoneShape>();
-    private readonly HashSet<int> _seen = new HashSet<int>();
     private readonly List<HitInterval> _hits = new List<HitInterval>();
     private readonly List<HitInterval> _swampHits = new List<HitInterval>();
     private readonly List<HitInterval> _mergedSwamp = new List<HitInterval>();
@@ -214,8 +213,7 @@ public sealed partial class BrewingSimulator
     {
         var bounds = relativeBounds.Translate(start + _settings.Offset.Rotate(angle)).Expand(_settings.Radius + Math.Max(_settings.Clearance, _settings.BoxSkin) + _boneMargin);
         if (!_map.Bounds.Contains(new Point2(bounds.MinX, bounds.MinY)) || !_map.Bounds.Contains(new Point2(bounds.MaxX, bounds.MaxY)) || !_map.Contains(start)) return false;
-        _index.Query(bounds, _nearby, _seen);
-        if (_nearby.Count > 0) return false;
+        if (_index.AnyOverlap(bounds)) return false;
         if (_allowVortex && includeVortices) foreach (var vortex in _map.Vortexes) if (vortex.ColliderBounds.Overlaps(bounds)) return false;
         return true;
     }
@@ -341,7 +339,7 @@ public sealed partial class BrewingSimulator
 
     private void QueryMergedSwamp(Point2 a, Point2 b, float radius)
     {
-        _index.Query(Bounds2.Segment(a, b).Expand(radius), _nearby, _seen);
+        _index.Query(Bounds2.Segment(a, b).Expand(radius), _nearby);
         _swampHits.Clear();
         _mergedSwamp.Clear();
         foreach (var zone in _nearby)
@@ -386,7 +384,7 @@ public sealed partial class BrewingSimulator
             }
         }
         _ = ignoreVortex;
-        _index.Query(Bounds2.Segment(a, b).Expand(radius), _nearby, _seen);
+        _index.Query(Bounds2.Segment(a, b).Expand(radius), _nearby);
         _hits.Clear(); _cuts.Clear(); _cuts.Add(0); _cuts.Add(1);
         foreach (var zone in _nearby)
         {
@@ -572,7 +570,7 @@ public sealed partial class BrewingSimulator
     {
         var radius = _settings.Radius + _settings.Clearance;
         _ = ignoreVortex;
-        _index.Query(new Bounds2(center.X - radius, center.Y - radius, center.X + radius, center.Y + radius), _nearby, _seen);
+        _index.Query(new Bounds2(center.X - radius, center.Y - radius, center.X + radius, center.Y + radius), _nearby);
         _hits.Clear();
         foreach (var zone in _nearby)
             if (zone.Kind == ZoneKind.Excluded || !ignoreForcefield && zone.Kind == ZoneKind.ForcefieldEdge)
@@ -584,7 +582,7 @@ public sealed partial class BrewingSimulator
     private void QueryPointZones(Point2 center, float radius, out bool strong, out bool weak, out bool heal)
     {
         strong = false; weak = false; heal = false;
-        _index.Query(new Bounds2(center.X - radius, center.Y - radius, center.X + radius, center.Y + radius), _nearby, _seen);
+        _index.Query(new Bounds2(center.X - radius, center.Y - radius, center.X + radius, center.Y + radius), _nearby);
         _hits.Clear();
         foreach (var zone in _nearby)
             if (zone.Kind == ZoneKind.Strong || zone.Kind == ZoneKind.Weak || zone.Kind == ZoneKind.Heal)

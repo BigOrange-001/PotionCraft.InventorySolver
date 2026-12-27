@@ -210,6 +210,13 @@ public sealed class SearchDiagnostics
     public int GeometryLanes { get; internal set; }
     public long GeometryPrefixes { get; internal set; }
     public int[]? TourDepths { get; internal set; }
+    public int SkippedReviews { get; internal set; }
+    public int BlockedPrefixes { get; internal set; }
+    public int FailedStrokes { get; internal set; }
+    public long MotionChecks { get; internal set; }
+    public long MotionHits { get; internal set; }
+    public int ChordChecks { get; internal set; }
+    public int ChordHits { get; internal set; }
     public int OrdinaryTours { get; internal set; }
     public int FreeMoves { get; internal set; }
     public int ExitOptions { get; internal set; }
@@ -240,25 +247,50 @@ public sealed class SearchDiagnostics
     public int CorridorLinks { get; internal set; }
     public int TailCycles { get; internal set; }
     public int FragilePrefixes { get; internal set; }
-    public int SpliceOptions { get; internal set; }
-    public int SpliceTrials { get; internal set; }
-    public int BorrowedLegs { get; internal set; }
-    public int SpliceBridgeTrials { get; internal set; }
-    public int SpliceBridgeWins { get; internal set; }
+    public int IngredientFields { get; internal set; }
+    public int ExcludedDepartures { get; internal set; }
+    public int VerifiedShapes { get; internal set; }
+    public int FreshTrials { get; internal set; }
+    public int ReturnTrials { get; internal set; }
+    public int PaidCrossings { get; internal set; }
+    public int TrialFinishes { get; internal set; }
+    public int TrialWins { get; internal set; }
+    public int PurchaseForks { get; internal set; }
+    public int PurchaseWins { get; internal set; }
+    public int DriftWarnings { get; internal set; }
+    public int SettledSkips { get; internal set; }
+    public int CoupledFits { get; internal set; }
+    public int EntryMisses { get; internal set; }
+    public int TipMisses { get; internal set; }
+    public int BlockedShots { get; internal set; }
+    public int ShotLandings { get; internal set; }
+    public int ShotContacts { get; internal set; }
+    public int TurnedShots { get; internal set; }
+    public int DrawnShots { get; internal set; }
+    public int GuardFits { get; internal set; }
+    public int GuardLandings { get; internal set; }
+    public int RimFits { get; internal set; }
+    public int RimContacts { get; internal set; }
+    public int PricePops { get; internal set; }
+    public int PriceAdds { get; internal set; }
+    public int PriceHits { get; internal set; }
+    public int FrontWins { get; internal set; }
+    public int RadialProbes { get; internal set; }
+    public int RadialMoves { get; internal set; }
+    public int SeamPairs { get; internal set; }
+    public int SeamProbes { get; internal set; }
+    public int SeamMatches { get; internal set; }
+    public int SeamWins { get; internal set; }
+    public int WaterJoinPairs { get; internal set; }
+    public int WaterJoinWins { get; internal set; }
+    public int ReusedJoins { get; internal set; }
+    public int PaymentBids { get; internal set; }
+    public int PaymentProbes { get; internal set; }
+    public int PaymentWins { get; internal set; }
+    public IReadOnlyDictionary<string,double>? EdgeCosts { get; internal set; }
+    public IReadOnlyDictionary<string,double>? PrefixCosts { get; internal set; }
     public IReadOnlyDictionary<string,int>? OrderAttempts { get; internal set; }
-    public IReadOnlyDictionary<string,double>? OrderFinishes { get; internal set; }
     public IReadOnlyDictionary<string,double>? OrderVerified { get; internal set; }
-    public IReadOnlyDictionary<string,int>? TransferAttempts { get; internal set; }
-    public IReadOnlyDictionary<string,double>? TransferPrices { get; internal set; }
-    public int SplicePortals { get; internal set; }
-    public int SpliceTails { get; internal set; }
-    public int SpliceReplays { get; internal set; }
-    public int SpliceChecks { get; internal set; }
-    public int SpliceWins { get; internal set; }
-    public int SpliceTripleTrials { get; internal set; }
-    public int SpliceTripleWins { get; internal set; }
-    public double SpliceSavings { get; internal set; }
-    public double SpliceSeconds { get; internal set; }
     public IReadOnlyDictionary<string,int>? ChainTotals { get; internal set; }
     public Dictionary<string,int> QueueReviews { get; } = new();
     public int PortfolioWaves { get; internal set; }

@@ -293,18 +293,57 @@ public static partial class CompoundPlanner
                 }
             }
 
+            // Traverse free transitions on the current purchase before consuming the tail.
+            // Each traversal starts with the same inventory and collected effects.
+            private void FollowExits(Stop first, Func<Point2,double> distance, Action<Stop> visit)
+            {
+                var queue = new Queue<Stop>();
+                var seen = new Dictionary<(Point2, float, ulong), float>();
+                void Enqueue(Stop hit)
+                {
+                    var key = (hit.At, hit.Angle, hit.Tail?.Signature ?? 0UL);
+                    if (seen.TryGetValue(key, out var hp) && hp >= hit.Health) return;
+                    seen[key] = hit.Health;
+                    queue.Enqueue(hit);
+                }
+
+                Enqueue(first);
+                while (queue.Count > 0 && !_expired())
+                {
+                    var p = queue.Dequeue();
+                    visit(p);
+                    PourPortals(p, _tour._gates, distance, Enqueue, relay:true);
+                    if (p.Tail is not { Length: > .02f } path) continue;
+                    foreach (var gate in _tour._gates)
+                    {
+                        var center = gate.ColliderCenter - p.At - _world.Physics.Offset.Rotate(p.Angle);
+                        float radius = gate.ColliderRadius + _world.Physics.Radius - .16f;
+                        if (radius <= 0 || !path.Bounds.Expand(radius).Contains(center)) continue;
+                        ReachabilitySearch.InsideDisk(path, center, radius, .02f, path.Length, arc =>
+                        {
+                            if (_expired()) return true;
+                            if (arc < .01f || Travel(p, null, stop:arc) is not {} pivot ||
+                                _sim.TouchingVortex(pivot.At, pivot.Angle, 0) != gate ||
+                                Teleport(pivot, gate) is not {} exit) return false;
+                            Enqueue(exit);
+                            return true;
+                        });
+                    }
+                }
+            }
+
             // A return ray may cross a vortex even when the straight path to
             // the destination would not. Enter at the projected centre or on
             // the near side of the chord, then keep any paid remainder.
             private void PourPortals(Stop from, VortexDefinition[] gates, Func<Point2,double> distance,
-                Action<Stop> offer)
+                Action<Stop> offer,bool relay=false)
             {
                 var v=_home-from.At;
                 float length=v.Length;
                 if (length<.08f) return;
                 var unit=v/length;
                 var centerOffset=_world.Physics.Offset.Rotate(from.Angle);
-                double before=distance(from.At);
+                double before=relay ? 0 : distance(from.At);
                 int attempts=0;
                 foreach (var gate in gates)
                 {
@@ -313,8 +352,10 @@ public static partial class CompoundPlanner
                     if (along<=.02f || along>=length) continue;
                     float r=gate.ColliderRadius+_world.Physics.Radius-.18f;
                     float normal=Point2.Cross(unit,diff);
-                    if (r<=0 || Math.Abs(normal)>=r || distance(gate.ExitCenter)+.5>=before) continue;
-                    if (_expired() || ++attempts>3) break;
+                    // Intermediate exits need not move closer on their own. The
+                    // caller tracks identical landings across water-only hops.
+                    if (r<=0 || Math.Abs(normal)>=r || !relay && distance(gate.ExitCenter)+.5>=before) continue;
+                    if (_expired() || !relay && ++attempts>3) break;
                     float half=MathF.Sqrt(r*r-normal*normal);
                     for (int k=0;k<2;k++)
                     {

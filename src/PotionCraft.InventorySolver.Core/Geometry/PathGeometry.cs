@@ -124,6 +124,69 @@ public sealed class Polyline
         if (append) points[count]=end;
         return new Polyline(points);
     }
+    // Cold probes only read an arc once. A view shares the immutable source
+    // and replaces the last vertex, preserving the exact single-precision
+    // length of Prefix (which can differ from the requested distance).
+    internal readonly struct StrokeView
+    {
+        private readonly Polyline _source;
+        private readonly int _last;
+        internal readonly Point2 End;
+        internal readonly float Length;
+        internal int Count => _last + 1;
+        internal Point2 this[int index] => index == _last ? End : _source._points[index];
+
+        internal StrokeView(Polyline source)
+        {
+            _source = source;
+            _last = source._points.Length - 1;
+            End = source.End;
+            Length = source.Length;
+        }
+
+        internal StrokeView(Polyline source, float distance)
+        {
+            _source = source;
+            distance = Math.Max(0, Math.Min(source.Length, distance));
+            int prior = source.FirstAfter(distance, false) - 1;
+            var end = source.AtDistance(distance);
+            float extra = source._points[prior].DistanceTo(end);
+            bool append = extra > 1e-7f;
+            _last = append ? prior + 1 : prior;
+            End = append ? end : source._points[prior];
+            Length = append ? source._arc[prior] + extra : source._arc[prior];
+        }
+
+        internal Bounds2 Bounds
+        {
+            get
+            {
+                if (_last == _source._points.Length - 1 &&
+                    End.X == _source.End.X && End.Y == _source.End.Y) return _source.Bounds;
+                float minX = End.X, minY = End.Y, maxX = End.X, maxY = End.Y;
+                for (int i = 0; i < _last; i++)
+                {
+                    var p = _source._points[i];
+                    minX = Math.Min(minX, p.X);
+                    minY = Math.Min(minY, p.Y);
+                    maxX = Math.Max(maxX, p.X);
+                    maxY = Math.Max(maxY, p.Y);
+                }
+                return new Bounds2(minX, minY, maxX, maxY);
+            }
+        }
+
+        internal Point2 Advance(float distance, ref int segment)
+        {
+            if (distance >= Length || _last == 0) return End;
+            while (segment < _last && _source._arc[segment] < distance) ++segment;
+            if (segment < _last) return _source.Interpolate(distance, segment);
+            var start = _source._points[segment - 1];
+            float cursor = _source._arc[segment - 1], span = Length - cursor;
+            return span > 0 ? start + (End - start) * ((distance - cursor) / span) : End;
+        }
+    }
+
     public Polyline TailRelative(float distance)
     {
         var origin=AtDistance(distance);

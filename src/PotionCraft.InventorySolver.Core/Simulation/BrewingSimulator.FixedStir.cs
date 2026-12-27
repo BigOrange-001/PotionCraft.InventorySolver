@@ -10,6 +10,13 @@ public sealed partial class BrewingSimulator
     private bool _spoonFrames,_brakeAtWalls;
     private float _boneMargin;
 
+    internal BrewingSimulator CopyForReplay() =>
+        new BrewingSimulator(_map,_settings,_cancellation,_allowVortex,_index,_atlas!=null)
+        {
+            _renderHz=_renderHz, _renderPhase=_renderPhase, _spoonFrames=_spoonFrames,
+            _brakeAtWalls=_brakeAtWalls, _boneMargin=_boneMargin
+        };
+
     // Additional stress probe for cold stirring only. Leave the nominal
     // simulator, steering speed, portal activation and healing unchanged.
     internal BrewingSimulator WithBoneMargin(float hz,float phase,float margin)
@@ -55,7 +62,7 @@ public sealed partial class BrewingSimulator
             return 1;
         var center=position+_settings.Offset.Rotate(angle);
         _index.Query(Bounds2.Segment(center,center).Expand(_settings.Radius+Approach+_settings.BoxSkin),
-            _nearby,_seen);
+            _nearby);
         var cap=EdgeTicks(center,true);
         return Math.Min(1,cap*_settings.FixedDeltaTime/dt);
     }
@@ -104,6 +111,10 @@ public sealed partial class BrewingSimulator
     // by zone type: leaving one patch and entering another is not a Stay event.
     public StirResult StirPhysical(Point2 start, Polyline path, float angle, float health,
         Action? checkpoint = null, Action<float, Point2, float>? observe = null, float? arcPerTick = null, float? fixedDeltaTime = null)
+        => StirPhysical(start, new Polyline.StrokeView(path), angle, health, checkpoint, observe, arcPerTick, fixedDeltaTime);
+
+    internal StirResult StirPhysical(Point2 start, in Polyline.StrokeView path, float angle, float health,
+        Action? checkpoint = null, Action<float, Point2, float>? observe = null, float? arcPerTick = null, float? fixedDeltaTime = null)
     {
         var tick = arcPerTick ?? (_settings.ColdStirArc > 0 ? _settings.ColdStirArc : ReferenceStirArc);
         if (!float.IsFinite(tick) || tick < .0001f) throw new ArgumentOutOfRangeException(nameof(arcPerTick));
@@ -124,7 +135,7 @@ public sealed partial class BrewingSimulator
         if (ticksPerFrame<1) maxStep=Math.Max(maxStep,tick*Math.Max(1,ratio)*2);
         var guard = _settings.Radius + _settings.Clearance;
         var reach = _settings.Radius + Math.Max(_settings.Clearance, _settings.BoxSkin) + _boneMargin;
-        var origin = path.Points[0];
+        var origin = path[0];
         var pos = start;
         var priorCenter = pos + offset;
         var lost = default(Point2);
@@ -149,7 +160,7 @@ public sealed partial class BrewingSimulator
             if (frame == 1 || !cache.Contains(center))
             {
                 cache = Bounds2.Segment(center, center).Expand(.5f);
-                _index.Query(cache.Expand(reach + (_spoonFrames ? Math.Max(Approach,maxStep) : maxStep)), _nearby, _seen);
+                _index.Query(cache.Expand(reach + (_spoonFrames ? Math.Max(Approach,maxStep) : maxStep)), _nearby);
             }
 
             int ticks=1;

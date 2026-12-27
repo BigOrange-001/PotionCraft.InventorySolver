@@ -10,6 +10,17 @@ public readonly struct RecipeReplayResult
 {
     public RecipeReplayResult(bool success, Point2 position, float angle, float minimumHealth, int tier, string failure = "")
     { Failure = failure; Success = success; Position = position; Angle = angle; MinimumHealth = minimumHealth; Tier = tier; }
+    // Positive only for a simulated cold stroke that failed during replay.
+    internal int FailedStrokePrefix { get; }
+    // The action where a stress probe failed can guide scheduling. Only
+    // FailedStrokePrefix on the fixed cadence screen is a hard exclusion.
+    internal int FailedAt { get; }
+    internal RecipeReplayResult(Point2 position,float angle,float minimum,string failure,int prefix,bool cold=true)
+        : this(false,position,angle,minimum,0,failure)
+    {
+        FailedAt=prefix;
+        FailedStrokePrefix=cold ? prefix : 0;
+    }
     public string Failure { get; }
     public bool Success { get; }
     public Point2 Position { get; }
@@ -39,7 +50,8 @@ public static class RecipeReplay
         Func<int, int, float>? pulseDelta = null, PulseTiming pulseTiming = PulseTiming.WithCooling,
         Action<float, PendingSegment[]>? onCollect = null, bool correctFinalPour = true,bool followArcMarkers=true,
         Func<int,BrewingSimulator>? stepSimulator=null,Action<int,float>? onDamage=null,
-        Action<int,Point2,float,float,Polyline>? observeTail=null)
+        Action<int,Point2,float,float,Polyline>? observeTail=null,
+        Action<int,Point2,float,Polyline>? observeStroke=null)
     {
         var profiles = capturedProfiles ?? MakeProfiles(request);
         request = CustomerBonuses.Apply(request);
@@ -51,7 +63,9 @@ public static class RecipeReplay
         var constraints = new OrderConstraints(request.Snapshot.Order, request.RespectOrder);
         simulator ??= new BrewingSimulator(request.World.Map, request.World.Physics, allowVortex: request.AllowVortex,useAtlas:false);
         var nominalPosition = nominalStart ?? position;
-        RecipeReplayResult Fail(string reason = "Action") => new RecipeReplayResult(false, position, angle, minimum, 0, reason);
+        int through=0;
+        RecipeReplayResult Fail(string reason = "Action") =>
+            new RecipeReplayResult(position,angle,minimum,reason,through,cold:false);
         if (constraints.UnsupportedReason != null || !constraints.TierSatisfiesMandatory(plan.PredictedTier) ||
             constraints.InitialViolation(request.Snapshot, request.Target, request.RespectOrder) != null) return Fail("Order");
         var compound = request.Compound;
@@ -64,6 +78,7 @@ public static class RecipeReplay
         float queueArc=0;
         for (var index = 0; index < plan.Steps.Count; index++)
         {
+            through=index+1;
             checkpoint?.Invoke();
             if (stepSimulator!=null) simulator=stepSimulator(index);
             if (compound != null && index > nextCollect)
@@ -152,12 +167,13 @@ public static class RecipeReplay
                     if (distance > segment.Path.Length + 0.0001f) return Fail();
                     var prefix = s.StirToEnd ? segment.Path : segment.Path.Prefix(distance);
                     travel = prefix.Length;
+                    observeStroke?.Invoke(index,position,angle,prefix);
                     var moved = Stir(request.World.Physics, simulator, position, prefix, angle, health, checkpoint);
                     if (onDamage!=null && moved.Minimum<health) onDamage(index,moved.Minimum);
                     minimum = Math.Min(minimum, moved.Minimum);
                     position = moved.EndPosition;
                     health = moved.Health;
-                    if (!moved.Success) return Fail(moved.Reason);
+                    if (!moved.Success) return new RecipeReplayResult(position,angle,minimum,moved.Reason,index+1);
                     var tail = s.StirToEnd ? Polyline.Empty : segment.Path.TailRelative(distance);
                     if (tail.Length > 0.0001f) pending.Insert(0, new PendingSegment(tail, false));
                 }
@@ -298,6 +314,10 @@ public static class RecipeReplay
     // Both incremental expansion and the final replay use exactly the same stroke.
     internal static StirResult Stir(PhysicsSettings physics, BrewingSimulator simulator, Point2 start,
         Polyline path, float angle, float health, Action? checkpoint)
+        => Stir(physics, simulator, start, new Polyline.StrokeView(path), angle, health, checkpoint);
+
+    internal static StirResult Stir(PhysicsSettings physics, BrewingSimulator simulator, Point2 start,
+        in Polyline.StrokeView path, float angle, float health, Action? checkpoint)
     {
         if (simulator.IsContactFree(start, path.Bounds, angle))
         {
@@ -307,10 +327,10 @@ public static class RecipeReplay
         if (physics.ColdStirArc > 0 || physics.SwampPathDeletion > 0)
             return simulator.StirPhysical(start, path, angle, health, checkpoint);
         var minimum = health;
-        for (var i = 1; i < path.Points.Count; i++)
+        for (var i = 1; i < path.Count; i++)
         {
             if ((i & 31) == 0) checkpoint?.Invoke();
-            var moved = simulator.StirSegment(start, path.Points[i] - path.Points[i - 1], angle, health);
+            var moved = simulator.StirSegment(start, path[i] - path[i - 1], angle, health);
             if (!moved.Success) return moved;
             start = moved.EndPosition;
             health = moved.Health;

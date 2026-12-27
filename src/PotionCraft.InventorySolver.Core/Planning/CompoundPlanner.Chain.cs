@@ -16,8 +16,7 @@ public static partial class CompoundPlanner
             Built, Landed, BetterRank, Jumped, Visited, SameCell, Expanded,
             Extended, LongQueue, Guided, Cycled, Hit,
             Kept, Screened, Saved, Complete, Tried, Replayed, Accepted,
-            Reserved, Resumed, Advanced, OverPrice, DeferredReplay, Rebuilding,
-            Reordered, Borrowed
+            Reserved, Resumed, Advanced, Reordered
         }
 
         internal sealed class ChainCounts
@@ -25,8 +24,7 @@ public static partial class CompoundPlanner
             private static readonly string[] Names = Enum.GetNames(typeof(Stage));
             internal readonly int[] All = new int[Names.Length], Turned = new int[Names.Length];
             internal readonly int[] Long = new int[Names.Length];
-            internal int RebuildAttempts, RefitAttempts, ImprovedDrafts, RefitImprovements, ImprovedWinner;
-            internal int BestDraftTenths, BestRefinedTenths;
+            internal readonly int[] Proposed = new int[Names.Length];
             internal Dictionary<string,int> Snapshot()
             {
                 var data = new Dictionary<string,int>();
@@ -35,14 +33,8 @@ public static partial class CompoundPlanner
                     data[Names[i]]=All[i];
                     data["Salt"+Names[i]]=Turned[i];
                     data["LongOnly"+Names[i]]=Long[i];
+                    data["Coupled"+Names[i]]=Proposed[i];
                 }
-                data["DraftRebuilds"]=RebuildAttempts;
-                data["DraftRefits"]=RefitAttempts;
-                data["DraftImprovements"]=ImprovedDrafts;
-                data["DraftRefitImprovements"]=RefitImprovements;
-                data["DraftWins"]=ImprovedWinner;
-                data["DraftBestTenths"]=BestDraftTenths;
-                data["DraftRefinedTenths"]=BestRefinedTenths;
                 return data;
             }
         }
@@ -53,14 +45,17 @@ public static partial class CompoundPlanner
             private readonly ChainTrace? _previous;
             private readonly bool _salt;
             private readonly bool _long;
+            private readonly bool _proposed;
             internal readonly bool HasLong;
             private int _flags;
             internal readonly int Count;
-            internal ChainTrace(ChainCounts counts, ChainTrace? previous, bool salt, int count, int throws=0)
+            internal ChainTrace(ChainCounts counts, ChainTrace? previous, bool salt, int count, int throws=0,
+                bool proposed=false)
             {
                 _counts=counts;
                 _previous=previous;
                 _salt=salt;
+                _proposed=proposed;
                 Count=count;
                 _long=throws>=5;
                 HasLong=_long || previous?.HasLong==true;
@@ -78,6 +73,7 @@ public static partial class CompoundPlanner
                 Interlocked.Increment(ref _counts.All[(int)stage]);
                 if (_salt) Interlocked.Increment(ref _counts.Turned[(int)stage]);
                 if (_long) Interlocked.Increment(ref _counts.Long[(int)stage]);
+                if (_proposed) Interlocked.Increment(ref _counts.Proposed[(int)stage]);
                 if (stage >= Stage.Hit) _previous?.Mark(stage);
             }
         }
@@ -198,6 +194,51 @@ public static partial class CompoundPlanner
 
         private sealed partial class LegSearch
         {
+            // Compare two-purchase closures against
+            // the current price ceiling. Every pair gets the whole range of
+            // water fractions; inventory and motion still use the live state.
+            private void BridgeTo(Stop p,Point2 aim,double limit,bool carry,Func<Stop,bool> accept)
+            {
+                var menu=_tour._ordinary;
+                if (p.Tail!=null || p.Count+2>_tour._options.MaxIngredients || menu.Length==0 ||
+                    p.Cost+2*menu[0].Item.BasePrice>=limit || _expired()) return;
+                var start=p.At-_home;
+                var target=aim-_home;
+                float gap=_tour.Gap(p.At,aim);
+                if (gap>2*_tour._reach+.001f) return;
+                double best=limit-p.Cost;
+                foreach (var a in menu)
+                {
+                    if (a.Item.BasePrice+menu[0].Item.BasePrice>=best || _expired()) break;
+                    if (a.Reach+_tour._reach+.001f<gap || !p.Available(a)) continue;
+                    var first=a.Profile.GroundTrack;
+                    foreach (var b in menu)
+                    {
+                        double price=a.Item.BasePrice+b.Item.BasePrice;
+                        if (price>=best) break;
+                        if (a.Reach+b.Reach+.001f<gap || !p.Available(b)) continue;
+                        var second=b.Profile.GroundTrack;
+                        if (!first.MayBridge(second,start,target)) continue;
+                        if (_expired()) return;
+                        int tried=0;
+                        first.VisitBridge(second,start,target,(x,f,y)=>
+                        {
+                            if (++tried>6 || _expired()) return true;
+                            PairProbes++;
+                            var pre=Travel(p,a,a.Profile.GrindAtArc(x));
+                            if (pre==null || !pre.Available(b)) return false;
+                            if (f<1 && (pre=Pour(pre,_home+(pre.At-_home)*f))==null) return false;
+                            bool Add(Stop? s) => s!=null && s.At.DistanceTo(aim)<.01f && accept(s);
+                            var found=Add(Travel(pre,b,b.Profile.GrindAtArc(y)));
+                            if (carry && y<b.Profile.Full.Length-.025f)
+                                found|=Add(Travel(pre,b,stop:y));
+                            if (found) best=price;
+                            return found;
+                        },_expired);
+                    }
+                }
+            }
+
             private Stop? MatchPair(Stop from, Point2 delta, Point2? entry, int variant, bool precise)
             {
                 var index=_tour._cache.Pairs;
@@ -333,7 +374,7 @@ public static partial class CompoundPlanner
                 return Queue(from,links,grind,turns);
             }
 
-            private Stop? Queue(Stop from, Material[] links, float[] grind, float[] turns)
+            private Stop? Queue(Stop from, Material[] links, float[] grind, float[] turns,bool proposed=false)
             {
                 if (_expired()) return null;
                 var p=from;
@@ -357,7 +398,7 @@ public static partial class CompoundPlanner
                     p=turned;
                 }
                 CorridorLinks++;
-                p.Trace=new ChainTrace(_tour._cache.Chains,from.Trace,salted,p.Count,links.Length);
+                p.Trace=new ChainTrace(_tour._cache.Chains,from.Trace,salted,p.Count,links.Length,proposed);
                 if (from.Tail!=null) p.Trace.Mark(Stage.Extended);
                 return p;
             }

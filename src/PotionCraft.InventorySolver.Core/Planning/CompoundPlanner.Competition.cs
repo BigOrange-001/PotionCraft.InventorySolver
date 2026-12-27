@@ -1,9 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
-using PotionCraftInventorySolver.Core.Geometry;
-using PotionCraftInventorySolver.Core.Model;
 using PotionCraftInventorySolver.Core.Simulation;
+using PotionCraftInventorySolver.Core.Model;
 
 namespace PotionCraftInventorySolver.Core.Planning;
 
@@ -11,36 +10,39 @@ public static partial class CompoundPlanner
 {
     internal sealed partial class EffectTour
     {
-        // A mask identifies a set, not a permutation. Dedicated workers
-        // resume only the actual ordered prefix. Other workers can still
-        // borrow prefixes across orders and use the splice bank.
+        // Compete on full orders, resuming only their own screened prefixes.
         internal sealed class Competition
         {
             internal readonly Dictionary<int,List<Stop>> Prefixes=new();
             internal readonly Dictionary<int,int> Attempts=new();
-            internal readonly Dictionary<int,double> Finished=new();
-            internal readonly Dictionary<(int,int),List<Transfer>> Legs=new();
-            internal readonly Dictionary<(int,int),List<Transfer>> Observed=new();
-            internal readonly Dictionary<(int,int),int> Probes=new();
             internal readonly Dictionary<int,string> Labels=new();
             internal readonly Dictionary<int,double> Verified=new();
-            internal readonly Dictionary<(int,int),string> Names=new();
-            internal int Batch;
+            internal readonly Dictionary<int,Effort> Costs=new();
 
-            internal sealed class Transfer
+            internal sealed class Effort
             {
-                internal readonly Stop From;
-                internal readonly RecipeStep[] Steps;
-                internal readonly double Price;
-                internal Transfer(Stop from,Stop end)
+                internal double Best=double.PositiveInfinity;
+                internal long SinceImprovement;
+                internal void Record(double score,long work)
                 {
-                    From=from;
-                    Price=end.Cost-from.Cost;
-                    var moves=new List<RecipeStep>();
-                    for (var p=end;p!=from;p=p.Parent!) moves.Add(p.Step!);
-                    moves.Reverse();
-                    Steps=moves.ToArray();
+                    if (score<Best-.05) { Best=score; SinceImprovement=0; }
+                    else SinceImprovement+=work;
                 }
+            }
+
+            // Prices observed during this search only. Different entries may have
+            // incompatible end states. Never use these diagnostics as bounds or steps.
+            internal readonly Dictionary<(string from, string to),double> Fares = new();
+
+            internal void Observe(Stop end)
+            {
+                if (end.Step?.Action != RecipeAction.Collect) return;
+                var prev = end.Parent;
+                while (prev?.Step != null && prev.Step.Action != RecipeAction.Collect)
+                    prev = prev.Parent;
+                var key = (prev?.Step?.IngredientId ?? "", end.Step.IngredientId);
+                double price = end.Cost - (prev?.Cost ?? 0);
+                if (!Fares.TryGetValue(key, out var old) || price < old) Fares[key] = price;
             }
 
             internal void Save(int key, Stop point)
@@ -56,30 +58,74 @@ public static partial class CompoundPlanner
                 KeepPrefix(pool,point,5);
             }
 
-            internal bool Add((int,int) key,Stop from,Stop end,bool observed=false)
-            {
-                var bank=observed ? Observed : Legs;
-                if (!bank.TryGetValue(key,out var list)) bank[key]=list=new List<Transfer>();
-                double price=end.Cost-from.Cost;
-                int same=list.FindIndex(t=>t.From.At.DistanceTo(from.At)<.16f &&
-                    Math.Abs(TierRules.DeltaAngle(t.From.Angle,from.Angle))<2 &&
-                    (t.From.Tail?.Signature??0)==(from.Tail?.Signature??0));
-                if (same>=0 && list[same].Price<=price+.0001 || same<0 && list.Count==8 && list[7].Price<=price) return false;
-                if (same>=0) list.RemoveAt(same);
-                list.Add(new Transfer(from,end));
-                list.Sort((a,b)=>a.Price.CompareTo(b.Price));
-                if (list.Count>8) list.RemoveAt(8);
-                return true;
-            }
-
             internal void Report(SearchDiagnostics stats)
             {
                 stats.OrderAttempts=Attempts.ToDictionary(k=>Labels[k.Key],k=>k.Value);
-                stats.OrderFinishes=Finished.ToDictionary(k=>Labels[k.Key],k=>k.Value);
                 stats.OrderVerified=Verified.ToDictionary(k=>Labels[k.Key],k=>k.Value);
-                stats.TransferAttempts=Probes.ToDictionary(k=>Names[k.Key],k=>k.Value);
-                stats.TransferPrices=Legs.ToDictionary(k=>Names[k.Key],k=>k.Value[0].Price);
+                var costs = new Dictionary<string,double>();
+                foreach (var entry in Prefixes.Values)
+                {
+                    var point = entry[0];
+                    var effects = new Stack<string>();
+                    for (; point?.Step != null; point = point.Parent)
+                        if (point.Step.Action == RecipeAction.Collect)
+                            effects.Push(point.Step.IngredientId);
+                    costs[string.Join(">", effects)] = entry.Min(p => p.Cost);
+                }
+                stats.PrefixCosts = costs;
+                stats.EdgeCosts = Fares.ToDictionary(k => k.Key.from + ">" + k.Key.to, k => k.Value);
             }
+        }
+
+        // One directed transition can appear in many permutations. Keep the
+        // cheapest predicted completion for each, attached to its real history.
+        internal Checkpoint[] Departures(List<EffectGoal[]> paths, Competition competition, double ceiling, int slots, bool focus = false)
+        {
+            if (competition.Prefixes.Count == 0 || slots == 0) return Array.Empty<Checkpoint>();
+            var best = new Dictionary<(int mask, int last, int next), Checkpoint>();
+            foreach (var path in paths)
+            {
+                int code = 0, mask = 0;
+                for (int i = 0; i < path.Length - 1; ++i)
+                {
+                    int last = _bits[path[i]];
+                    code = (code << 5) | last;
+                    mask |= last;
+                    if (!competition.Prefixes.TryGetValue(code, out var arrivals)) continue;
+                    var key = (mask, last, _bits[path[i+1]]);
+                    best.TryGetValue(key, out var leader);
+                    foreach (var state in arrivals)
+                    {
+                        if (state.Cost > ceiling + .00001) continue;
+                        double score = Estimate(path, state, i+1);
+                        if (leader != null && leader.Score <= score) continue;
+                        leader = best[key] = new Checkpoint(state, path, i+1, score);
+                    }
+                }
+            }
+            // Compare across depths by predicted total cost. Guarantee a slot
+            // at every reached depth even if the terrain model is optimistic.
+            var ranked = best.Values.OrderBy(p => p.Score).ToArray();
+            if (focus)
+            {
+                // Later handoffs have more real cost and less optimistic forecast.
+                // Give the leading transitions at each depth independent attempts.
+                var levels = ranked.GroupBy(p => p.Next).Select(g => g.ToArray()).ToArray();
+                if (levels.Length == 0) return Array.Empty<Checkpoint>();
+                var work = new Checkpoint[slots];
+                for (int k = 0; k < slots; k++)
+                {
+                    var level = levels[k % levels.Length];
+                    int rank = k / levels.Length;
+                    // Visit 0,0,1,0,1,2,... so the best transition gets the
+                    // largest share without excluding the runners-up.
+                    int row = (int)((Math.Sqrt(8 * rank + 1) - 1) / 2);
+                    work[k] = level[(rank - row*(row+1)/2) % level.Length];
+                }
+                return work;
+            }
+            return ranked.GroupBy(p => p.Next).Select(g => g.First())
+                .Concat(ranked).Distinct().Take(slots).ToArray();
         }
 
         internal int OrderKey(IEnumerable<EffectGoal> goals)
@@ -89,158 +135,67 @@ public static partial class CompoundPlanner
             return code;
         }
 
+        // Compare a route's own progress to the work it has received. The
+        // forecast for starting over is independent of a poor first prefix.
+        // Even late in the search keep fresh orders, inexpensive forecasts
+        // and physically advanced continuations competing in every wave.
+        internal EffectGoal[][] OrderTrials(EffectGoal[][] ranked,Competition race,int count)
+        {
+            if (count<=0) return Array.Empty<EffectGoal[]>();
+            double unit=_ordinary.Length==0 ? 1 : _ordinary[0].Item.BasePrice;
+            double Prior(EffectGoal[] path)
+            {
+                double price=0;
+                var at=_request.Snapshot.Brew!.Position;
+                string prev="";
+                foreach (var g in path)
+                {
+                    var name="effect:"+g.Target.EffectId;
+                    double estimate=Fare(at,g);
+                    if (race.Fares.TryGetValue((prev,name),out double seen))
+                        estimate+=.4*Math.Clamp(seen-estimate,-3*unit,unit);
+                    price+=estimate;
+                    at=g.Target.Position;
+                    prev=name;
+                }
+                return price;
+            }
+            var priced=ranked.Select(path=>
+            {
+                int key=OrderKey(path);
+                var effort=race.Costs.GetValueOrDefault(key);
+                double idle=unit*Math.Log(1+(effort?.SinceImprovement ?? 0)/25000d);
+                double prior=Prior(path);
+                double cost=Math.Min(Estimate(path),prior+unit);
+                return (path,prior,priority:cost+idle,tries:race.Attempts.GetValueOrDefault(key));
+            }).ToArray();
+            int share=Math.Max(1,count/3);
+            var fresh=priced.OrderBy(p=>p.tries).Take(share);
+            var alternate=priced.OrderBy(p=>p.prior+.5*unit*Math.Log(1+p.tries))
+                .GroupBy(p=>p.path[0]).Select(g=>g.First()).Take(share);
+            return fresh.Concat(alternate).Concat(priced.OrderBy(p=>p.priority))
+                .Select(p=>p.path).Distinct().Take(count).ToArray();
+        }
+
         // A general worker may have taken a prefix from another order.
         // Only the collected effects on the real, screened path count.
         internal void ShareArrival(Competition race,Stop end)
         {
             if (end.Step?.Action!=RecipeAction.Collect) return;
-            int code=0,shift=0,seen=0;
-            Stop origin=end;
-            for (var p=end;p!=null;p=p.Parent)
+            int code = 0, shift = 0, seen = 0;
+            for (var p = end; p?.Step != null; p = p.Parent)
             {
-                if (p.Step==null)
-                {
-                    if (origin==end) origin=p;
-                    break;
-                }
-                if (p.Parent==null) return; // detached boundary marker
-                if (p.Step.Action!=RecipeAction.Collect) continue;
-                var goal=_request.Compound!.Find(p.Step.IngredientId);
-                if (goal==null || (seen&_bits[goal])!=0) return;
-                int bit=_bits[goal];
-                if (shift==5) origin=p;
-                code|=bit<<shift;
-                seen|=bit;
-                shift+=5;
+                if (p.Parent == null) return;
+                if (p.Step.Action != RecipeAction.Collect) continue;
+                var goal = _request.Compound!.Find(p.Step.IngredientId);
+                if (goal == null || (seen & _bits[goal]) != 0) return;
+                int bit = _bits[goal];
+                code |= bit << shift;
+                seen |= bit;
+                shift += 5;
             }
-            if (origin==end) return;
-            race.Save(code,end);
-            race.Add(((code>>5)&31,code&31),origin,end,observed:true);
-        }
-
-        private double Quote(EffectGoal[] order,Competition book)
-        {
-            int key=0,previous=0;
-            double price=0;
-            var at=_request.Snapshot.Brew!.Position;
-            foreach (var goal in order)
-            {
-                int bit=_bits[goal];
-                key=(key<<5)|bit;
-                float raw=_cache.Prices?.Price(_cache.Prices.Source(goal.Target.Position),at)??float.PositiveInfinity;
-                double guess=float.IsFinite(raw) ? raw : 2*Gap(at,goal.Target.Position);
-                if (book.Legs.TryGetValue((previous,bit),out var links)) guess=.2*guess+.8*links[0].Price;
-                price+=guess;
-                if (book.Prefixes.TryGetValue(key,out var list)) price=.6*list[0].Cost+.4*price;
-                at=goal.Target.Position;
-                previous=bit;
-            }
-            return book.Finished.TryGetValue(key,out var actual) ? .75*price+.25*actual : price;
-        }
-
-        // These origins are hypothetical boundary conditions, never
-        // inventory-free forward prefixes. Only the movements *after* the
-        // origin are borrowed. Full replay supplies the real incoming state.
-        private Stop Origin(EffectGoal? source,EffectGoal target,int visit)
-        {
-            var brew=_request.Snapshot.Brew!;
-            if (source==null) return new Stop(brew.Position,brew.Health,angle:brew.Angle);
-            var id=_bits[source];
-            Stop Marker(Point2 at,float health,float angle,Polyline? tail)=>new Stop(at,health,null,
-                new RecipeStep("effect:"+source.Target.EffectId,"",0,"",at,RecipeAction.Collect,angle,amount:source.Tier),tail:tail);
-            var race=_cache.Race!;
-            if (visit%3==0 && race.Observed.TryGetValue((id,_bits[target]),out var samples))
-            {
-                var p=samples[visit/3%samples.Count].From;
-                return Marker(p.At,p.Health,p.Angle,p.Tail);
-            }
-            if (race.Prefixes.TryGetValue(id,out var arrivals) && visit%3!=2)
-            {
-                var p=arrivals[visit%arrivals.Count];
-                return Marker(p.At,p.Health,p.Angle,p.Tail);
-            }
-            var delta=target.Target.Position-source.Target.Position;
-            float aim=AimRadius(_world,source,_angle,out _);
-            var point=source.Target.Position+delta.Rotate(visit*137.508f)*(aim/Math.Max(.001f,delta.Length));
-            return Marker(point,1,_angle,null);
-        }
-
-        private sealed partial class LegSearch
-        {
-            internal int OrderedKey;
-            internal int Reused;
-            internal (int from,int to) Probe;
-            internal Stop? ProbeStart;
-            internal List<Stop>? Arrivals;
-
-            // Reconstruct actual ending health, angle and unspent stroke
-            // before letting a borrowed movement enter the next search leg.
-            private void Borrow(List<Stop> starts,List<Stop> hits,EffectGoal[] order,int i)
-            {
-                var race=_tour._cache.Race!;
-                var key=(i==0?0:_tour._bits[order[i-1]],_tour._bits[order[i]]);
-                if (starts.Count==0 || _expired()) return;
-                race.Legs.TryGetValue(key,out var detached);
-                race.Observed.TryGetValue(key,out var real);
-                if (detached==null && real==null) return;
-                var paths=(detached??Enumerable.Empty<Competition.Transfer>())
-                    .Concat(real??Enumerable.Empty<Competition.Transfer>()).OrderBy(p=>p.Price).ToArray();
-                var r=_tour._request;
-                var query=new SearchRequest(_world,r.Snapshot,order[0].Target,order[0].Radius,
-                    Polyline.Empty,r.RotatePathOnPour,false,r.Revision,allowVortex:r.AllowVortex,
-                    allowRotationSalts:r.AllowRotationSalts,maxTargetTier:order[0].Tier,
-                    compound:new CompoundSpec(order.Take(i+1)),rainbowCap:r.RainbowCap);
-                var ledger=new MaterialCostLedger(r.Snapshot);
-                double best=hits.Count==0 ? _limit : Math.Min(_limit,hits.Min(s=>s.Cost));
-                int probes=0,accepted=0;
-                var options=new List<(Stop start,Competition.Transfer link,int skip,double score)>();
-                foreach (var start in starts.OrderBy(s=>s.Cost).Take(5))
-                foreach (var link in paths)
-                {
-                    if (start.Cost+link.Price>best+.001) break;
-                    if (Ordinary && link.Steps.Any(s=>s.IsTeleportation)) continue;
-                    int skip=0;
-                    if (start.Tail==null && link.From.Tail!=null)
-                    {
-                        if (link.Steps[0].Action!=RecipeAction.Stir || !link.Steps[0].StirToEnd) continue;
-                        skip=1;
-                    }
-                    float gap=(start.At+(start.Tail?.End??default)).DistanceTo(link.From.At+(link.From.Tail?.End??default));
-                    if (gap>2) continue;
-                    options.Add((start,link,skip,start.Cost+link.Price+10*gap));
-                }
-                foreach (var (start,link,skip,_) in options.OrderBy(o=>o.score))
-                {
-                    if (_expired() || probes>=9 || accepted>=2) return;
-                    var from=start.Tail!=null && link.From.Tail==null ? Travel(start,null) : start;
-                    if (from==null) continue;
-                    probes++;
-                    var prior=from.Steps();
-                    var plan=new RecipePlan(r.Snapshot.Sequence,query.Target.Id,prior.Concat(link.Steps.Skip(skip)),"",order[0].Tier);
-                    var trace=new List<RecipeStep>();
-                    Polyline? tail=null;
-                    var health=new List<float>();
-                    var result=RecipeReplay.RunObserved(query,plan,trace:trace,simulator:_sim,correctFinalPour:false,
-                        observe:(k,_,_,hp,_)=>health.Add(hp),
-                        observeTail:(k,_,_,_,path)=>{ if (k==plan.Steps.Count-1) tail=path; });
-                    if (!result.Success || result.MinimumHealth<=_reserve ||
-                        trace[^1].ExpectedRemainingPathLength>.0001f && tail==null) continue;
-                    var s=from;
-                    for (int k=prior.Length;k<trace.Count;++k)
-                    {
-                        var step=trace[k];
-                        double cost=step.Action==RecipeAction.Ingredient ? ledger.Price(step.IngredientId) :
-                            step.Action==RecipeAction.Salt ? ledger.Price(step.IngredientId)*step.Amount : 0;
-                        s=new Stop(step.ExpectedPosition!.Value,health[k],s,step,cost,k==trace.Count-1?tail:null);
-                    }
-                    if (s.Count>_tour._options.MaxIngredients) continue;
-                    if (hits.Any(h=>h.Cost<=s.Cost && h.At.DistanceTo(s.At)<.03f &&
-                        (h.Tail?.Signature??0)==(s.Tail?.Signature??0))) continue;
-                    hits.Insert(0,s);
-                    Reused++;
-                    accepted++;
-                }
-            }
+            race.Observe(end);
+            race.Save(code, end);
         }
     }
 }

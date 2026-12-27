@@ -187,32 +187,128 @@ public sealed class ZoneShape
 
 public sealed class SpatialHash
 {
-    private readonly Dictionary<long, List<int>> _cells = new Dictionary<long, List<int>>();
     private readonly ZoneShape[] _shapes;
     private readonly float _cell;
+    private readonly (int x,int y)[] _first;
+    private readonly int _x0, _y0, _x1, _y1, _height;
+    private readonly int[]? _offsets, _items;
+    private readonly Dictionary<long,List<int>>? _sparse;
+
     public SpatialHash(IEnumerable<ZoneShape> shapes, float cell = 1, CancellationToken cancellation = default)
     {
-        _shapes = shapes.ToArray(); _cell = cell;
-        for (var i = 0; i < _shapes.Length; i++)
+        if (!(cell > 0) || !float.IsFinite(cell)) throw new ArgumentOutOfRangeException(nameof(cell));
+        _shapes = shapes.ToArray();
+        _cell = cell;
+        _first = new (int,int)[_shapes.Length];
+        _x0 = _y0 = int.MaxValue;
+        _x1 = _y1 = int.MinValue;
+        if (_shapes.Length==0) return;
+        for (int i=0;i<_shapes.Length;i++)
         {
-            if ((i & 127) == 0) cancellation.ThrowIfCancellationRequested();
-            var b = _shapes[i].Bounds;
-            for (var x = Cell(b.MinX); x <= Cell(b.MaxX); x++) for (var y = Cell(b.MinY); y <= Cell(b.MaxY); y++)
+            if ((i&127)==0) cancellation.ThrowIfCancellationRequested();
+            var b=_shapes[i].Bounds;
+            var x=Cell(b.MinX);
+            var y=Cell(b.MinY);
+            _first[i]=(x,y);
+            _x0=Math.Min(_x0,x);
+            _y0=Math.Min(_y0,y);
+            _x1=Math.Max(_x1,Cell(b.MaxX));
+            _y1=Math.Max(_y1,Cell(b.MaxY));
+        }
+
+        // A compact index for ordinary maps. Keep widely separated custom
+        // shapes sparse, regardless of the distance between them.
+        long width=(long)_x1-_x0+1, height=(long)_y1-_y0+1;
+        const int maxCells=1024*1024;
+        if (width>maxCells || height>maxCells || width*height>Math.Min(maxCells,4096L+32L*_shapes.Length))
+            _sparse=new Dictionary<long,List<int>>();
+        else
+        {
+            _height=(int)height;
+            _offsets=new int[(int)(width*height)+1];
+        }
+        for (int i=0;i<_shapes.Length;i++)
+        {
+            if ((i&127)==0) cancellation.ThrowIfCancellationRequested();
+            var b=_shapes[i].Bounds;
+            int endX=Cell(b.MaxX),endY=Cell(b.MaxY);
+            for (int x=_first[i].x;x<=endX;x++)
+            for (int y=_first[i].y;y<=endY;y++)
             {
-                var key = Key(x, y); if (!_cells.TryGetValue(key, out var list)) _cells[key] = list = new List<int>(); list.Add(i);
+                if (_offsets!=null) _offsets[Slot(x,y)]++;
+                else
+                {
+                    var key=Key(x,y);
+                    if (!_sparse!.TryGetValue(key,out var list)) _sparse[key]=list=new List<int>();
+                    list.Add(i);
+                }
             }
+        }
+        if (_offsets==null) return;
+        // First accumulate end offsets. Filling backwards converts them
+        // to start offsets and preserves the original order in each cell.
+        for (int j=1;j<_offsets.Length;j++) _offsets[j]=checked(_offsets[j]+_offsets[j-1]);
+        _items=new int[_offsets[^1]];
+        for (int i=_shapes.Length-1;i>=0;i--)
+        {
+            if ((i&127)==0) cancellation.ThrowIfCancellationRequested();
+            var b=_shapes[i].Bounds;
+            int endX=Cell(b.MaxX),endY=Cell(b.MaxY);
+            for (int x=_first[i].x;x<=endX;x++)
+            for (int y=_first[i].y;y<=endY;y++)
+                _items[--_offsets[Slot(x,y)]]=i;
         }
     }
     private int Cell(float n) => (int)Math.Floor(n / _cell);
-    // Int64.GetHashCode folds the halves with XOR. Without mixing, all
-    // diagonal cells collide. An odd multiplier is bijective modulo 2^32.
+    private int Slot(int x,int y) => (x-_x0)*_height+(y-_y0);
     private static long Key(int x, int y) => unchecked(((long)(x * 2654435761u) << 32) | (uint)y);
+
     public void Query(Bounds2 bounds, List<ZoneShape> result, HashSet<int> seen)
     {
-        result.Clear(); seen.Clear();
-        int minY = Cell(bounds.MinY), maxY = Cell(bounds.MaxY), maxX = Cell(bounds.MaxX);
-        for (var x = Cell(bounds.MinX); x <= maxX; x++) for (var y = minY; y <= maxY; y++)
-            if (_cells.TryGetValue(Key(x, y), out var list)) foreach (var i in list)
-                if (seen.Add(i) && _shapes[i].Bounds.Overlaps(bounds)) result.Add(_shapes[i]);
+        // Preserve the public scratch-set contract for external callers.
+        seen.Clear();
+        Scan(bounds,result,seen);
+    }
+    internal void Query(Bounds2 bounds,List<ZoneShape> result) => Scan(bounds,result,null);
+    internal bool AnyOverlap(Bounds2 bounds) => Scan(bounds,null,null);
+
+    private bool Scan(Bounds2 bounds,List<ZoneShape>? result,HashSet<int>? seen)
+    {
+        result?.Clear();
+        int x0=Math.Max(_x0,Cell(bounds.MinX)), y0=Math.Max(_y0,Cell(bounds.MinY));
+        int x1=Math.Min(_x1,Cell(bounds.MaxX)), y1=Math.Min(_y1,Cell(bounds.MaxY));
+        for (int x=x0;x<=x1;x++)
+        for (int y=y0;y<=y1;y++)
+        {
+            int start,end;
+            List<int>? list=null;
+            if (_offsets!=null)
+            {
+                int slot=Slot(x,y);
+                start=_offsets[slot];
+                end=_offsets[slot+1];
+            }
+            else
+            {
+                if (!_sparse!.TryGetValue(Key(x,y),out list)) continue;
+                start=0;
+                end=list.Count;
+            }
+            for (int j=start;j<end;j++)
+            {
+                int i=list==null ? _items![j] : list[j];
+                // A shape and a query each cover a rectangle of cells.
+                // Their first shared cell is (max of the two left edges,
+                // max of the two bottom edges). Visit the shape only there.
+                var first=_first[i];
+                if (x!=x0 && x!=first.x || y!=y0 && y!=first.y) continue;
+                seen?.Add(i);
+                var shape=_shapes[i];
+                if (!shape.Bounds.Overlaps(bounds)) continue;
+                if (result==null) return true;
+                result.Add(shape);
+            }
+        }
+        return result is {Count:>0};
     }
 }

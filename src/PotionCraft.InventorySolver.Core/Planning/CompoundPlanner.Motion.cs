@@ -164,7 +164,7 @@ public static partial class CompoundPlanner
                             var step=_tour._request.RotatePathOnPour ? displacement.Rotate(rotation) : displacement;
                             float gap=(pivot+step+offset.Rotate(rotation)).DistanceTo(center);
                             if (gap>radius) continue;
-                            float score=gap+.06f*arc+.03f*water;
+                            float score=gap;
                             if (!jump && exact && cursor-travel<=.025f)
                             {
                                 var remaining=path.End-displacement;
@@ -255,14 +255,9 @@ public static partial class CompoundPlanner
                 var landing=new Stop(gate.ExitCenter, result.Health, start, new RecipeStep("vortex:" + gate.Id,
                     "漩涡传送", 0, "加热至传送，冷却后继续", gate.ExitCenter, RecipeAction.Vortex,
                     start.Angle, targetHeat:.45f), tail:start.Tail);
-                if (_exits!=null)
-                {
-                    var key=(gate.Id,landing.Tail!=null);
-                    if (!_exits.TryGetValue(key,out var old) || old.Cost>landing.Cost)
-                        _exits[key]=landing;
-                }
                 return landing;
             }
+
         }
     }
 }

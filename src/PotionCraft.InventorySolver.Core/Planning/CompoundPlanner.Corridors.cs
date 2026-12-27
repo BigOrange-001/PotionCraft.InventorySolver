@@ -64,20 +64,114 @@ public static partial class CompoundPlanner
             }
 
             // Stop at a portal's entrance, never aim a stir through its jump.
-            internal Point2 Aim(int goal, Point2 at, float reach)
+            internal Point2 Aim(int goal, Point2 at, float reach) =>
+                Aim(_next[goal],_sources[goal],at,reach);
+
+            private Point2 Aim(int[] route,Point2 target,Point2 at,float reach)
             {
                 int i = Cell(at);
-                if (i < 0) return _sources[goal];
+                if (i < 0) return target;
                 var p = at;
                 for (int n = 0; n < 48; ++n)
                 {
-                    i = _next[goal][i];
-                    if (i < 0) return _sources[goal];
+                    i = route[i];
+                    if (i < 0) return target;
                     if (i >= 2*_cells) return _gates[(i-2*_cells)%_gates.Length].ColliderCenter;
                     p = _motion.Centre(i%_cells);
                     if (p.DistanceTo(at) >= reach) break;
                 }
                 return p;
+            }
+
+            // The reverse field has already discounted this draw. Its endpoints
+            // can have identical prices, so comparing their prices loses the move.
+            internal bool TryDraw(int goal, Point2 from, out Point2 to)
+            {
+                to = from;
+                int start = Cell(from);
+                if (start < 0) return false;
+                int end = _next[goal][start] - _cells;
+                if ((uint)end >= _cells || start == end) return false;
+                var ray = _motion.Origin - from;
+                float length = ray.Length;
+                if (length < .25f) return false;
+                var unit = ray / length;
+                float pull = Math.Min(length, Point2.Dot(_motion.Centre(end) - from, unit));
+                if (pull <= .25f) return false;
+                to = from + unit * pull;
+                return true;
+            }
+
+            private float[] _cost=null!;
+            private FreeMotionAtlas.Rays _rays=null!;
+            private bool Flood(IEnumerable<int> starts,bool reverse,Dictionary<int,List<int>> edges,
+                Func<bool> stop,out float[] fare,out int[]? route)
+            {
+                var grid=_grid;
+                int cells=_cells, w=grid.Width, transit=2*(cells+_gates.Length);
+                var rays=_rays;
+                var cost=_cost;
+                int size=transit+rays.Cell.Length;
+                var distance=fare=new float[size];
+                var next=route=reverse ? new int[size] : null;
+                if (next!=null) Array.Fill(next,-1);
+                Array.Fill(distance,float.PositiveInfinity);
+                var queue=new MinPriorityQueue<int>();
+                foreach (int start in starts)
+                {
+                    distance[start]=0;
+                    queue.Push(start,0);
+                }
+                int work = 0;
+                while (queue.TryPop(out var i,out var d))
+                {
+                    if ((++work & 1023) == 0 && stop()) return false;
+                    if (d > distance[i]) continue;
+                    void Improve(int j, float value)
+                    {
+                        if (value >= distance[j]) return;
+                        distance[j] = value;
+                        // Store a whole inward pull as one waypoint. The
+                        // predecessor of a transit node is already final
+                        // when popped, so a long ray cannot use up Aim's
+                        // lookahead or hide the next portal entrance.
+                        if (next != null) next[j] = i>=transit ? next[i] : i;
+                        queue.Push(j,value);
+                    }
+                    if (edges.TryGetValue(i,out var links))
+                        foreach (var j in links) Improve(j,d);
+                    if(i>=transit)
+                    {
+                        int node=i-transit;
+                        Improve((reverse ? 0 : cells)+rays.Cell[node],d);
+                        int other=reverse ? rays.Outward[node] : rays.Inward[node];
+                        if(other>=0) Improve(transit+other,d);
+                        continue;
+                    }
+                    if (i>=2*cells) continue;
+                    if (!reverse && i<cells)
+                    {
+                        Improve(i+cells,d);
+                        for(int k=rays.Head[i];k>=0;k=rays.Sibling[k]) Improve(transit+k,d);
+                        continue;
+                    }
+                    if (reverse && i>=cells)
+                    {
+                        int a=i-cells;
+                        Improve(a,d);
+                        for(int k=rays.Head[a];k>=0;k=rays.Sibling[k]) Improve(transit+k,d);
+                        continue;
+                    }
+                    int at=i%cells;
+                    for (int k = 0; k < 8; ++k)
+                    {
+                        var (dx,dy) = Compass[k];
+                        if ((uint)(at%w+dx)>=w || (uint)(at/w+dy)>=grid.Height) continue;
+                        int j = at+dx+dy*w;
+                        Improve(reverse ? cells+j : j,d + cost[reverse ? j*8+((k+4)%8) : at*8+k]);
+                    }
+                }
+                return true;
             }
 
             // The support of displacement per gold includes interior grind
@@ -117,12 +211,10 @@ public static partial class CompoundPlanner
                 if (stop()) return null;
                 var map = new Corridors(tour,goals);
                 var grid = map._grid;
-                int cells = map._cells, size = 2*(cells + map._gates.Length), w = grid.Width;
+                int cells = map._cells, w = grid.Width;
                 if (cells > 150000 || stop()) return null;
                 var rays=map._motion.WaterEdges(stop);
                 if (rays==null) return null;
-                int transit=size;
-                size+=rays.Cell.Length;
                 var prices = Rates(tour._stock);
                 var cost = new float[cells * 8];
                 Array.Fill(cost,float.PositiveInfinity);
@@ -188,6 +280,8 @@ public static partial class CompoundPlanner
                     foreach(int i in depart) Edge(hub,i);
                     foreach(int i in jump) if (!field.CanTeleport || !contact.Contains(i)) Edge(cells+i,flight);
                 }
+                map._cost=cost;
+                map._rays=rays;
                 Parallel.For(0,map._forward.Length+goals.Length,parallel,index =>
                 {
                     if (stop()) return;
@@ -196,63 +290,8 @@ public static partial class CompoundPlanner
                     int start = map.Cell(map._sources[id]);
                     if (start < 0) return;
                     if (reverse) start+=cells;
-                    var distance = new float[size];
-                    var next = reverse ? new int[size] : null;
-                    if (next != null) Array.Fill(next,-1);
-                    Array.Fill(distance,float.PositiveInfinity);
-                    var queue = new MinPriorityQueue<int>();
-                    distance[start] = 0;
-                    queue.Push(start,0);
-                    var edges = reverse ? incoming : outgoing;
-                    int work = 0;
-                    while (queue.TryPop(out var i,out var d))
-                    {
-                        if ((++work & 1023) == 0 && stop()) return;
-                        if (d > distance[i]) continue;
-                        void Improve(int j, float value)
-                        {
-                            if (value >= distance[j]) return;
-                            distance[j] = value;
-                            // Store a whole inward pull as one waypoint. The
-                            // predecessor of a transit node is already final
-                            // when popped, so a long ray cannot use up Aim's
-                            // lookahead or hide the next portal entrance.
-                            if (next != null) next[j] = i>=transit ? next[i] : i;
-                            queue.Push(j,value);
-                        }
-                        if (edges.TryGetValue(i,out var links))
-                            foreach (var j in links) Improve(j,d);
-                        if(i>=transit)
-                        {
-                            int node=i-transit;
-                            Improve((reverse ? 0 : cells)+rays.Cell[node],d);
-                            int other=reverse ? rays.Outward[node] : rays.Inward[node];
-                            if(other>=0) Improve(transit+other,d);
-                            continue;
-                        }
-                        if (i>=2*cells) continue;
-                        if (!reverse && i<cells)
-                        {
-                            Improve(i+cells,d);
-                            for(int k=rays.Head[i];k>=0;k=rays.Sibling[k]) Improve(transit+k,d);
-                            continue;
-                        }
-                        if (reverse && i>=cells)
-                        {
-                            int a=i-cells;
-                            Improve(a,d);
-                            for(int k=rays.Head[a];k>=0;k=rays.Sibling[k]) Improve(transit+k,d);
-                            continue;
-                        }
-                        int at=i%cells;
-                        for (int k = 0; k < 8; ++k)
-                        {
-                            var (dx,dy) = Compass[k];
-                            if ((uint)(at%w+dx)>=w || (uint)(at/w+dy)>=grid.Height) continue;
-                            int j = at+dx+dy*w;
-                            Improve(reverse ? cells+j : j,d + cost[reverse ? j*8+((k+4)%8) : at*8+k]);
-                        }
-                    }
+                    if (!map.Flood(new[]{start},reverse,reverse ? incoming : outgoing,stop,
+                        out var distance,out var next)) return;
                     if (reverse) { map._back[id] = distance; map._next[id] = next!; }
                     else map._forward[id] = distance;
                 });

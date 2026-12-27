@@ -58,19 +58,38 @@ for (int n=1;;n++)
     var more = budget.ShouldAdvance(elapsed, outcome.Status, false, d?.DeferredEdges ?? 0, d?.GeometryTimedOut == true);
     var stop = more && progress.Observe(budget,request,best,elapsed);
     slices.Add(new { elapsed, reason=stop ? progress.Reason : null, outcome.Detail, d?.PeakWorkers, d?.GeometryLanes, d?.GeometryPrefixes, d?.FrontierBytes,
-        d?.FirstGoalSeconds, d?.DeferredEdges, d?.GeometryReplays, d?.RejectedIntervals, d?.TourDepths, d?.RefitTrials, d?.RefitWins, d?.GateRefitWins, d?.GateRefitSavings,
-        d?.OrdinaryTours, d?.FreeMoves, d?.RebuildTrials, d?.RebuildWins, d?.StitchWins, d?.ExitOptions, d?.DrawTransfers, d?.SlideTransfers, d?.StirTransfers,
-        d?.ExploreSeconds, d?.RebuildSeconds, d?.PolishSeconds, d?.PairProbes, d?.CorridorLegs, d?.CorridorLinks, d?.TailCycles, d?.FragilePrefixes,
-        d?.SpliceOptions, d?.SpliceTrials, d?.SplicePortals, d?.SpliceTails, d?.SpliceReplays, d?.SpliceChecks, d?.SpliceWins, d?.SpliceSeconds,
-        d?.SpliceTripleTrials, d?.SpliceTripleWins, d?.SpliceSavings,
-        d?.OrderAttempts,d?.OrderFinishes,d?.OrderVerified,d?.TransferAttempts,d?.TransferPrices,d?.BorrowedLegs,d?.SpliceBridgeTrials,d?.SpliceBridgeWins,
+        d?.FirstGoalSeconds, d?.DeferredEdges, d?.GeometryReplays, d?.RejectedIntervals, d?.TourDepths,
+        d?.SkippedReviews, d?.BlockedPrefixes, d?.FailedStrokes, d?.MotionChecks, d?.MotionHits,
+        d?.ExploreSeconds, d?.PairProbes, d?.CorridorLegs, d?.CorridorLinks, d?.TailCycles, d?.FragilePrefixes,
+        d?.IngredientFields, d?.EdgeCosts, d?.PrefixCosts, d?.ChordChecks, d?.ChordHits, d?.OrderAttempts, d?.OrderVerified,
+        d?.ExcludedDepartures, d?.VerifiedShapes, d?.FreshTrials, d?.ReturnTrials, d?.PaidCrossings, d?.TrialFinishes, d?.TrialWins,
+        d?.CoupledFits, d?.EntryMisses, d?.TipMisses, d?.BlockedShots, d?.ShotLandings, d?.ShotContacts, d?.TurnedShots, d?.DrawnShots,
+        d?.PricePops,d?.PriceAdds,d?.PriceHits,d?.FrontWins,d?.RadialProbes,d?.RadialMoves,
+        d?.SeamPairs,d?.SeamProbes,d?.SeamMatches,d?.SeamWins,
+        d?.WaterJoinPairs,d?.WaterJoinWins,d?.ReusedJoins,
+        d?.GuardFits,d?.GuardLandings,
+        d?.PurchaseForks,d?.PurchaseWins,
+        d?.DriftWarnings,d?.SettledSkips,
+        d?.RimFits,d?.RimContacts,
+        d?.PaymentBids,d?.PaymentProbes,d?.PaymentWins,
         d?.ChainTotals, d?.QueueReviews, count=outcome.Candidates.Count, cost=best?.MaterialCost?.Added, best?.IngredientCount });
     if (!string.IsNullOrEmpty(liveTrace) && d?.ChainTotals != null)
-        File.AppendAllText(liveTrace,JsonSerializer.Serialize(new { elapsed, cost=best?.MaterialCost?.Added, d.ChainTotals, d.QueueReviews,
-            d.SpliceOptions,d.SpliceTrials,d.SplicePortals,d.SpliceTails,d.SpliceReplays,d.SpliceChecks,d.SpliceWins,d.SpliceSeconds,
-            d.SpliceTripleTrials,d.SpliceTripleWins,d.SpliceSavings,d.BorrowedLegs,d.SpliceBridgeTrials,d.SpliceBridgeWins,
-            orders=d.OrderAttempts?.Count,finishes=d.OrderFinishes?.Count,verified=d.OrderVerified?.Count,
-            probes=d.TransferAttempts?.Count,legs=d.TransferPrices?.Count }) + "\n");
+        File.AppendAllText(liveTrace,JsonSerializer.Serialize(new { elapsed, cost=best?.MaterialCost?.Added,
+            d.ChainTotals, d.QueueReviews, d.SkippedReviews, d.BlockedPrefixes, d.FailedStrokes,
+            allocated=GC.GetTotalAllocatedBytes(false), pause=GC.GetTotalPauseDuration().TotalSeconds,
+            d.IngredientFields, d.EdgeCosts, d.PrefixCosts, d.TourDepths, d.GeometryReplays, d.RejectedIntervals, cpu=(process.TotalProcessorTime-cpuStart).TotalSeconds,
+            d.ExploreSeconds, d.MotionChecks, d.MotionHits, d.PairProbes, d.CorridorLegs, d.CorridorLinks,
+            d.ExcludedDepartures, d.VerifiedShapes, d.FreshTrials, d.ReturnTrials, d.PaidCrossings, d.TrialFinishes, d.TrialWins,
+            d.CoupledFits, d.EntryMisses, d.TipMisses, d.BlockedShots, d.ShotLandings, d.ShotContacts, d.TurnedShots, d.DrawnShots,
+            d.PricePops,d.PriceAdds,d.PriceHits,d.FrontWins,d.RadialProbes,d.RadialMoves,
+            d.SeamPairs,d.SeamProbes,d.SeamMatches,d.SeamWins,
+            d.WaterJoinPairs,d.WaterJoinWins,d.ReusedJoins,
+            d.GuardFits,d.GuardLandings,
+            d.PurchaseForks,d.PurchaseWins,
+            d.DriftWarnings,d.SettledSkips,
+            d.RimFits,d.RimContacts,
+            d.PaymentBids,d.PaymentProbes,d.PaymentWins,
+            orders=d.OrderAttempts?.Count, verified=d.OrderVerified?.Count }) + "\n");
     if (!more || stop) break;
     outcome = engine.Continue(budget.Options(n, elapsed, request));
 }
@@ -81,11 +100,14 @@ var chain = winner?.Steps.SkipWhile(s => s.Action != RecipeAction.Collect).Skip(
     .TakeWhile(s => s.Action != RecipeAction.Collect).ToArray();
 bool reset = chain?.Any(s => s.Action == RecipeAction.Pour &&
     s.ExpectedPosition?.DistanceTo(first.World.BasePosition) < .001f) == true;
-var plans = outcome.Candidates.Take(3).Select(c => Stress.Evaluate(request, c.Plan, first.MaxTargetTier, true, samples)).ToArray();
+var plans = outcome.Candidates.Take(4).Select(c => Stress.Evaluate(request, c.Plan, first.MaxTargetTier, true, samples)).ToArray();
+var choices=PlanAlternative.Select(outcome.Candidates,request.SafeOnly).Select(c=>new {
+    c.Label,cost=c.Plan.MaterialCost?.Added,ingredients=c.Plan.IngredientCount,
+    route=CompoundPlanner.EffectTour.Routes.Key(c.Plan.Steps) }).ToArray();
 // Measure preview quality separately: the first executable solution
 // might have been superseded before the end of its slice.
 var firstPlan = preview == null ? null : Stress.Evaluate(request, preview.Plan, first.MaxTargetTier, true, samples);
 Console.WriteLine(JsonSerializer.Serialize(new {
     map, targets, fixedOrder, stock, safeOnly=request.SafeOnly, vortex=request.AllowVortex, seconds, workers, samples, cpu, reset, firstSolutionSeconds, elapsed=watch.Elapsed.TotalSeconds,
-    overrun=watch.Elapsed.TotalSeconds>seconds, status=outcome.Status.ToString(), slices, firstPlan, plans
+    overrun=watch.Elapsed.TotalSeconds>seconds, status=outcome.Status.ToString(), slices, firstPlan, plans, choices
 }));
