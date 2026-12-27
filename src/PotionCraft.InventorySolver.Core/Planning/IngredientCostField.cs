@@ -1,17 +1,35 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
 using PotionCraftInventorySolver.Core.Geometry;
 using PotionCraftInventorySolver.Core.Model;
-using PotionCraftInventorySolver.Core.Planning;
 using PotionCraftInventorySolver.Core.Simulation;
+
+namespace PotionCraftInventorySolver.Core.Planning;
 
 // Reverse Dijkstra with real ingredient prices. Only a ranking heuristic:
 // the lattice rounds endpoints and omits heading, exact damage and inventory
 // depletion. Every proposed control must still be simulated forwards.
-sealed class IngredientCostField
+internal sealed class IngredientCostField
 {
     public enum Kind : byte { Goal, Throw, Draw, Swirl, Portal, Crossing }
-    public readonly record struct Advice(Point2 At,Kind Move,IngredientPathProfile? Herb,float Grind);
-    sealed record Edge(int X,int Y,float Cost,IngredientPathProfile? Herb,float Grind,
-        int[] Samples,float Step,int Left,int Right,int Down,int Up);
+    public readonly struct Advice(Point2 at, Kind move, IngredientPathProfile? herb, float grind)
+    {
+        public readonly Point2 At = at;
+        public readonly Kind Move = move;
+        public readonly IngredientPathProfile? Herb = herb;
+        public readonly float Grind = grind;
+    }
+    sealed class Edge(int x, int y, float cost, IngredientPathProfile? herb, float grind,
+        int[] samples, float step, int left, int right, int down, int up)
+    {
+        public readonly int X = x, Y = y, Left = left, Right = right, Down = down, Up = up;
+        public readonly float Cost = cost, Grind = grind, Step = step;
+        public readonly int[] Samples = samples;
+        public readonly IngredientPathProfile? Herb = herb;
+    }
+
+    internal bool Complete { get; }
     const int Scale=3;
     readonly MapObstacleGrid grid;
     readonly Point2 origin,goal,min;
@@ -45,10 +63,10 @@ sealed class IngredientCostField
     float Burn(float zone)=>zone>=10?strong:weak;
 
     public IngredientCostField(SearchRequest request,IReadOnlyList<IngredientPathProfile> stock,
-        MaterialCostLedger cost,float floor,Func<bool> stop)
+        MaterialCostLedger cost,float floor,Func<bool> stop, EffectGoal? target = null)
     {
         var w=request.World;
-        goal=request.Target.Position;
+        goal=target?.Target.Position ?? request.Target.Position;
         origin=w.BasePosition;
         grid=MapObstacleGrid.ForWorld(w);
         min=new(grid.Bounds.MinX,grid.Bounds.MinY);
@@ -141,7 +159,7 @@ sealed class IngredientCostField
             }
         }
         float bias(int i,Point2 p)=>Place(i).DistanceTo(p)*1.4f;
-        foreach(int i in Disk(goal,Math.Max(pitch,request.ContactRadius-.07f))) Relax(i,-1,0,Kind.Goal);
+        foreach(int i in Disk(goal,Math.Max(pitch,(target?.Radius ?? request.ContactRadius)-.07f))) Relax(i,-1,0,Kind.Goal);
         while(queue.TryPop(out int at,out float paid))
         {
             if(paid>prices[at])continue;
@@ -223,6 +241,7 @@ sealed class IngredientCostField
                 lookup[i]=score;from[i]=j;
             }
         }
+        Complete = true;
     }
 
     public float Cost(Point2 p)
@@ -252,7 +271,32 @@ sealed class IngredientCostField
             length+=Place(j).DistanceTo(Place(next[j]));
             j=next[j];
         }
-        return new(next[j]<0?goal:Place(j),move,first?.Herb,first?.Grind??0);
+        var point = next[j]<0 ? goal : Place(j);
+        if (move == Kind.Draw) point = ProjectDraw(p, point);
+        return new(point,move,first?.Herb,first?.Grind??0);
+    }
+
+    // A neighboring lookup cell may be able to draw past a wall that
+    // blocks the actual ray. Never borrow the neighbor's lateral motion.
+    private Point2 ProjectDraw(Point2 p, Point2 aim)
+    {
+        var ray = origin-p;
+        float length = ray.Length;
+        if (length < .01f) return p;
+        var u = ray / length;
+        float distance = Math.Clamp(Point2.Dot(aim-p, u), 0, length);
+        float last = 0, damage = 0;
+        while (last < distance)
+        {
+            float d = Math.Min(distance, last + grid.CellSize);
+            int cell = Fine(p + u*d);
+            if (d <= last || cell < 0 || !float.IsFinite(grid.Costs[cell])) break;
+            float zone = grid.Costs[cell];
+            damage = zone <= 1 ? 0 : damage + (d-last) * Burn(zone);
+            if (damage >= limit) break;
+            last = d;
+        }
+        return p + u*last;
     }
 
     // Actual suffix rotation after the proposed pour changes its value.

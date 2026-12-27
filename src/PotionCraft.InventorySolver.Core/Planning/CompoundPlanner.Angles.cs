@@ -10,62 +10,6 @@ public static partial class CompoundPlanner
 {
     internal sealed partial class EffectTour
     {
-        // A pour pays back some of the bottle rotation. Instead of
-        // undoing the whole turn on collection, carry the angle forward
-        // and solve the next salt dose at its new starting angle. Reuse
-        // no simulated state: drift, pending path rotation and contact
-        // with the wall must all be checked along the modified chain.
-        internal void RelaxTurns(RecipePlan plan, Func<bool> expired, Func<RecipeStep[], bool> submit)
-        {
-            if (plan.SaltGrains == 0 || _salts.Length == 0 || plan.MaterialCost?.Complete != true) return;
-            var steps = plan.Steps.ToArray();
-            var ledger = new MaterialCostLedger(_request.Snapshot);
-            var salts = _world.Salts;
-            float Unit(string id) => id == salts.SunId ? salts.SunDeltaDegrees :
-                id == salts.MoonId ? salts.MoonDeltaDegrees : 0;
-            for (int i = 1; i < steps.Length - 1 && !expired(); i++)
-            {
-                var undo = steps[i];
-                if (undo.Action != RecipeAction.Salt || steps[i - 1].Action != RecipeAction.Collect ||
-                    Unit(undo.IngredientId) == 0) continue;
-                int j = i + 1;
-                float angle = steps[i - 1].ExpectedAngle;
-                for (; j < steps.Length && steps[j].Action is not (RecipeAction.Salt or RecipeAction.Collect); j++)
-                {
-                    if (steps[j].Action != RecipeAction.Pour) continue;
-                    if (steps[j - 1].ExpectedPosition is not { } from || steps[j].ExpectedPosition is not { } to) break;
-                    angle += BrewingSimulator.PourRotation(from, to, _home, angle, _world.BaseAngle, _world.PourDegreesPerUnit);
-                }
-                if (j >= steps.Length) continue;
-                var next = steps[j];
-                bool replace = next.Action == RecipeAction.Salt && Unit(next.IngredientId) != 0;
-                if (!replace && next.Action != RecipeAction.Collect) continue;
-                var variants = new List<RecipeStep[]> { steps.Take(i).Concat(steps.Skip(i + 1)).ToArray() };
-                float delta = TierRules.DeltaAngle(angle, next.ExpectedAngle);
-                foreach (var salt in _salts)
-                {
-                    var unit = Unit(salt.Id);
-                    if (Math.Abs(unit) < .00001f) continue;
-                    var turn = unit * delta < 0 ? delta + Math.Sign(unit) * 360 : delta;
-                    int n = (int)Math.Round(turn / unit);
-                    if (n < 0 || n > salt.Count) continue;
-                    var changed = steps.Take(i).Concat(steps.Skip(i + 1).Take(j - i - 1)).ToList();
-                    if (n > 0) changed.Add(new RecipeStep(salt.Id, salt.Name, 0, "调整收效角度", next.ExpectedPosition,
-                        RecipeAction.Salt, angle + n * unit, amount: n));
-                    variants.Add(changed.Concat(steps.Skip(replace ? j + 1 : j)).ToArray());
-                }
-                foreach (var proposal in variants.OrderBy(a => ledger.Estimate(a).Added))
-                {
-                    if (expired()) return;
-                    if (ledger.Estimate(proposal).Added >= plan.MaterialCost.Added - .0001) break;
-                    var trace = new List<RecipeStep>();
-                    var test = new RecipePlan(plan.SnapshotSequence, plan.TargetId, proposal, "", plan.PredictedTier);
-                    if (RecipeReplay.Run(_request, test, trace: trace, correctFinalPour: false).Success &&
-                        submit(trace.ToArray())) return;
-                }
-            }
-        }
-
         private sealed partial class LegSearch
         {
             private float Unit(InventoryEntry salt) => salt.Id == _world.Salts.SunId

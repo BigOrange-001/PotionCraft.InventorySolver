@@ -69,6 +69,123 @@ internal sealed class WaterEnvelope
         }
         return MathF.Sqrt(error);
     }
+    // Pull AFTER stirring to an interior point, leaving the unpaid
+    // continuation in the pot. Clip each segment to the cone of rays
+    // intersecting the requested ring. Neither end of the original
+    // segment has to be in the cone. At a chosen cursor both intersections
+    // are possible and can have very different continuation values.
+    internal static bool PullThrough(Polyline path,Point2 start,Point2 home,
+        Point2 target,float radius,float min,Func<Point2,Point2,double>? quote,
+        out float cursor,out float draw)
+    {
+        cursor=draw=0;
+        var goal=target-home;
+        float range=goal.Length;
+        if (radius<=.01f || range<=radius || path.Length<min) return false;
+        var axis=goal/range;
+        float slope=radius/MathF.Sqrt(range*range-radius*radius);
+        var offset=start-home;
+        // Reject only when the whole path box lies outside a tangent or
+        // behind the nearest point of the target disk.
+        var box = path.Bounds.Translate(offset);
+        float Support(float x,float y) =>
+            x * (x >= 0 ? box.MaxX : box.MinX) + y * (y >= 0 ? box.MaxY : box.MinY);
+        if (Support(axis.X, axis.Y) < range - radius - .0001f ||
+            Support(slope*axis.X + axis.Y, slope*axis.Y - axis.X) < -.0001f ||
+            Support(slope*axis.X - axis.Y, slope*axis.Y + axis.X) < -.0001f) return false;
+        double best=double.PositiveInfinity;
+        float selected=0,water=0;
+        for (int i=1;i<path.Points.Count;i++)
+        {
+            float left=path.ArcAt(i-1),span=path.ArcAt(i)-left;
+            if (span<.00001f || left+span<min) continue;
+            var basePoint=path.Points[i-1];
+            var a=offset+basePoint;
+            var edge=path.Points[i]-basePoint;
+            float x=Point2.Dot(axis,a),dx=Point2.Dot(axis,edge);
+            float y=Point2.Cross(axis,a),dy=Point2.Cross(axis,edge);
+            float lo=Math.Max(0,(min-left)/span),hi=1;
+            if (!Clip(x-range+radius,dx,ref lo,ref hi) ||
+                !Clip(x*slope-y,dx*slope-dy,ref lo,ref hi) ||
+                !Clip(x*slope+y,dx*slope+dy,ref lo,ref hi)) continue;
+            void Probe(float t)
+            {
+                var v=a+edge*t;
+                float len=v.Length;
+                if (len<.025f) return;
+                var unit=v/len;
+                float side=Point2.Cross(unit,goal);
+                float half=MathF.Sqrt(Math.Max(0,radius*radius-side*side));
+                float projection=Point2.Dot(unit,goal);
+                float arc=left+span*t;
+                var tail=path.End-(basePoint+edge*t);
+                for (int k=0;k<2;k++)
+                {
+                    float after=projection+(k==0 ? half : -half);
+                    float pull=len-after;
+                    if (after<=0 || pull<.035f) continue;
+                    var at=home+unit*after;
+                    double fare=quote?.Invoke(at,tail)??0;
+                    double score=fare+.006*pull+.015*Math.Abs(side)/radius;
+                    if (score>=best) continue;
+                    selected=arc; water=pull; best=score;
+                }
+            }
+            Probe(Math.Abs(dy)>.00001f ? Math.Clamp(-y/dy,lo,hi) : (lo+hi)*.5f);
+            if (quote!=null || !double.IsFinite(best)) { Probe(lo); Probe(hi); }
+        }
+        cursor=selected; draw=water;
+        return water>0;
+    }
+
+    private static bool Clip(float value,float step,ref float lo,ref float hi)
+    {
+        if (Math.Abs(step)<1e-8f) return value>=0;
+        if (step>0) lo=Math.Max(lo,-value/step);
+        else hi=Math.Min(hi,-value/step);
+        return lo<=hi;
+    }
+
+    // Meet a forward pour and a reversed pour at an unknown stroke
+    // cursor. In the base frame, x*inward + C(t) = y*outward. Both
+    // distances are affine inside one edge of the stroke. Intersect
+    // their permitted intervals before doing any physics simulation.
+    internal static bool BetweenRays(Polyline path,Point2 start,Point2 home,Point2 aim,
+        float min,bool early,out float before,out float cursor,out float after)
+    {
+        before=cursor=after=0;
+        var a=start-home;
+        var b=aim-home;
+        float length=a.Length,range=b.Length;
+        if (length<=.08f || range<.02f || min>path.Length) return false;
+        var source=a/length;
+        var dest=b/range;
+        float det=Point2.Cross(source,dest);
+        // Collinear cases are covered by the ordinary single-pour tests.
+        if (Math.Abs(det)<1e-5f) return false;
+        float x=0,y=0;
+        for (int i=1;i<path.Points.Count;i++)
+        {
+            float left=path.ArcAt(i-1),span=path.ArcAt(i)-left;
+            var v=path.Points[i];
+            float u=Point2.Cross(dest,v)/det;
+            float w=Point2.Cross(source,v)/det;
+            float dx=u-x,dy=w-y;
+            x=u;y=w;
+            if (span<1e-6f || left+span<min) continue;
+            float lo=Math.Max((min-left)/span,0),hi=1;
+            if (!Clip(x-dx,dx,ref lo,ref hi) ||
+                !Clip(length-.04f-x+dx,-dx,ref lo,ref hi) ||
+                !Clip(y-dy-range-.04f,dy,ref lo,ref hi)) continue;
+            float t=early ? lo+.32f*(hi-lo) : hi-.24f*(hi-lo);
+            cursor=left+span*t;
+            before=length-(x-dx*(1-t));
+            after=y-dy*(1-t)-range;
+            if (early) break;
+        }
+        return before>0;
+    }
+
     internal WaterEnvelope(Polyline path)
     {
         _end=path.End;

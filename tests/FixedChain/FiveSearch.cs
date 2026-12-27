@@ -1,8 +1,7 @@
 using System.Diagnostics;
 using System.Security.Cryptography;
 
-// Empty-pot five-effect trials. Only the shared clock and plans produced in
-// this process cross the boundary between compound planning and pair search.
+// Empty-pot five-effect trials use the same whole-tour planner throughout.
 internal static class FiveSearch
 {
     public static int Run(string[] args)
@@ -41,7 +40,6 @@ internal static class FiveSearch
         var full = new Acceptance(request,null,1,floor,clock,seconds,Save,Log);
         var seen = new HashSet<RecipePlan>();
         var result = engine.Search(request,budget.Options(0,0,request));
-        bool paired = false;
         int round = 0;
         while (!full.Expired)
         {
@@ -54,64 +52,16 @@ internal static class FiveSearch
             double t = clock.Elapsed.TotalSeconds;
             var d = result.Diagnostics;
             Log(new { elapsed=t, phase="compound", round, orders=d?.OrderAttempts?.Count,
-                finished=d?.OrderFinishes?.Count, cost=full.Best?.MaterialCost?.Added });
-            // Retain the general planner if there is no usable handoff.
-            if (t >= seconds*.5 && t < seconds-.5 && full.Best is {} winner &&
-                Split(request,winner,goals,out var seed,out var last,out var prefix,out var suffix))
-            {
-                paired=true;
-                Log(new { elapsed=clock.Elapsed.TotalSeconds, phase="pair", prefix=prefix.Length,
-                    tail=seed.RemainingPath.Length, targets=last.Select(g=>g.Target.EffectId) });
-                var pair = new PairSearch(seed,last,floor,clock,seconds,workers,
-                    (name,value)=>Save("pair-"+name,value),Log,regionOnly:true,backCost:true,jointMotion:true,
-                    transverse:true,negotiate:true,migrate:true,corridor:true);
-                pair.Run(suffix, plan => {
-                    if (!full.Expired) full.Try(prefix.Concat(plan.Steps).ToArray(),-1,"corridor");
-                });
-                break;
-            }
+                verified=d?.OrderVerified?.Count, cost=full.Best?.MaterialCost?.Added });
             if (!budget.ShouldAdvance(t,result.Status,false,d?.DeferredEdges ?? 0,d?.GeometryTimedOut == true))
                 break;
             result = engine.Continue(budget.Options(++round,t,request));
         }
         clock.Stop();
-        var summary = new {elapsed=clock.Elapsed.TotalSeconds, paired, full.Replayed,full.Validated,full.First,
+        var summary = new {elapsed=clock.Elapsed.TotalSeconds, full.Replayed, full.Validated, full.First,
             full.Failures, cost=full.Best?.MaterialCost?.Added};
         Save("summary",summary);
         Console.WriteLine(JsonSerializer.Serialize(summary));
         return full.Audit() ? 0 : 2;
-    }
-
-    static bool Split(SearchRequest request, RecipePlan plan, EffectGoal[] goals, out SearchRequest seed,
-        out EffectGoal[] remaining, out RecipeStep[] prefix, out RecipeStep[] suffix)
-    {
-        var steps=plan.Steps.ToArray();
-        int split=steps.Select((s,i)=>(s,i)).Where(x=>x.s.Action==RecipeAction.Collect).ElementAt(2).i+1;
-        prefix=steps[..split];
-        suffix=steps[split..];
-        seed=null!;
-        var collected=prefix.Where(s=>s.Action==RecipeAction.Collect)
-            .Select(s=>request.Compound!.Find(s.IngredientId)!.Target.EffectId).ToArray();
-        remaining=goals.Where(g=>!collected.Contains(g.Target.EffectId)).ToArray();
-        float hp=0,angle=0;
-        Point2 at=default;
-        PendingSegment[]? tail=null;
-        int count=0;
-        var replay=RecipeReplay.Run(request,plan,correctFinalPour:false,
-            observe:(i,p,a,_,_)=>{ if(i==split-1) { at=p; angle=a; } },
-            onCollect:(h,r)=>{ if(++count==3) { hp=h; tail=r; } });
-        if(!replay.Success || tail==null || tail.Length>1 || tail.Any(t=>t.IsTeleportation))return false;
-        var used=prefix.Where(s=>s.Action is RecipeAction.Ingredient or RecipeAction.Salt)
-            .GroupBy(s=>s.IngredientId).ToDictionary(g=>g.Key,g=>g.Sum(s=>s.Action==RecipeAction.Salt?s.Amount:1));
-        InventoryEntry Resize(InventoryEntry i,int n) => new(i.Id,i.Name,i.Category,n,i.IsIngredient,i.BasePrice,i.RarityWeight,i.PriceKnown);
-        var snap=request.Snapshot;
-        var stock=snap.Inventory.Select(i=>Resize(i,i.Count-used.GetValueOrDefault(i.Id))).Where(i=>i.Count>0);
-        var spent=snap.Inventory.Where(i=>used.ContainsKey(i.Id)).Select(i=>Resize(i,used[i.Id]));
-        var state=new BrewSnapshot(at,angle,hp,0,tail.Length,"",0,"",0,spent,collected,new BrewMotion(0));
-        var after=new GameSnapshot(1,snap.Availability,"",snap.BaseId,snap.BaseName,null,state,stock,snap.Targets);
-        seed=new SearchRequest(request.World,after,remaining[0].Target,remaining[0].Radius,
-            tail.Length==0 ? Polyline.Empty : tail[0].Path,true,false,"suffix",pendingSegments:tail,
-            maxTargetTier:1,compound:new CompoundSpec(remaining),safeOnly:true,rainbowCap:request.RainbowCap);
-        return true;
     }
 }

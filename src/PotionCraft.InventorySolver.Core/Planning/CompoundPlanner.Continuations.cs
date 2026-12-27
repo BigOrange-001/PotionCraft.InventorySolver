@@ -97,6 +97,7 @@ public static partial class CompoundPlanner
     private static void Crossings(WorldSnapshot world, EffectGoal goal, Point2 start, float angle,
         Polyline path, Func<float, bool> visit)
     {
+        if (goal.Tier==1 && FirstStroke(world,goal,start,angle,path,path.Length,visit)) return;
         var radius = AimRadius(world, goal, angle, out var outer);
         if (radius < .00001f) return;
         var center = goal.Target.Position - start;
@@ -257,7 +258,7 @@ public static partial class CompoundPlanner
         }
         var remaining = budget - clock.Elapsed.TotalSeconds;
         if (expired() || remaining <= .006 || (!options.EnableReachability && !options.EnableHybridAStar)) return 0;
-        var result = new CooperativeSearchEngine().Search(segment, forSegment(remaining), token, revision, expected);
+        var result = new CooperativeSearchEngine().Search(segment,forSegment(remaining),token,revision,expected);
         if (result.Diagnostics is { } sub)
         {
             stats.GeometryLanes = Math.Max(stats.GeometryLanes, sub.GeometryLanes);

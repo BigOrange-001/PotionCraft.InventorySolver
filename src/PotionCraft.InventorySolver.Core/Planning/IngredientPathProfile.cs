@@ -21,6 +21,8 @@ public sealed class GrindTemplate
 public sealed class IngredientPathProfile
 {
     private readonly GrindPath _default, _full;
+    private readonly Lazy<PourRayTrack> _track;
+    internal PourRayTrack GroundTrack => _track.Value;
     private readonly Lazy<WaterEnvelope> _water;
     internal WaterEnvelope Water => _water.Value;
     private readonly Dictionary<int, GrindPath> _cached;
@@ -41,7 +43,7 @@ public sealed class IngredientPathProfile
     private static readonly ConditionalWeakTable<IngredientDefinition, IngredientPathProfile> GeometryCache = new();
     public static IngredientPathProfile For(IngredientDefinition definition,int stock) => new IngredientPathProfile(GeometryCache.GetValue(definition,d=>new IngredientPathProfile(d,0)),stock);
     private IngredientPathProfile(IngredientPathProfile source,int stock)
-    { Definition=source.Definition;Stock=stock;_default=source._default;_cached=source._cached;_prefixes=source._prefixes;_full=source._full;_water=source._water;HasCacheDifference=source.HasCacheDifference;Templates=source.Templates; }
+    { Definition=source.Definition;Stock=stock;_default=source._default;_cached=source._cached;_prefixes=source._prefixes;_full=source._full;_water=source._water;_track=source._track;HasCacheDifference=source.HasCacheDifference;Templates=source.Templates; }
     public IngredientPathProfile(IngredientDefinition definition, int stock)
     {
         Definition = definition; Stock = stock; _prefixes=new Prefixes();
@@ -54,6 +56,7 @@ public sealed class IngredientPathProfile
         _default = Map(definition.NativePoints ?? reconstructed);
         _cached = definition.Caches.ToDictionary(c => c.PrefixKey, c => Map(c.Path));
         _full = Source(1);
+        _track = new Lazy<PourRayTrack>(()=>PourRayTrack.Build(this,new Point2(1,0)),true);
         _water = new Lazy<WaterEnvelope>(()=>new WaterEnvelope(Full),true);
         var grinds = new List<float> { 0, 0.25f, 0.5f, 0.75f, 1 };
         var features = new List<(float Grind, float Importance)>();
@@ -115,6 +118,14 @@ public sealed class IngredientPathProfile
         var (path, length) = PrefixAt(grind);
         return path.AtDistance(length);
     }
+    internal Polyline.StrokeView StrokeAtGrind(float grind)
+    {
+        if (_prefixes.Items.TryGetValue(BitConverter.SingleToInt32Bits(grind), out var path))
+            return new Polyline.StrokeView(path);
+        var (source, length) = PrefixAt(grind);
+        return new Polyline.StrokeView(source, length);
+    }
+
     public Polyline AtGrind(float grind)
     {
         // Distinct manual stops must not inherit an earlier, rounded prefix.

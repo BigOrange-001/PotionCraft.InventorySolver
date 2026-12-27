@@ -27,7 +27,10 @@ public sealed class PlanAlternative
         Salt = Plan.SaltGrains > 0 || Plan.Steps.Any(s => s.Action == RecipeAction.Salt);
         Vortex = Plan.UsesVortex || Plan.Steps.Any(s => s.Action is RecipeAction.Vortex or RecipeAction.VortexPulse or RecipeAction.VortexArc);
         var effects = Plan.Steps.Where(s => s.Action == RecipeAction.Collect).ToArray();
-        Signature = (effects.Length > 1 ? string.Join("/", effects.Select(s => s.IngredientId + ":" + s.Amount)) : "") +
+        if (effects.Length>=4 && effects.All(e=>e.Amount==1) && Plan.Optimization==OptimizationMode.CostFirst)
+            Signature=CompoundPlanner.EffectTour.Routes.Key(Plan.Steps)+"#";
+        else Signature="";
+        Signature += (effects.Length > 1 ? string.Join("/", effects.Select(s => s.IngredientId + ":" + s.Amount)) : "") +
             (Salt ? "S" : "-") + (Vortex ? "V" : "-") +
             string.Concat(groups.Select(g => $"{g.Key.Length}:{g.Key}={g.Sum(s => s.Amount)};"));
     }
@@ -56,6 +59,18 @@ public sealed class PlanAlternative
         if (pool[0].Plan.Optimization == OptimizationMode.CountFirst) Add(fewest, "少料");
         if (!double.IsInfinity(cheapest.Cost)) Add(cheapest, "省钱");
         Add(fewest, "少料");
+        if (CompoundPlanner.EffectTour.Routes.Different(cheapest.Candidate,pool.Select(p=>p.Candidate)) is {} route)
+            Add(pool.First(p=>p.Candidate==route),"换路线");
+        else if (cheapest.Plan.Optimization==OptimizationMode.CostFirst &&
+            cheapest.Plan.Steps.Count(s=>s.Action==RecipeAction.Collect && s.Amount==1)>=4)
+            foreach (var option in cost)
+            {
+                if (option.Cost>cheapest.Cost*1.15+.00001) break;
+                if (seen.Contains(option.Signature) ||
+                    !CompoundPlanner.EffectTour.Routes.DifferentMix(cheapest.Plan.Steps,option.Plan.Steps)) continue;
+                Add(option,"换用料");
+                break;
+            }
         Add(steps.First(), "少步");
         foreach (var option in safe)
             if (!seen.Contains(option.Signature)) { Add(option, safeOnly ? "稳妥" : "备选"); break; }
