@@ -21,9 +21,11 @@ internal sealed partial class SolverController
                 throw new InvalidOperationException("请先停止自动执行或搜索");
             var snap = _reader.Capture();
             var brew = snap.Brew;
-            if (!snap.IsReady || snap.BaseId != preset.BaseId || brew == null || brew.UsedComponents.Any(i => i.IsIngredient)
+            if (preset.StartKey.Length > 0 && ReplayStore.StartKey(snap) != preset.StartKey)
+                throw new InvalidOperationException("接续配方需要还原保存时的锅内状态");
+            if (!snap.IsReady || snap.BaseId != preset.BaseId || brew == null || (preset.StartKey.Length == 0 && (brew.UsedComponents.Any(i => i.IsIngredient)
                 || brew.CollectedEffects.Count != 0 || !string.IsNullOrEmpty(brew.MortarIngredientId)
-                || brew.Position.Length > .01f || brew.Motion?.RemainingPathLength > .001f)
+                || brew.Position.Length > .01f || brew.Motion?.RemainingPathLength > .001f)))
                 throw new InvalidOperationException("请准备对应基底的空锅，并清空研钵");
             var world = _map.World ?? throw new InvalidOperationException("地图正在载入，请稍后再试");
             var steps = preset.Resolve(exit => world.Map.Vortexes.SingleOrDefault(v => (v.ExitCenter - exit).Length < .05f)?.Id

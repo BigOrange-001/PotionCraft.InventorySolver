@@ -16,15 +16,18 @@ internal sealed partial class InventoryPanel
     private Button _loadReplay = null!;
     internal Action<ReplayPreset>? ReplayRequested;
 
-    private void BuildReplayList(RectTransform parent)
+    private void BuildReplayList(RectTransform parent, Action<string> log)
     {
-        var catalog = ReplayPreset.Catalog();
+        _catalog = ReplayStore.Load(RecipeFolder, log);
+        var catalog = _catalog;
         _replayList = _ui.Scroll(parent, "ReplayList");
         var picker = UguiControls.Row(_replayList, "Preset", 36);
         TMP_Text effects = null!, materials = null!;
         void Preview(int index)
         {
+            if (index < 0 || index >= catalog.Count) return;
             var preset = catalog[index];
+            _renameRecipe.interactable = preset.FilePath != null;
             effects.text = preset.Effects;
             materials.text = $"共 {preset.Count} 步　·　按投料顺序\n{preset.Ingredients}";
         }
@@ -38,12 +41,15 @@ internal sealed partial class InventoryPanel
         }
         effects = _ui.Label(_replayList, "Effects", "", 16, 36, _skin.TitleFont);
         materials = _ui.Label(_replayList, "Requirements", "", 14, 84);
-        _ui.Label(_replayList, "Hint", "请准备对应基底的空锅和空研钵。载入后可查看时间线，点击「自动执行」才会消耗材料。", 14, 52).color = RuntimeSkin.Muted;
-        _loadReplay = _ui.Button(_replayList, "Load", "载入回放", () =>
+        _ui.Label(_replayList, "Hint", "接续配方需还原起始状态，其他配方请用对应基底的空锅。载入后可查看时间线，点击「自动执行」才会消耗材料。", 14, 52).color = RuntimeSkin.Muted;
+        var buttons = UguiControls.Row(_replayList, "ReplayActions", 36);
+        _renameRecipe = _ui.Button(buttons, "Rename", "重命名", () => BeginRename(catalog[_replayDropdown.value]), 104, 36);
+        _loadReplay = _ui.Button(buttons, "Load", "载入回放", () =>
             ReplayRequested?.Invoke(catalog[_replayDropdown.value]), height: 36, primary: true);
+        _previewRecipe = Preview;
         _replayDropdown.ClearOptions();
         _replayDropdown.AddOptions(catalog.Select(p => p.Label).ToList());
-        if (catalog.Length > 0) Preview(0);
+        if (catalog.Count > 0) Preview(0);
         else effects.text = "暂无回放";
     }
 

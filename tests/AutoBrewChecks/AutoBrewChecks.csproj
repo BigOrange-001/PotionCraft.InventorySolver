@@ -4,6 +4,7 @@
     <OutputType>Exe</OutputType>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../../src/PotionCraft.InventorySolver/Replay/ReplayStore.cs" Link="ReplayStore.cs" />
     <Compile Include="../../src/PotionCraft.InventorySolver/Replay/ReplayPreset.cs" Link="ReplayPreset.cs" />
     <EmbeddedResource Include="../../src/PotionCraft.InventorySolver/Replay/Presets/*.tsv" LogicalName="Replay.%(Filename).tsv" />
     <Compile Include="../../src/PotionCraft.InventorySolver/Snapshotting/MaterialRevision.cs" Link="MaterialRevision.cs" />

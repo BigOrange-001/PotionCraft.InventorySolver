@@ -235,12 +235,13 @@ internal sealed partial class InventoryPanel : IDisposable
             _activeLabel.color = RuntimeSkin.Success;
             UguiControls.FitText(_activeLabel, 12, 14);
 
+            BuildRecipeSave(steps, forecast);
             var tabs = UguiControls.Row(steps, "Tabs", 32);
             _timelineTab = _ui.Button(tabs, "Timeline", "行动时间线", () => OpenTab(RecipeTab.Timeline));
             _materialsTab = _ui.Button(tabs, "Materials", "用料清单", () => OpenTab(RecipeTab.Materials));
             _routesTab = _ui.Button(tabs, "Compare", "路线比较", () => OpenTab(RecipeTab.Routes));
             _replayTab = _ui.Button(tabs, "Replay", "配方回放", () => OpenTab(RecipeTab.Replay));
-            BuildReplayList(steps);
+            BuildReplayList(steps, log);
             _steps = _ui.Scroll(steps, "StepList");
             _materials = _ui.Scroll(steps, "MaterialList");
             _choiceBar = _ui.Scroll(steps, "Routes");
@@ -421,6 +422,7 @@ internal sealed partial class InventoryPanel : IDisposable
         var actions = new SolverActionState(ready, calculating, _autoBrewing, _plan != null, active >= 0, HasCheckedSteps,
             _verifiedPreview);
         _actions.Render(actions);
+        _saveRecipe.interactable = _plan != null && !_autoBrewing && _mapWorld != null;
         _loadReplay.interactable = _snapshot.IsReady && !calculating && !_autoBrewing && _replayDropdown.options.Count > 0;
         _bookmarkExecute.gameObject.SetActive(actions.CanExecute);
         _bookmarkExecuteLabel.text = actions.ExecuteTitle;
@@ -841,6 +843,7 @@ internal sealed partial class InventoryPanel : IDisposable
         _steps.GetComponentInParent<ScrollRect>(true)?.StopMovement();
         _steps.anchoredPosition = Vector2.zero;
         _frames = frames;
+        _recipeBaseline = baseline;
         _plan = plan; _automatic.Begin(plan, baseline, _progress, _snapshot);
         for (var i = 0; i < completed; i++) _automatic.SetManual(i, true, _progress, _snapshot);
         RenderSteps(); UpdateLiveLabels(); RefreshProgress();

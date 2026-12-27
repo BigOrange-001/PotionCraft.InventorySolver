@@ -14,6 +14,8 @@ internal sealed class ReplayPreset
 {
     internal readonly string Title, BaseId, Label, Effects, Ingredients;
     internal readonly float MinimumHealth;
+    internal string? FilePath { get; set; }
+    internal readonly string StartKey;
     private readonly string[][] _rows;
     internal int Count => _rows.Length;
 
@@ -33,7 +35,8 @@ internal sealed class ReplayPreset
     internal ReplayPreset(TextReader reader)
     {
         var h = (reader.ReadLine() ?? "").Split('\t');
-        if (h.Length != 7) throw new InvalidDataException("回放标题格式不正确");
+        if (h.Length is not (7 or 8)) throw new InvalidDataException("回放标题格式不正确");
+        StartKey = h.Length == 8 ? h[7] : "";
         Title = h[0]; BaseId = h[1]; MinimumHealth = Number(h[6]);
         Label = $"{Title} · {h[3]} · {h[2]} · {h[4]} · {h[5]}金";
         var lines = new List<string[]>();
@@ -41,7 +44,7 @@ internal sealed class ReplayPreset
         {
             if (string.IsNullOrWhiteSpace(line)) continue;
             var row = line.Split('\t');
-            if (row.Length != 16) throw new InvalidDataException(Title + " 回放步骤格式不正确");
+            if (row.Length is not (16 or 20)) throw new InvalidDataException(Title + " 回放步骤格式不正确");
             lines.Add(row);
         }
         _rows = lines.ToArray();
@@ -59,10 +62,12 @@ internal sealed class ReplayPreset
             id = "vortex:" + vortexId(new Point2(Number(xy[0]), Number(xy[1])));
         }
         var action = (RecipeAction)Enum.Parse(typeof(RecipeAction), r[0]);
-        var name = action == RecipeAction.Ingredient ? r[15].Split('　')[0] : r[15];
-        return new RecipeStep(id, name, Number(r[2]), r[15], new Point2(Number(r[3]), Number(r[4])), action,
+        var name = r.Length == 16 && action == RecipeAction.Ingredient ? r[15].Split('　')[0] : r[15];
+        return new RecipeStep(id, name, Number(r[2]), r.Length == 20 ? r[16] : r[15], r[3] == "" ? (Point2?)null : new Point2(Number(r[3]), Number(r[4])), action,
             Number(r[5]), Number(r[6]), bool.Parse(r[7]), bool.Parse(r[8]), bool.Parse(r[9]),
             int.Parse(r[10], CultureInfo.InvariantCulture), Number(r[11]), r[12] == "None" ? null : Number(r[12]),
+            grindInterval: r.Length == 20 && r[18] != "" ? new GrindInterval(Number(r[18]), Number(r[19])) : null,
+            positionTolerance: r.Length == 20 ? Number(r[17]) : .02f,
             adaptiveStir: bool.Parse(r[13]), queueOnly: bool.Parse(r[14]));
     }).ToArray();
 }
