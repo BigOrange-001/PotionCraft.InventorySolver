@@ -19,8 +19,9 @@ public static partial class CompoundPlanner
             internal readonly int Next;
             internal readonly double Score;
             internal int Visits;
-            internal Checkpoint(Stop state,EffectGoal[] order,int next,double score)
-            { State=state; Order=order; Next=next; Score=score; }
+            internal readonly bool FromRepair;
+            internal Checkpoint(Stop state,EffectGoal[] order,int next,double score,bool fromRepair=false)
+            { State=state; Order=order; Next=next; Score=score; FromRepair=fromRepair; }
         }
 
         // Written only between parallel batches. Reserve independent places
@@ -90,6 +91,15 @@ public static partial class CompoundPlanner
             {
                 if (unused.Visits==2) _pending.Add(unused);
                 unused.Visits--;
+            }
+
+            // An unconnected edit has already had a local search. Fund a
+            // second global continuation only after it reaches another
+            // effect. Surviving children keep their own independent slots.
+            internal void ObserveRepair(Checkpoint start,int reached,long expanded)
+            {
+                if (start.FromRepair && expanded>0 && reached<=start.Next)
+                    _pending.Remove(start);
             }
         }
 

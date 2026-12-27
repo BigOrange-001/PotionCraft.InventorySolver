@@ -72,6 +72,10 @@ for (int n=1;;n++)
         d?.DriftWarnings,d?.SettledSkips,
         d?.RimFits,d?.RimContacts,
         d?.PaymentBids,d?.PaymentProbes,d?.PaymentWins,
+        d?.DriftSearches,d?.DriftLandings,d?.IntervalProbes,d?.IntervalWins,d?.WideIntervalWins,d?.LongestReplacement,
+        d?.ChallengerWins,d?.ViaWins,d?.JumpWins,d?.TraverseWins,d?.DrawStepsSaved,d?.IntervalRestarts,d?.IntervalFinishes,
+        d?.IntervalAttempts,d?.IntervalSeconds,d?.CrossRouteAttempts,d?.CrossRouteWins,d?.IntervalAdvances,
+        d?.PickupAttempts,d?.PickupWins,
         d?.ChainTotals, d?.QueueReviews, count=outcome.Candidates.Count, cost=best?.MaterialCost?.Added, best?.IngredientCount });
     if (!string.IsNullOrEmpty(liveTrace) && d?.ChainTotals != null)
         File.AppendAllText(liveTrace,JsonSerializer.Serialize(new { elapsed, cost=best?.MaterialCost?.Added,
@@ -89,6 +93,10 @@ for (int n=1;;n++)
             d.DriftWarnings,d.SettledSkips,
             d.RimFits,d.RimContacts,
             d.PaymentBids,d.PaymentProbes,d.PaymentWins,
+            d.DriftSearches,d.DriftLandings,d.IntervalProbes,d.IntervalWins,d.WideIntervalWins,d.LongestReplacement,
+            d.ChallengerWins,d.ViaWins,d.JumpWins,d.TraverseWins,d.DrawStepsSaved,d.IntervalRestarts,d.IntervalFinishes,
+            d.IntervalAttempts,d.IntervalSeconds,d.CrossRouteAttempts,d.CrossRouteWins,d.IntervalAdvances,
+            d.PickupAttempts,d.PickupWins,
             orders=d.OrderAttempts?.Count, verified=d.OrderVerified?.Count }) + "\n");
     if (!more || stop) break;
     outcome = engine.Continue(budget.Options(n, elapsed, request));

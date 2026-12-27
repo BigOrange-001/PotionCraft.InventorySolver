@@ -231,8 +231,8 @@ public static partial class CompoundPlanner
                         if (p.Step!.Action is not (RecipeAction.Ingredient or RecipeAction.Salt)) continue;
                         var before=p.Parent;
                         if (before==gate || before==previous) continue;
-                        double quote=tour.Fare(before.At,goal,before.Tail);
-                        double regret=p.Cost-before.Cost+tour.Fare(p.At,goal,p.Tail)-quote;
+                        double quote=tour.Fare(before.At,goal,before.Tail,before.Angle);
+                        double regret=p.Cost-before.Cost+tour.Fare(p.At,goal,p.Tail,p.Angle)-quote;
                         if (regret>waste) { waste=regret; fork=before; }
                         double deficit=end.Cost-before.Cost-quote;
                         if (deficit>gap) { gap=deficit; early=before; }

@@ -28,6 +28,38 @@ public static partial class CompoundPlanner
             pool.RemoveAt(paid==capacity ? capacity-1 : capacity);
         }
 
+        // Price envelope for retaining paid tails. A draw at an intermediate
+        // cut acts on the rest of the queue, not just on the current bottle.
+        // Keep this optimistic estimate separate from admission/replay.
+        internal double TailQuote(Point2 at, Polyline tail, Point2 goal, float angle,
+            Func<Point2,double> distance, double bound)
+        {
+            if (tail.Length<4 || bound<=0) return bound;
+            var tip=at+tail.End;
+            int cuts=Math.Clamp((int)Math.Ceiling(tail.Length/4),2,9);
+            double best=bound;
+            for (int i=0;i<=cuts;++i)
+            {
+                var arc=tail.Length*i/cuts;
+                var along=tail.AtDistance(arc);
+                var start=at+along;
+                var ray=_home-start;
+                float length2=Point2.Dot(ray,ray);
+                if (length2<.0001f) continue;
+                var rest=tail.End-along;
+                var fraction=Math.Clamp(Point2.Dot(goal-tip,ray)/length2,0,1);
+                if (fraction<.0001f) continue;
+                var end=start+ray*fraction;
+                float turn=_request.RotatePathOnPour && angle!=_world.BaseAngle ?
+                    BrewingSimulator.PourRotation(start,end,_home,angle,_world.BaseAngle,_world.PourDegreesPerUnit) : 0;
+                var bend=turn==0 ? rest : rest.Rotate(turn);
+                best=Math.Min(best,distance(end+bend));
+            }
+            // Preserve exploration of less optimistic states too. Access
+            // through obstacles and turning at a vortex remain unproved.
+            return .26*bound + .74*best;
+        }
+
         // Keep paid paths separate from empty bottles. In particular, never
         // feed one to the ordinary move generator, which assumes an empty pot.
         internal sealed class CarryPool
@@ -36,8 +68,9 @@ public static partial class CompoundPlanner
             private readonly Point2 _goal;
             private readonly Func<Point2,double> _distance;
             private readonly int _capacity;
-            internal CarryPool(Point2 goal, Func<Point2,double> distance, int capacity)
-            { _goal=goal; _distance=distance; _capacity=capacity; }
+            private readonly EffectTour? _tour;
+            internal CarryPool(Point2 goal, Func<Point2,double> distance, int capacity, EffectTour? tour = null)
+            { _goal=goal; _distance=distance; _capacity=capacity; _tour=tour; }
 
             internal int Count => _pool.Count;
             internal void Remember(Stop p)
@@ -48,6 +81,7 @@ public static partial class CompoundPlanner
                 // different access to water/portals. This is a ranking only.
                 var best = Math.Min(_distance(p.At+middle),_distance(p.At+path.End));
                 best = Math.Min(best, _distance(p.At)+.1*_goal.DistanceTo(p.At));
+                if (_tour!=null) best=_tour.TailQuote(p.At,path,_goal,p.Angle,_distance,best);
                 double score = p.Cost + 2.6*best + 4*(1-p.Health);
                 if (_pool.Count==_capacity && score>=_pool[^1].Score) return;
                 int index=0;

@@ -41,6 +41,7 @@ public static partial class CompoundPlanner
             internal readonly Routes Choices = new();
             internal readonly RaceStarts Starts = new();
             internal readonly Connections Joins = new();
+            internal readonly Repairs Refits = new();
             internal Corridors? Prices;
             internal readonly Dictionary<EffectGoal, IngredientCostField> Paid = new();
             internal readonly HashSet<RecipeStep[]> Failures = new(new SameOperations());
@@ -83,6 +84,7 @@ public static partial class CompoundPlanner
             internal ChainTrace? Trace;
             internal int Warnings;
             internal readonly int SaltTag;
+            internal readonly int Collected;
             internal Stop(Point2 at, float hp, Stop? parent = null, RecipeStep? step = null,
                 double price = 0, Polyline? tail = null, float angle = 0)
             {
@@ -91,6 +93,7 @@ public static partial class CompoundPlanner
                 Count = (parent?.Count ?? 0) + (step?.Action == RecipeAction.Ingredient ? 1 : 0);
                 Cost = (parent?.Cost ?? 0) + price;
                 SaltTag=parent?.SaltTag ?? 0;
+                Collected=(parent?.Collected ?? 0)+(step?.Action==RecipeAction.Collect ? 1 : 0);
                 if (step?.Action==RecipeAction.Salt)
                     SaltTag=unchecked(SaltTag+step.IngredientId.GetHashCode()*step.Amount);
                 Tail = tail;
@@ -279,16 +282,34 @@ public static partial class CompoundPlanner
                 var resume = reserve?.Take(Math.Max(1, lanes / 6)) ?? Array.Empty<Checkpoint>();
                 var hits = new List<Stop>[jobs + resume.Length];
                 var workers = new LegSearch[hits.Length];
+                double seconds = Math.Min(2, _options.BudgetSeconds * .45);
+                // A prescribed order has no permutation race. Its paid
+                // intervals can still compete once there is a verified tour.
+                bool improve=focus || longOrder && paths.Count==1 && _cache.Refits.HasWork;
+                var edits = improve && lanes>=3 && _options.MemoryMiB>=512
+                    ? _cache.Refits.Take(this,_cache.Refits.BatchSize(lanes,seconds),limit,expired)
+                    : Array.Empty<Repairs.Request>();
+                var refits = new RefitResult?[edits.Length];
                 var used = 0;
                 var concurrency = new ParallelOptions { MaxDegreeOfParallelism = lanes, CancellationToken = _token };
                 // Seal one generation periodically. Fast workers take more orders while
                 // difficult ones yield their screened handoffs to the next generation.
                 var wave = race == null ? null : Stopwatch.StartNew();
-                double seconds = Math.Min(2, _options.BudgetSeconds * .45);
                 bool WaveDone() => expired() || wave != null && wave.Elapsed.TotalSeconds >= seconds;
-                Parallel.For(0, workers.Length, concurrency, indexInBatch =>
+                Parallel.For(0, workers.Length+edits.Length, concurrency, lane =>
                 {
                     if (WaveDone()) return;
+                    if (lane<edits.Length)
+                    {
+                        var slice=Stopwatch.StartNew();
+                        var cap=edits[lane].Challenger ? edits[lane].Span.Route[^1].Cost : limit;
+                        var refit=refits[lane]=Refit(edits[lane],
+                            ()=>WaveDone() || slice.Elapsed.TotalSeconds>=seconds*.52,cap);
+                        Interlocked.Add(ref expanded,refit.Expanded);
+                        Interlocked.Increment(ref used);
+                        return;
+                    }
+                    int indexInBatch=lane-edits.Length;
                     int slot=indexInBatch<resume.Length ? jobs+indexInBatch : indexInBatch-resume.Length;
                     if (slot>=jobs)
                     {
@@ -354,8 +375,20 @@ public static partial class CompoundPlanner
                     Interlocked.Add(ref expanded, search.Expanded);
                     Interlocked.Increment(ref used);
                 });
+                for (int j=0;j<refits.Length;j++)
+                    if (refits[j]==null) --edits[j].Visits;
                 for (int j=0;j<resume.Length;j++)
+                {
                     if (workers[jobs+j]==null) reserve!.Defer(resume[j]);
+                    else if (resume[j].FromRepair)
+                    {
+                        var run=workers[jobs+j];
+                        ++stats.IntervalRestarts;
+                        if (run.Reached>resume[j].Next) ++stats.IntervalAdvances;
+                        reserve!.ObserveRepair(resume[j],run.Reached,run.Expanded);
+                        if (hits[jobs+j] is { Count: >0 }) ++stats.IntervalFinishes;
+                    }
+                }
                 if (used == 0)
                 {
                     if (race != null || (batch + 1) * jobs >= orders.Length) break;
@@ -442,6 +475,45 @@ public static partial class CompoundPlanner
                 }
                 stats.GeometryLanes = Math.Max(stats.GeometryLanes, Math.Min(used,lanes));
                 stats.PeakWorkers = Math.Max(stats.PeakWorkers, Math.Min(used,lanes));
+                foreach (var refit in refits)
+                {
+                    if (refit==null) continue;
+                    stats.DriftSearches+=refit.Drifts;
+                    stats.DriftLandings+=refit.Fitted;
+                    stats.IntervalProbes+=refit.Changes.Count;
+                    _cache.Refits.Spent(refit);
+                    ++stats.IntervalAttempts;
+                    if (refit.Borrowed) ++stats.CrossRouteAttempts;
+                    if (refit.TriedPickup) ++stats.PickupAttempts;
+                    stats.IntervalSeconds+=refit.Seconds;
+                    if (refit.Retry is {} retry)
+                    {
+                        reserve?.Save(retry);
+                        // A cheap new inlet can improve an unrelated tour
+                        // even when this prefix cannot finish on its own.
+                        if (race!=null) _cache.Joins.Record(this,retry.State,false,limit);
+                    }
+                }
+                foreach (var edit in refits.OfType<RefitResult>().SelectMany(x=>x.Changes).OrderBy(x=>x.Cost))
+                {
+                    if ((verificationExpired ?? expired)()) break;
+                    bool chase=edit.Cost>=ceiling()-.001;
+                    if (chase && (edit.Cost>ceiling()*1.12 || !_cache.Choices.Improves(edit.Steps,edit.Cost)))
+                        continue;
+                    if (!submit(edit.Steps)) continue;
+                    _cache.Refits.Accepted(edit);
+                    ++stats.IntervalWins;
+                    if (edit.Span.Borrowed) ++stats.CrossRouteWins;
+                    if (chase) ++stats.ChallengerWins;
+                    if (edit.Via) ++stats.ViaWins;
+                    if (edit.Jump) ++stats.JumpWins;
+                    if (edit.Traverse) ++stats.TraverseWins;
+                    if (edit.Pickup) ++stats.PickupWins;
+                    stats.DrawStepsSaved+=edit.SavedSteps;
+                    if (edit.Before>4) ++stats.WideIntervalWins;
+                    stats.LongestReplacement=Math.Max(stats.LongestReplacement,edit.After);
+                    break;
+                }
                 if (race != null && _cache.Paid.Count > 0)
                     for (int j=0; j<hits.Length; ++j)
                         if (hits[j] != null && hits[j].Count > 0)
@@ -501,7 +573,7 @@ public static partial class CompoundPlanner
 
         // The cost of reaching the next effect depends on the curve still in the pot.
         // A projection is an estimate only. Never use it to prune or declare a hit.
-        private double Fare(Point2 at, EffectGoal goal, Polyline? tail = null)
+        private double Fare(Point2 at, EffectGoal goal, Polyline? tail = null, float angle = 0)
         {
             var target = goal.Target.Position;
             var map = _cache.Prices;
@@ -521,7 +593,7 @@ public static partial class CompoundPlanner
             var direction = target - at;
             if (direction.Length <= 1e-5f) return price;
             FreeMotionAtlas.Support(tail, at, _home, tail.Length, direction / direction.Length, out var far);
-            return Math.Min(price, From(far));
+            return TailQuote(at,tail,target,angle,From,Math.Min(price,From(far)));
         }
 
         internal double Estimate(EffectGoal[] order, Stop? start = null, int first = 0)
@@ -542,8 +614,8 @@ public static partial class CompoundPlanner
             }
             var target = order[first];
             double price = arrivals != null
-                ? arrivals.Min(p => p.Cost + Fare(p.At, target, p.Tail) + WeakBranches.Penalty(p))
-                : (start?.Cost ?? 0) + Fare(start?.At ?? _request.Snapshot.Brew!.Position, target, start?.Tail)
+                ? arrivals.Min(p => p.Cost + Fare(p.At, target, p.Tail, p.Angle) + WeakBranches.Penalty(p))
+                : (start?.Cost ?? 0) + Fare(start?.At ?? _request.Snapshot.Brew!.Position, target, start?.Tail, start?.Angle ?? _angle)
                     + WeakBranches.Penalty(start);
             for (int i = first + 1; i < order.Length; ++i)
                 price += Fare(order[i-1].Target.Position, order[i]);
@@ -831,7 +903,7 @@ public static partial class CompoundPlanner
                     at = step.EndPosition;
                     hp = step.Health;
                 }
-                var tail = partial ? path!.TailRelative(stop) : null;
+                var tail = partial ? Rest(path!,stop) : null;
                 var action = new RecipeStep(m?.Item.Id ?? "", m?.Item.Name ?? "沿余路搅拌", m == null ? 0 : grind,
                     partial ? "搅到标记处，保留余路" : "冷锅搅到底", at, m == null ? RecipeAction.Stir : RecipeAction.Ingredient,
                     p.Angle, travel, !partial, isTeleportation:crystal);
@@ -952,7 +1024,7 @@ public static partial class CompoundPlanner
                 // unspent geometry even if its bottle loses the position race.
                 var carry=_tour._ordinary.Length!=0 && (prices!=null && _seed%3!=0 ||
                     incoming.Any(s=>s.Tail!=null) || _bridge && _seed%3==0)
-                    ? new CarryPool(target,Distance,Math.Min(_width,8)) : null;
+                    ? new CarryPool(target,Distance,Math.Min(_width,8),_seed%3==0 ? null : _tour) : null;
                 ObstaclePotential? onward = null;
                 if (sweep && next != null && !_tour._cache.Inward.TryGetValue(next, out onward))
                     _tour._cache.Fields.TryGetValue(next, out onward);
@@ -962,7 +1034,7 @@ public static partial class CompoundPlanner
                     if (prices != null)
                     {
                         var aim = next.Target.Position;
-                        double reach = _tour.Fare(p.At, next, p.Tail);
+                        double reach = _tour.Fare(p.At, next, p.Tail, p.Angle);
                         if (reach > 0 && p.Tail is {} tail)
                         {
                             foreach(var gate in gates)
