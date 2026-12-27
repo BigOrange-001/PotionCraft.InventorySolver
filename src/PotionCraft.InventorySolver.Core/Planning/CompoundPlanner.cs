@@ -270,6 +270,8 @@ public static partial class CompoundPlanner
                 CandidateVerification.Compare(verified, c) < 0);
             alternatives?.Add(verified);
             if (!covered) results.Add(verified);
+            if (options.MemoryMiB>=512 && fixedGoals.Length>=4 && fixedGoals.All(g=>g.Tier==1))
+                frontier.Tour?.Refits.Note(verified.Plan);
             if (frontier.Tour?.Race is { } competition)
             {
                 int sequence=0;

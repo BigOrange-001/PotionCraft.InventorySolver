@@ -3239,6 +3239,14 @@ Check(multi.Candidates.Any(c=>c.Plan.Steps.Count(s=>s.Action==RecipeAction.Colle
         bank.Defer(bank.Take(3).Single());
         Check(lateSlot.Visits==1 && bank.Take(3).Single().Visits==2 && bank.Count==0,
             "the second reserved attempt also survives a missed batch");
+        var failedEdit=new CompoundPlanner.EffectTour.Checkpoint(start,paidGoals,0,6,fromRepair:true);
+        bank.Save(failedEdit);
+        bank.ObserveRepair(bank.Take(1).Single(),0,12);
+        Check(bank.Count==0,"a fully attempted interval without progress frees its second continuation");
+        var liveEdit=new CompoundPlanner.EffectTour.Checkpoint(start,paidGoals,0,6,fromRepair:true);
+        bank.Save(liveEdit);
+        bank.ObserveRepair(bank.Take(1).Single(),1,12);
+        Check(bank.Take(1).Single()==liveEdit,"a productive interval keeps a second continuation");
         var suffixGoals=new[]{new EffectGoal(pot.Target,1,.4f)}.Concat(new[]{6,8,13}.Select(x =>
             new EffectGoal(new EffectTarget("Water/a"+x,"a"+x,"a"+x,new(x,0),0,EffectDiscovery.Known),1,.4f))).ToArray();
         var keepPrefix=new CompoundPlanner.EffectTour.Checkpoint(start,suffixGoals,1,0){Visits=2};
@@ -3259,6 +3267,129 @@ Check(multi.Candidates.Any(c=>c.Plan.Steps.Count(s=>s.Action==RecipeAction.Colle
         dropped.Mark(CompoundPlanner.EffectTour.Stage.Complete);
         Check(dropped.HasLong && cache.Chains.Snapshot()["LongOnlyComplete"]==1,
             "a long ancestor is counted once when its continuation completes");
+    }
+    // The suffix after the pickup needs a tier-I contact, not the old
+    // bottle centre. Two draws can change together while all paid inventory
+    // after the second draw remains part of the same replay.
+    {
+        var pot=Make(new[]{Herb("long",1.25f,0,1),Herb("short",1,0,1)},
+            new(5.8f,0),start:new(1,0),stock:6,tier:1);
+        var targets=new[]{new EffectGoal(pot.Target,1,.4f),
+            new EffectGoal(new EffectTarget("Water/Back","Back","Back",new(4.8f,0),0,EffectDiscovery.Known),1,.4f)};
+        var ask=new SearchRequest(pot.World,pot.Snapshot,pot.Target,.4f,Polyline.Empty,true,false,"pickup",
+            allowVortex:false,maxTargetTier:1,compound:new CompoundSpec(targets,fixedOrder:true));
+        var raw=new List<RecipeStep>{new("base:Water","",0,"",new(.5f,0),RecipeAction.Pour,0,.5f,false)};
+        for (int i=1;i<=5;i++) raw.Add(new RecipeStep("short","",1,"",new(.5f+i,0)));
+        raw.Add(new RecipeStep("effect:Test","",0,"",new(5.5f,0),RecipeAction.Collect,0,amount:1));
+        raw.Add(new RecipeStep("base:Water","",0,"",new(3.5f,0),RecipeAction.Pour,0,2,false));
+        raw.Add(new RecipeStep("short","",1,"",new(4.5f,0)));
+        raw.Add(new RecipeStep("effect:Back","",0,"",new(4.5f,0),RecipeAction.Collect,0,amount:1));
+        RecipePlan PlanFor(IReadOnlyList<RecipeStep> steps) => new(1,ask.Target.Id,steps,"",1,
+            materialCost:new MaterialCostLedger(pot.Snapshot).Estimate(steps));
+        var cache=new CompoundPlanner.EffectTour.Cache();
+        var drawTour=new CompoundPlanner.EffectTour(ask,new SearchOptions(2,maxIngredients:6,workers:1),
+            new OrderConstraints(null,false),default,cache);
+        var old=PlanFor(raw);
+        Check(RecipeReplay.Run(ask,old,correctFinalPour:false).Success,"two draws around a paid pickup");
+        cache.Refits.Note(old);
+        var task=cache.Refits.Take(drawTour,64,12,()=>false)
+            .Single(q=>q.Span.Begin==1 && q.Span.End==8 && CompoundPlanner.EffectTour.OpenPickup(q.Span));
+        var drawResult=drawTour.Refit(task,()=>false,12);
+        Check(drawResult.TriedPickup && drawResult.Changes.Any(c=>c.Pickup && c.Before==5 && c.After==4 &&
+            c.Steps[^2].IngredientId=="short" && c.Cost==PlanFor(c.Steps).MaterialCost!.Added &&
+            RecipeReplay.Run(ask,PlanFor(c.Steps),correctFinalPour:false).Success),
+            "a variable pickup replaces five purchases with four and verifies the fixed suffix");
+        Check(!drawTour.Refit(task,()=>false,6).TriedPickup &&
+            !drawTour.Refit(task,()=>true,12).TriedPickup,
+            "skip the two-pair search when there is no price or time margin");
+    }
+    // A first-tier pickup in the middle of a six-purchase interval. Three
+    // longer throws can cross it without emptying the cauldron at the effect.
+    {
+        var pot=Make(new[]{ Herb("stride",2,0,1), Herb("unit",1,0,1) },new(3.3f,0),stock:6,tier:1);
+        var stopGoals=new[]{new EffectGoal(pot.Target,1,.4f),
+            new EffectGoal(new EffectTarget("Water/Exit","Exit","Exit",new(6.3f,0),0,EffectDiscovery.Known),1,.4f)};
+        var ask=new SearchRequest(pot.World,pot.Snapshot,pot.Target,.4f,Polyline.Empty,true,false,"refit",
+            allowVortex:false,maxTargetTier:1,compound:new CompoundSpec(stopGoals,fixedOrder:true));
+        var raw=new List<RecipeStep>();
+        for (int i=1;i<=6;++i)
+        {
+            raw.Add(new RecipeStep("unit","",1,"",new(i,0)));
+            if (i%3==0) raw.Add(new RecipeStep("effect:"+stopGoals[i/3-1].Target.EffectId,"",0,"",new(i,0),
+                RecipeAction.Collect,0,amount:1));
+        }
+        RecipePlan PlanFor(IReadOnlyList<RecipeStep> steps) => new(1,ask.Target.Id,steps,"",1,
+            materialCost:new MaterialCostLedger(pot.Snapshot).Estimate(steps));
+        var old=PlanFor(raw);
+        var book=new CompoundPlanner.EffectTour.Cache();
+        var refitter=new CompoundPlanner.EffectTour(ask,new SearchOptions(2,maxIngredients:6,workers:1),
+            new OrderConstraints(null,false),default,book);
+        Check(RecipeReplay.Run(ask,old,correctFinalPour:false).Success,"six-purchase fixture");
+        book.Refits.Note(old);
+        var tasks=book.Refits.Take(refitter,64,12,()=>false);
+        var request=tasks.Single(q=>q.Span.Count==6 && q.Span.Target.Goal==stopGoals[1]);
+        Check(request.Span.Target.Via==stopGoals[0],"interval can enclose a pickup");
+        Check(refitter.Refit(request,()=>true,12).Changes.Count==0,"expired refit does no work");
+        var proposal=refitter.Refit(request,()=>false,12).Changes.Single();
+        var edited=PlanFor(proposal.Steps);
+        var indexed=refitter.Index(edited);
+        Check(edited.MaterialCost!.Added==3 && proposal.Before==6 && proposal.After==3 &&
+            edited.Steps.Take(3).All(s=>s.QueueOnly && s.IngredientId=="stride") &&
+            indexed!=null && indexed[1].Tail?.Length==2 && indexed[2].Tail?.Length==4 &&
+            indexed.First(p=>p.Step?.Action==RecipeAction.Collect).Tail!.Length>2.8 &&
+            RecipeReplay.Run(ask,edited,correctFinalPour:false).Success,"refit retains queued tail across a pickup");
+        Check(refitter.Refit(request,()=>false,3).Changes.Count==0,"refit must beat the whole bottle");
+        var staggered=refitter.DeferPurchases(indexed!);
+        Check(staggered!=null && staggered[^1].Cost==indexed![^1].Cost &&
+            staggered[^1].At.DistanceTo(indexed[^1].At)<.001f &&
+            staggered.Count(p=>p.Step?.Action==RecipeAction.Ingredient && p.Parent!.Tail==null)==3 &&
+            staggered.First(p=>p.Step?.Action==RecipeAction.Collect).Tail!.Length<2,
+            "a second index exposes three real purchase cuts without stopping at the pickup");
+        var entry=CompoundPlanner.EffectTour.Repairs.Approach(refitter,refitter.Index(old)!,1);
+        Check(entry.at.DistanceTo(new(1.3f,0))<.0001f && entry.radius>.1f,
+            "a preserved straight suffix translates the next effect disk backwards");
+        Check(CompoundPlanner.EffectTour.Repairs.BeforeDraw(new(1,-1),new(4,3),5).DistanceTo(new(7,7))<.0001f &&
+            CompoundPlanner.EffectTour.Repairs.BeforeDraw(new(1,-1),new(1,-1),5).DistanceTo(new(1,-1))<.0001f,
+            "inverse water projection uses the real home and handles the central disk");
+        Check(book.Refits.BatchSize(20,2) is >=5 and <=14 && book.Refits.BatchSize(3,.1)==1,
+            "refits cannot reserve all workers while global routes are still competing");
+        // Arrive at the first effect with a cheaper two-throw prefix
+        // and one unit of unspent curve. Blindly copying the original
+        // suffix overshoots. Rebuild the middle from this exact bottle.
+        var donor=refitter.Index(old)!;
+        var cheap=refitter.Index(PlanFor(new RecipeStep[]{
+            new("stride","",1,"",new(2,0)),
+            new("stride","",1,"",new(2,0),queueOnly:true),
+            new("","",0,"",new(3,0),RecipeAction.Stir,0,1,false),
+            raw[3],
+            new("stride","",1,"",new(6,0)),
+            raw[7]
+        }));
+        Check(cheap!=null && cheap[4].Tail?.Length==1,"real alternate arrival retains one unit");
+        book.Joins.Record(refitter,cheap![4],false,6);
+        var interval=new CompoundPlanner.EffectTour.Interval(donor,4,7,
+            new CompoundPlanner.EffectTour.Landing(stopGoals[1].Target.Position,goal:stopGoals[1]));
+        var retarget=refitter.Refit(new CompoundPlanner.EffectTour.Repairs.Request(interval,0){Visits=2},
+            ()=>false,6);
+        Check(retarget.Borrowed && retarget.Changes.Any(change=>change.Span.Start==cheap[4] &&
+            change.Span.OutsideCount==2 && change.Cost==3 &&
+            RecipeReplay.Run(ask,PlanFor(change.Steps),correctFinalPour:false).Success),
+            "an alternate prefix can reconstruct the next interval without double charging its tail");
+        foreach (int bendSign in new[]{-1,1})
+        {
+            Point2 a=new(3,1), b=new(3,1), to=new(-2,4);
+            Check(CompoundPlanner.EffectTour.SplitAngles(a,b,to,bendSign,out float u,out float v) &&
+                (a.Rotate(u)+b).Rotate(v).DistanceTo(to)<.0001f && u*bendSign>0,
+                "same ingredient can be turned between throws and again as a pair");
+        }
+        Check(!CompoundPlanner.EffectTour.SplitAngles(new(5,0),new(1,0),new(3,0),1,out _,out _) &&
+            !CompoundPlanner.EffectTour.SplitAngles(new(5,0),new(1,0),new(7,0),1,out _,out _) &&
+            CompoundPlanner.EffectTour.SplitAngles(new(5,0),new(1,0),new(0,6),1,out float early,out float late) &&
+            Math.Abs(early)<.001f && Math.Abs(late-90)<.001f,"split reach annulus includes tangency");
+        Check(CompoundPlanner.EffectTour.RadialMiss(new(5,0),new(0,5),new(2,4))<.0001f &&
+            CompoundPlanner.EffectTour.RadialMiss(new(5,0),new(0,5),new(4,2))>1 &&
+            CompoundPlanner.EffectTour.RadialMiss(new(5,0),new(3,0),new(4,0))==0,
+            "convex draw envelope includes interior and parallel controls");
     }
     // The paid stroke goes too far east. Spend the surplus in the gate by
     // repeatedly pulling and stirring, then teleport with its north leg.

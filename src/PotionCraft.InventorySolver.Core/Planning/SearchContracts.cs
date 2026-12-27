@@ -287,6 +287,26 @@ public sealed class SearchDiagnostics
     public int PaymentBids { get; internal set; }
     public int PaymentProbes { get; internal set; }
     public int PaymentWins { get; internal set; }
+    public int DriftSearches { get; internal set; }
+    public int DriftLandings { get; internal set; }
+    public int IntervalProbes { get; internal set; }
+    public int IntervalWins { get; internal set; }
+    public int IntervalRestarts { get; internal set; }
+    public int IntervalAdvances { get; internal set; }
+    public int IntervalFinishes { get; internal set; }
+    public int IntervalAttempts { get; internal set; }
+    public double IntervalSeconds { get; internal set; }
+    public int CrossRouteAttempts { get; internal set; }
+    public int CrossRouteWins { get; internal set; }
+    public int WideIntervalWins { get; internal set; }
+    public int LongestReplacement { get; internal set; }
+    public int ChallengerWins { get; internal set; }
+    public int ViaWins { get; internal set; }
+    public int JumpWins { get; internal set; }
+    public int TraverseWins { get; internal set; }
+    public int PickupAttempts { get; internal set; }
+    public int PickupWins { get; internal set; }
+    public int DrawStepsSaved { get; internal set; }
     public IReadOnlyDictionary<string,double>? EdgeCosts { get; internal set; }
     public IReadOnlyDictionary<string,double>? PrefixCosts { get; internal set; }
     public IReadOnlyDictionary<string,int>? OrderAttempts { get; internal set; }

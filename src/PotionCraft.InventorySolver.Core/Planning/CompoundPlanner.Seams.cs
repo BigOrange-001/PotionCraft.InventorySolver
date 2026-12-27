@@ -92,6 +92,31 @@ public static partial class CompoundPlanner
                 a.At.DistanceTo(b.At)<.18f && Math.Abs(TierRules.DeltaAngle(a.Angle,b.Angle))<1 &&
                 (a.Tail?.End ?? default).DistanceTo(b.Tail?.End ?? default)<.24f && SimilarBend(a,b);
 
+            // A cheaper arrival may need a completely new middle if one
+            // entry bought the following ingredients before the jump.
+            internal Stop? OtherArrival(EffectTour tour,Stop old)
+            {
+                if (old.Step?.Action is not (RecipeAction.Collect or RecipeAction.Vortex)) return null;
+                int mask=0;
+                for (var p=old;p?.Step!=null;p=p.Parent)
+                    if (p.Step.Action==RecipeAction.Collect &&
+                        tour._request.Compound!.Find(p.Step.IngredientId) is {} goal)
+                        mask|=tour._bits[goal];
+                if (!_groups.TryGetValue((mask,old.Step.IngredientId),out var g)) return null;
+                Stop? chosen=null;
+                double best=double.PositiveInfinity;
+                var tip=old.At+(old.Tail?.End ?? default);
+                foreach (var h in g.Heads)
+                {
+                    if (h.Cost>=old.Cost-.25 || h.Collected!=old.Collected || Near(h,old)) continue;
+                    double score=h.Cost+.65*tip.DistanceTo(h.At+(h.Tail?.End ?? default))+4*(1-h.Health);
+                    if (score>=best) continue;
+                    best=score;
+                    chosen=h;
+                }
+                return chosen;
+            }
+
             internal void Record(EffectTour tour,Stop end,bool complete,double limit)
             {
                 int mask=0;

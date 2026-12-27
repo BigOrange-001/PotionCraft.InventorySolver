@@ -105,7 +105,9 @@ public static class RecipeReplay
                 {
                     // Defer geometry until the last contiguous ordinary throw.
                     // Check stock, grind and constraints on every original step.
-                    if (!s.IsTeleportation && pending.Count==0 &&
+                    // A search indexing individual purchase boundaries needs
+                    // the actual curve after each throw, including the first.
+                    if (observeTail==null && !s.IsTeleportation && pending.Count==0 &&
                         index+1<plan.Steps.Count && plan.Steps[index+1] is
                             { Action:RecipeAction.Ingredient, QueueOnly:true, IsTeleportation:false })
                     {
