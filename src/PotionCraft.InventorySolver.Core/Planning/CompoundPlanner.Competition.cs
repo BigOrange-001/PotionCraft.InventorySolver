@@ -45,14 +45,15 @@ public static partial class CompoundPlanner
                 if (!Fares.TryGetValue(key, out var old) || price < old) Fares[key] = price;
             }
 
-            internal void Save(int key, Stop point)
+            internal void Save(EffectTour tour,int key, Stop point)
             {
                 if (!Prefixes.TryGetValue(key,out var pool)) Prefixes.Add(key,pool=new List<Stop>());
                 var tip=point.At+(point.Tail?.End??default);
+                int supply=tour.Supply(point);
                 int index=pool.FindIndex(s=>s.At.DistanceTo(point.At)<.13f &&
                     Math.Abs(TierRules.DeltaAngle(s.Angle,point.Angle))<2 &&
                     (s.At+(s.Tail?.End??default)).DistanceTo(tip)<.17f && Math.Abs(s.Health-point.Health)<.08f &&
-                    SimilarBend(s,point));
+                    SimilarBend(s,point) && tour.Supply(s)==supply);
                 if (index>=0 && pool[index].Cost<=point.Cost) return;
                 if (index>=0) pool.RemoveAt(index);
                 KeepPrefix(pool,point,5);
@@ -147,16 +148,13 @@ public static partial class CompoundPlanner
             {
                 double price=0;
                 var at=_request.Snapshot.Brew!.Position;
-                string prev="";
+                // Fares recorded between pickups include arbitrary prepayment.
+                // Use the map to initialize unexplored orders, never the
+                // apparent cost difference between two collection events.
                 foreach (var g in path)
                 {
-                    var name="effect:"+g.Target.EffectId;
-                    double estimate=Fare(at,g);
-                    if (race.Fares.TryGetValue((prev,name),out double seen))
-                        estimate+=.4*Math.Clamp(seen-estimate,-3*unit,unit);
-                    price+=estimate;
+                    price+=Fare(at,g);
                     at=g.Target.Position;
-                    prev=name;
                 }
                 return price;
             }
@@ -166,14 +164,16 @@ public static partial class CompoundPlanner
                 var effort=race.Costs.GetValueOrDefault(key);
                 double idle=unit*Math.Log(1+(effort?.SinceImprovement ?? 0)/25000d);
                 double prior=Prior(path);
-                double cost=Math.Min(Estimate(path),prior+unit);
-                return (path,prior,priority:cost+idle,tries:race.Attempts.GetValueOrDefault(key));
+                double complete=race.Verified.GetValueOrDefault(key,double.PositiveInfinity);
+                return (path,prior,complete,priority:complete+idle,tries:race.Attempts.GetValueOrDefault(key));
             }).ToArray();
             int share=Math.Max(1,count/3);
             var fresh=priced.OrderBy(p=>p.tries).Take(share);
+            var proven=priced.Where(p=>double.IsFinite(p.complete)).OrderBy(p=>p.priority);
             var alternate=priced.OrderBy(p=>p.prior+.5*unit*Math.Log(1+p.tries))
                 .GroupBy(p=>p.path[0]).Select(g=>g.First()).Take(share);
-            return fresh.Concat(alternate).Concat(priced.OrderBy(p=>p.priority))
+            return fresh.Concat(proven.Take(share)).Concat(alternate).Concat(proven)
+                .Concat(priced.OrderBy(p=>p.tries).ThenBy(p=>p.prior))
                 .Select(p=>p.path).Distinct().Take(count).ToArray();
         }
 
@@ -195,7 +195,7 @@ public static partial class CompoundPlanner
                 shift += 5;
             }
             race.Observe(end);
-            race.Save(code, end);
+            race.Save(this,code,end);
         }
     }
 }

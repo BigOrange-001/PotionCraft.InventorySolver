@@ -65,7 +65,8 @@ public static partial class CompoundPlanner
                 if (_expired() || landed.Count+window.Route[^1].Count-window.Route[window.End].Count>
                     _tour._options.MaxIngredients) return false;
                 var trace=new List<RecipeStep>(steps.Length);
-                var plan=new RecipePlan(_tour._request.Snapshot.Sequence,_tour._request.Target.Id,steps,"",1);
+                var plan=new RecipePlan(_tour._request.Snapshot.Sequence,_tour._request.Target.Id,steps,"",
+                    _tour._request.Compound!.Goals[0].Tier);
                 var result=RecipeReplay.Run(_tour._request,plan,trace:trace,correctFinalPour:false);
                 if (!result.Success || result.MinimumHealth<=_reserve) return false;
                 double price=window.Outside+landed.Cost-window.Start.Cost;

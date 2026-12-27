@@ -17,15 +17,21 @@ public static partial class CompoundPlanner
                 x.AtDistance(.5f*x.Length).DistanceTo(y.AtDistance(.5f*y.Length))<.25f;
         }
 
-        // A slightly more expensive handoff can have the only usable path
-        // left. Keep one of these alongside the cheapest screened prefixes.
+        // Protect different queues. Among duplicates remove the most
+        // expensive before reducing the number of distinct shapes.
         internal static void KeepPrefix(List<Stop> pool,Stop point,int capacity)
         {
             pool.Add(point);
             pool.Sort((a,b)=>a.Cost.CompareTo(b.Cost));
             if (pool.Count<=capacity) return;
-            int paid=pool.FindIndex(s=>s.Tail is { Length: > .1f });
-            pool.RemoveAt(paid==capacity ? capacity-1 : capacity);
+            int seen=0,remove=-1;
+            for (int i=0;i<pool.Count;++i)
+            {
+                int kind=1<<GeometryClass(pool[i]);
+                if ((seen&kind)!=0) remove=i;
+                seen|=kind;
+            }
+            pool.RemoveAt(remove<0 ? capacity : remove);
         }
 
         // Price envelope for retaining paid tails. A draw at an intermediate
