@@ -1,5 +1,5 @@
 using System;
-using System.Linq;
+using System.Collections.Generic;
 using PotionCraftInventorySolver.Core.Planning;
 using PotionCraftInventorySolver.Replay;
 using TMPro;
@@ -11,63 +11,123 @@ namespace PotionCraftInventorySolver.UI;
 internal sealed partial class InventoryPanel
 {
     private readonly Button _replayTab;
-    private RectTransform _replayList = null!;
-    private TMP_Dropdown _replayDropdown = null!;
+    private RectTransform _replayList = null!, _replayTools = null!;
     private Button _loadReplay = null!;
+    private ReplayPreset? _selectedReplay;
+    private readonly List<(Image Image, TMP_Text Fallback, string Id)> _replayImages = new();
+    private readonly List<SolverChrome> _replayRows = new();
     internal Action<ReplayPreset>? ReplayRequested;
 
     private void BuildReplayList(RectTransform parent, Action<string> log)
     {
         _catalog = ReplayStore.Load(RecipeFolder, log);
-        var catalog = _catalog;
+        _replayTools = UguiControls.Row(parent, "ReplayColumns", 31, 4);
+        Caption(_replayTools, "基底", 52);
+        Caption(_replayTools, "药效", 207);
+        Caption(_replayTools, "总价（金）", 92);
+        Caption(_replayTools, "用料（份）", 82);
+        _renameRecipe = _ui.Button(_replayTools, "Rename", "重命名", () =>
+        {
+            if (_selectedReplay?.FilePath != null) BeginRename(_selectedReplay);
+        }, 64, 28, 13);
+        _loadReplay = _ui.Button(_replayTools, "Load", "载入", LoadSelected, 62, 28, 14, true);
         _replayList = _ui.Scroll(parent, "ReplayList");
-        var picker = UguiControls.Row(_replayList, "Preset", 36);
-        TMP_Text effects = null!, materials = null!;
-        void Preview(int index)
+        _replayList.GetComponent<VerticalLayoutGroup>().spacing = 2;
+        RebuildReplayRows(0);
+    }
+
+    private void LoadSelected()
+    {
+        if (_selectedReplay != null && _loadReplay.IsInteractable()) ReplayRequested?.Invoke(_selectedReplay);
+    }
+
+    private void SelectRow(int index)
+    {
+        _selectedReplay = index < _catalog.Count ? _catalog[index] : null;
+        _renameRecipe.interactable = _selectedReplay?.FilePath != null;
+        for (var i = 0; i < _replayRows.Count; i++)
+            _replayRows[i].Style = i == index ? SolverChrome.Face.Selected : SolverChrome.Face.Field;
+    }
+
+    private void RebuildReplayRows(int index)
+    {
+        ClearChildren(_replayList);
+        _replayList.anchoredPosition = Vector2.zero;
+        _replayRows.Clear();
+        _replayImages.Clear();
+        for (var i = 0; i < _catalog.Count; i++)
         {
-            if (index < 0 || index >= catalog.Count) return;
-            var preset = catalog[index];
-            _renameRecipe.interactable = preset.FilePath != null;
-            effects.text = preset.Effects;
-            materials.text = $"共 {preset.Count} 步　·　按投料顺序\n{preset.Ingredients}";
+            var item = _catalog[i];
+            var slot = i;
+            var row = UguiControls.Row(_replayList, "Recipe" + i, 40, 4);
+            var face = SolverChrome.Draw(row, SolverChrome.Face.Field);
+            _replayRows.Add(face);
+            var input = row.gameObject.AddComponent<TileInput>();
+            input.targetGraphic = face;
+            input.navigation = new Navigation { mode = Navigation.Mode.None };
+            input.onClick.AddListener(() =>
+            {
+                SelectRow(slot);
+                LoadSelected();
+            });
+            input.Secondary = () => { SelectRow(slot); ShowNotice(item.Title + " · " + item.Ingredients); };
+            var baseBox = UguiControls.Rect("Base", row);
+            UguiControls.Size(baseBox, 38, 52);
+            var baseImage = IconBox(baseBox, "base:" + item.BaseId);
+            baseImage.rectTransform.anchoredPosition = new Vector2(6, 0);
+            var divider = UguiControls.Rect("Separator", row);
+            UguiControls.Size(divider, 25, 1);
+            UguiControls.Surface(divider, RuntimeSkin.Line);
+            var effects = UguiControls.Rect("Effects", row);
+            UguiControls.Size(effects, 36, 202);
+            UguiControls.Horizontal(effects, 5);
+            foreach (var key in item.Slots)
+            {
+                var box = UguiControls.Rect("Effect", effects);
+                UguiControls.Size(box, 32, 32);
+                IconBox(box, key);
+            }
+            Caption(row, item.Price, 92).color = RuntimeSkin.Success;
+            Caption(row, item.IngredientCount.ToString(), 82);
+            var hint = Caption(row, item.StartKey.Length == 0 ? ">" : "接续  >", -1);
+            hint.color = RuntimeSkin.Muted;
         }
-        _replayDropdown = _ui.Dropdown(picker, Preview);
-        _replayDropdown.name = "ReplayDropdown";
-        UguiControls.Size((RectTransform)_replayDropdown.transform, 34, flexibleWidth: 1);
-        foreach (var text in new[] { _replayDropdown.captionText, _replayDropdown.itemText })
+        if (_catalog.Count == 0) _ui.Label(_replayList, "Empty", "暂无回放", 15);
+        SelectRow(index);
+        RefreshReplayIcons();
+    }
+
+    private Image IconBox(RectTransform box, string id)
+    {
+        var image = UguiControls.Surface(UguiControls.Rect("Sprite", box), Color.white);
+        UguiControls.Stretch(image.rectTransform, 1);
+        image.preserveAspect = true;
+        var name = _ui.Label(box, "Fallback", "", 12);
+        name.alignment = TextAlignmentOptions.Center;
+        UguiControls.FitText(name, 9, 12);
+        UguiControls.Stretch(name.rectTransform);
+        _replayImages.Add((image, name, id));
+        return image;
+    }
+
+    private void RefreshReplayIcons()
+    {
+        foreach (var (image, fallback, id) in _replayImages)
         {
-            text.rectTransform.offsetMin = new Vector2(8, 0);
-            UguiControls.FitText(text, 11, 15, false);
+            image.sprite = ResolveIcon(id);
+            image.enabled = image.sprite != null;
+            fallback.text = image.enabled ? "" : id switch
+            {
+                "base:Oil" => "油", "base:Wine" => "酒", "base:Water" => "水",
+                _ => EffectName(id.Substring(id.IndexOf(':') + 1))
+            };
         }
-        effects = _ui.Label(_replayList, "Effects", "", 16, 36, _skin.TitleFont);
-        materials = _ui.Label(_replayList, "Requirements", "", 14, 84);
-        _ui.Label(_replayList, "Hint", "接续配方需还原起始状态，其他配方请用对应基底的空锅。载入后可查看时间线，点击「自动执行」才会消耗材料。", 14, 52).color = RuntimeSkin.Muted;
-        var buttons = UguiControls.Row(_replayList, "ReplayActions", 36);
-        _renameRecipe = _ui.Button(buttons, "Rename", "重命名", () => BeginRename(catalog[_replayDropdown.value]), 104, 36);
-        _loadReplay = _ui.Button(buttons, "Load", "载入回放", () =>
-            ReplayRequested?.Invoke(catalog[_replayDropdown.value]), height: 36, primary: true);
-        _previewRecipe = Preview;
-        _replayDropdown.ClearOptions();
-        _replayDropdown.AddOptions(catalog.Select(p => p.Label).ToList());
-        if (catalog.Count > 0) Preview(0);
-        else effects.text = "暂无回放";
     }
 
     internal void SelectReplayGoals(EffectGoal[] goals)
     {
         _followCustomer = false;
-        _respectOrder.isOn = false;
-        _allowVortex.SetIsOnWithoutNotify(true);
-        _selectedBonuses.Clear();
-        _goals.Clear();
-        if (goals.Length > 1) _goals.AddRange(goals);
-        _selectedId = goals[0].Target.Id;
-        _dropdown.SetValueWithoutNotify(_targets.ToList().FindIndex(t => t.Id == _selectedId));
-        _dropdown.RefreshShownValue();
-        _maxTargetTier = goals[0].Tier;
-        var label = _tierCapButton.GetComponentInChildren<TMP_Text>(true);
-        if (label != null) label.text = TargetTierPolicy.Label(_maxTargetTier);
-        DrawGoals();
+        _selection.Replace(goals);
         ResetSelection();
     }
 }

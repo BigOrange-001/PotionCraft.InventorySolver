@@ -180,17 +180,18 @@ internal sealed partial class SolverController : IDisposable
     }
 
     private bool TryPanelRequest(GameSnapshot snapshot, EffectTarget target, InventoryPanel panel,
-        out SearchRequest? request, out string reason, bool plainRainbowFallback, bool replay = false) =>
-        _map.TryCreateRequest(snapshot, target, panel.RespectOrder, panel.AllowRotationSalts, panel.AllowVortex,
-            out request, out reason, panel.Optimization, panel.SelectedBonuses, panel.MaxTargetTier, panel.CompoundGoals,
-            panel.SafeOnly, replay || panel.AllowMinerals, panel.AllowSaltedRainbowCap, plainRainbowFallback);
+        out SearchRequest? request, out string reason, bool plainRainbowFallback, EffectGoal[]? replayGoals = null) =>
+        _map.TryCreateRequest(panel.FilterForSearch(snapshot), target, panel.RespectOrder, panel.AllowRotationSalts, panel.AllowVortex,
+            out request, out reason, panel.Optimization, panel.SelectedBonuses,
+            replayGoals == null ? panel.MaxTargetTier : replayGoals[0].Tier,
+            replayGoals == null ? panel.CompoundGoals : replayGoals.Length > 1 ? replayGoals : Array.Empty<EffectGoal>(),
+            panel.SafeOnly, true, panel.AllowSaltedRainbowCap, plainRainbowFallback);
 
     private bool Matches(GameSnapshot snapshot, SearchRequest request)
     {
         var target = _panel?.SelectedTarget;
         return target != null &&
-            TryPanelRequest(snapshot, target, _panel!, out var current, out _, request.RainbowCap == RainbowCapMode.Plain,
-                ReferenceEquals(request, _replayRequest)) &&
+            TryPanelRequest(snapshot, target, _panel!, out var current, out _, request.RainbowCap == RainbowCapMode.Plain) &&
             current!.Revision == request.Revision;
     }
     private void Preview(CompletedSearch early)

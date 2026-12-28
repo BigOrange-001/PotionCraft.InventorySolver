@@ -6,7 +6,7 @@ using UnityEngine.UI;
 
 namespace PotionCraftInventorySolver.UI;
 
-// Both expanded views use the same commands, hit areas and state transitions.
+// While browsing saved recipes, only an active brew can be stopped from the footer.
 internal sealed class SolverActions
 {
     private readonly Button _solve, _execute;
@@ -14,14 +14,15 @@ internal sealed class SolverActions
 
     public SolverActions(UguiControls ui, Transform header, Action solveOrCancel, Action executeOrStop)
     {
-        _solve = ui.Button(header, "Solve", "一键求解", solveOrCancel, 102, 36, 16);
-        _execute = ui.Button(header, "AutoBrew", "自动执行", executeOrStop, 114, 36, 16);
+        _solve = ui.Button(header, "Solve", "一键求解", solveOrCancel, 146, 39, 17);
+        _execute = ui.Button(header, "AutoBrew", "自动执行", executeOrStop, 140, 39, 17);
         _solveText = _solve.GetComponentInChildren<TMP_Text>(true);
         _executeText = _execute.GetComponentInChildren<TMP_Text>(true);
     }
 
-    public void Render(SolverActionState state)
+    public void Render(SolverActionState state, bool browsing)
     {
+        _execute.gameObject.SetActive(!browsing);
         Paint(_solve, _solveText, state.SolveTitle, state.CanSolve, !state.CanExecute);
         Paint(_execute, _executeText, state.ExecuteTitle, state.CanExecute, state.CanExecute);
     }

@@ -25,11 +25,10 @@ internal sealed partial class InventoryPanel : IDisposable
     private readonly RectTransform _bookmark;
     private readonly Canvas _rootCanvas;
     private readonly CursorCanvasBinding _renderBinding;
-    private readonly CompactHud _hud;
     private readonly MapWaypointOverlay _waypoints;
     private readonly MapAidOverlay _aids;
     private readonly RectTransform _settings;
-    private readonly Toggle _hybrid, _minerals, _saltedRainbowCap;
+    private readonly Toggle _hybrid, _saltedRainbowCap;
     private WorldSnapshot? _mapWorld;
     private readonly PanelLayoutSettings _layout;
     private readonly PanelModeState _mode;
@@ -39,8 +38,6 @@ internal sealed partial class InventoryPanel : IDisposable
     private readonly UguiControls _ui;
     private readonly RuntimeSkin _skin;
     private readonly NativeAssets _assets;
-    private readonly Image _baseIcon;
-    private readonly TextMeshProUGUI _baseLabel;
     private readonly TextMeshProUGUI _orderLabel;
     private readonly TextMeshProUGUI _targetLabel;
     private readonly TextMeshProUGUI _consumptionLabel;
@@ -48,18 +45,12 @@ internal sealed partial class InventoryPanel : IDisposable
     private readonly TextMeshProUGUI _stepsMetaLabel;
     private readonly TextMeshProUGUI _forecastLabel;
     private readonly RectTransform _tags;
-    private readonly RectTransform _goalRow;
-    private readonly List<EffectGoal> _goals = new List<EffectGoal>();
-    public IReadOnlyList<EffectGoal> CompoundGoals => _goals;
+    public IReadOnlyList<EffectGoal> CompoundGoals => _selection.Items.Count > 1 ? _selection.Items : Array.Empty<EffectGoal>();
     private readonly RectTransform _steps;
-    private readonly TMP_Dropdown _dropdown;
-    private readonly Button _tierCapButton;
     private readonly Button _adoptButton;
     private readonly Button _optimizationButton;
     private readonly SolverActions _actions;
     private readonly Button _continueButton;
-    private readonly Button _bookmarkExecute;
-    private readonly TMP_Text _bookmarkLabel, _bookmarkExecuteLabel;
     private readonly TMP_Text _activeLabel;
     private bool _autoBrewing;
     private string _brewPhase = "";
@@ -68,12 +59,10 @@ internal sealed partial class InventoryPanel : IDisposable
     private readonly Button[] _choiceButtons = new Button[4];
     private readonly TMP_Text[] _choiceLabels = new TMP_Text[4];
     private readonly TMP_Text _detailsButtonLabel;
-    private readonly Toggle _respectOrder;
-    private readonly Toggle _allowRotationSalts;
-    private readonly TextMeshProUGUI _allowRotationSaltsLabel;
+    private readonly CanvasGroup _orderControls;
+    private bool _respectOrder;
     private readonly Toggle _allowVortex;
     private readonly Toggle _safeOnly;
-    private readonly Toggle _showMapMarkers;
     private readonly List<Action<BrewSnapshot?>> _stepUpdates = new List<Action<BrewSnapshot?>>();
     private readonly List<RectTransform> _stepCards = new List<RectTransform>();
     private int _visibleStep = -2;
@@ -87,15 +76,11 @@ internal sealed partial class InventoryPanel : IDisposable
     private string _notice = "";
     private string _bookmarkNotice = "";
     private float _noticeUntil;
-    private string _selectedId = "";
     private string _targetKey = "";
     private string _orderKey = "";
     private readonly HashSet<string> _selectedBonuses = new HashSet<string>(StringComparer.Ordinal);
-    private string _lastAdoptedOrder = "";
     private bool _followCustomer;
     private bool _showDetails;
-    private bool _populating;
-    private int _maxTargetTier = 3;
     private int _width;
     private int _height;
     private Vector2 _lastCanvasSize;
@@ -108,17 +93,18 @@ internal sealed partial class InventoryPanel : IDisposable
     public Action<int>? AlternativeRequested { get; set; }
     public Action? SelectionChanged { get; set; }
     public Action<RecipeStep>? ExactGrindRequested { get; set; }
-    public EffectTarget? SelectedTarget => _targets.FirstOrDefault(t => t.Id == (_goals.Count == 0 ? _selectedId : _goals[0].Target.Id));
-    public bool RespectOrder => _respectOrder.isOn;
-    public bool AllowRotationSalts => _allowRotationSalts.interactable && _allowRotationSalts.isOn;
+    public EffectTarget? SelectedTarget => _selection.Items.Count == 0 ? null :
+        _targets.FirstOrDefault(t => t.Id == _selection.Items[0].Target.Id);
+    public bool RespectOrder => _respectOrder;
+    public bool AllowRotationSalts => _selectionMaterials.Enabled("Moon Salt", true) || _selectionMaterials.Enabled("Sun Salt", true);
     public bool AllowVortex => _allowVortex.isOn;
-    public bool AllowMinerals => _layout.AllowMinerals;
+    public bool AllowMinerals => _items.Keys.Any(id => _items[id].Kind == Group.Mineral && Enabled(id));
     public bool AllowSaltedRainbowCap => _layout.AllowSaltedRainbowCap;
     public bool SafeOnly => _safeOnly.isOn;
     public int BrewSpeedTenths => _layout.BrewSpeedTenths;
     public bool FastCooling => _layout.FastCooling;
-    public bool ShowMapMarkers => _showMapMarkers.isOn;
-    public int MaxTargetTier => _maxTargetTier;
+    public bool ShowMapMarkers => _layout.MapMarkers;
+    public int MaxTargetTier => _selection.Items.FirstOrDefault()?.Tier ?? 3;
     public OptimizationMode Optimization => _layout.Optimization;
     public IReadOnlyList<string> SelectedBonuses => _selectedBonuses.OrderBy(k => k, StringComparer.Ordinal).ToArray();
     public WorldSnapshot? MapWorld => _mapWorld;
@@ -126,7 +112,7 @@ internal sealed partial class InventoryPanel : IDisposable
 
     public InventoryPanel(RuntimeSkin skin, NativeAssets assets, PanelLayoutSettings layout, Action<string> log, Action<string>? warning = null)
     {
-        _skin = skin; _assets = assets; _layout = layout; _mode = new PanelModeState(layout.ExpandedMode); _ui = new UguiControls(skin);
+        _skin = skin; _assets = assets; _layout = layout; _mode = new PanelModeState(); _ui = new UguiControls(skin);
         _waypoints = new MapWaypointOverlay(log);
         _aids = new MapAidOverlay(warning ?? log, log);
         _root = new GameObject("InventorySolver.Canvas", typeof(RectTransform), typeof(Canvas), typeof(CanvasScaler), typeof(GraphicRaycaster), typeof(CanvasGroup));
@@ -155,74 +141,42 @@ internal sealed partial class InventoryPanel : IDisposable
 
             var header = UguiControls.Row(_panel, "Header", PanelDocking.HeaderHeight, 8);
             UguiControls.Surface(header, Color.clear, true);
-            var crest = UguiControls.Rect("Flask", header); UguiControls.Size(crest, 28, 28);
-            SolverChrome.Draw(crest, SolverChrome.Face.Flask, false);
             var title = _ui.Label(header, "Title", "炼药求解器", PanelDocking.TitleFontSize, 32, skin.TitleFont);
             title.color = RuntimeSkin.Success;
             UguiControls.Size(title.rectTransform, 32, 120);
-            var baseIcon = UguiControls.Rect("BaseIcon", header); UguiControls.Size(baseIcon, 24, 24);
-            _baseIcon = baseIcon.gameObject.AddComponent<Image>();
-            _baseIcon.preserveAspect = true; _baseIcon.raycastTarget = false;
-            _baseLabel = _ui.Label(header, "Base", "等待地图", 15, 26);
-            UguiControls.Size(_baseLabel.rectTransform, 26, flexibleWidth: 1);
-            UguiControls.FitText(_baseLabel, 12, 15, false);
+            BuildBaseIndicator(header);
             _ui.Button(header, "Settings", "设置", ToggleSettings, 62);
-            _ui.Button(header, "Compact", "精简", () => SetMode(PanelMode.Compact), 62);
-            _ui.Button(header, "Collapse", "收起", Fold, 62);
-            _continueButton = _ui.Button(header, "Continue", "继续", () => ContinueRequested?.Invoke(), 66, 36, 15);
-            _actions = new SolverActions(_ui, header, SolveOrCancel, ExecuteOrStop);
+            _ui.Button(header, "Collapse", "收起", Fold, 68);
             UguiControls.Rule(header);
             AttachDrag(header, _panel, PanelMode.Full);
 
             var body = UguiControls.Row(_panel, "Workspace", PanelDocking.BodyHeight, PanelDocking.Gap * 2);
             var target = UguiControls.Rect("Planning", body);
             UguiControls.Size(target, PanelDocking.BodyHeight, PanelDocking.ColumnWidth(true));
-            UguiControls.Vertical(target, 0, 4);
-            var order = UguiControls.Row(target, "Order", 30);
-            _orderLabel = _ui.Label(order, "Customer", "等待读取订单", 15, 30, skin.TitleFont);
-            UguiControls.Size(_orderLabel.rectTransform, 30, flexibleWidth: 1);
-            UguiControls.FitText(_orderLabel, 12, 15, true);
-            _adoptButton = _ui.Button(order, "AdoptCustomer", "采用顾客", AdoptCustomer, 84, 30, 14);
-
-            var selector = UguiControls.Row(target, "Target", 32);
-            _dropdown = _ui.Dropdown(selector, OnManualTarget);
-            UguiControls.Size((RectTransform)_dropdown.transform, 32, flexibleWidth: 1);
-            UguiControls.FitText(_dropdown.captionText, 13, 16, false);
-            _tierCapButton = _ui.Button(selector, "TierCap", TargetTierPolicy.Label(_maxTargetTier), CycleTierCap, 84, 32, 14);
-            _goalRow = UguiControls.Row(target, "CompoundGoals", 26, 2);
-            DrawGoals();
-            _tags = _ui.Scroll(target, "RequirementTags", 72, 0);
-            UguiControls.Surface((RectTransform)_tags.parent.parent, RuntimeSkin.Inset);
-            var limits = UguiControls.Row(target, "Constraints", 22);
-            _respectOrder = Option(limits, "遵守顾客限制", true, _ => { if (_followCustomer) FillCustomerGoals(); ResetSelection(); });
-            _allowRotationSalts = Option(limits, "允许旋转盐", true, _ => ResetSelection(), out _allowRotationSaltsLabel);
-            var aids = UguiControls.Row(target, "Map", 22);
-            _allowVortex = Option(aids, "允许漩涡", _layout.AllowVortex, on => { _layout.AllowVortex = on; ResetSelection(); });
-            _safeOnly = Option(aids, "只选安全路线", _layout.SafeOnly, on => { _layout.SafeOnly = on; ResetSelection(); });
-            _showMapMarkers = Option(aids, "步骤落点", _layout.MapMarkers, on => { _layout.MapMarkers = on; SyncWaypoints(); });
-
-            _timeSlider = BudgetControl(target, "求解时间", 1, SearchBudget.MaxSeconds, 1, Budget.Seconds,
-                value => value < 60 ? value + " 秒" : $"{value / 60} 分 {value % 60:00} 秒", _layout.SetSeconds);
-            _memorySlider = BudgetControl(target, "估算内存", 1, 64, 64, Budget.MemoryMiB,
-                value => value + " MiB", _layout.SetMemory);
-            var strategy = UguiControls.Row(target, "Strategy", 24);
-            _segmented = Option(strategy, "分段搜索", Budget.Segmented, _layout.SetSegmented);
-            _optimizationButton = _ui.Button(strategy, "Optimization", "优先省钱", () =>
-            {
-                _layout.Optimization = Optimization == OptimizationMode.CostFirst ? OptimizationMode.CountFirst : OptimizationMode.CostFirst;
-                ResetSelection();
-            }, 148, 24, 14);
-            _targetLabel = _ui.Label(target, "TargetDetail", "", 14, 34);
-            UguiControls.FitText(_targetLabel, 12, 14);
-            _targetLabel.color = RuntimeSkin.Muted;
-            _settings = BuildSettings(target, out _hybrid, out _minerals, out _saltedRainbowCap);
+            UguiControls.Vertical(target, 0, 6);
+            BuildSelector(target);
+            _settings = BuildSettings(target, out _hybrid, out _saltedRainbowCap, out _timeSlider, out _memorySlider, out _segmented);
 
             var steps = UguiControls.Rect("Recipe", body);
             UguiControls.Size(steps, PanelDocking.BodyHeight, PanelDocking.ColumnWidth(false));
             UguiControls.Vertical(steps, 0, 6);
-            var forecast = UguiControls.Row(steps, "Overview", 60, 8);
+            var order = UguiControls.Row(steps, "Order", 38);
+            UguiControls.Surface(order, RuntimeSkin.Inset);
+            order.GetComponent<HorizontalLayoutGroup>().padding = new RectOffset(9, 5, 0, 0);
+            _orderLabel = _ui.Label(order, "Customer", "等待读取订单", 15, 32, skin.TitleFont);
+            UguiControls.Size(_orderLabel.rectTransform, 32, flexibleWidth: 1);
+            UguiControls.FitText(_orderLabel, 12, 15, true);
+            _adoptButton = _ui.Button(order, "AdoptCustomer", "按顾客筛选", () => FollowOrder(!RespectOrder), 108, 30, 14);
+            _tags = _ui.Scroll(steps, "RequirementTags", 48, 0);
+            _orderControls = _tags.gameObject.AddComponent<CanvasGroup>();
+            _tags.parent.parent.gameObject.SetActive(false);
+            _forecast = UguiControls.Row(steps, "Overview", 60, 8);
+            var forecast = _forecast;
             forecast.GetComponent<HorizontalLayoutGroup>().padding = new RectOffset(12, 10, 0, 0);
             UguiControls.Surface(forecast, RuntimeSkin.Inset);
+            _resultIcons = UguiControls.Rect("ResultIcons", forecast);
+            UguiControls.Horizontal(_resultIcons, 2);
+            UguiControls.Size(_resultIcons, 36, 0);
             var heading = UguiControls.Rect("Result", forecast);
             UguiControls.Size(heading, 52, flexibleWidth: 1); UguiControls.Vertical(heading, 0, 0);
             _forecastLabel = _ui.Label(heading, "ResultTitle", "", 18, 28, skin.TitleFont);
@@ -237,7 +191,7 @@ internal sealed partial class InventoryPanel : IDisposable
 
             BuildRecipeSave(steps, forecast);
             var tabs = UguiControls.Row(steps, "Tabs", 32);
-            _timelineTab = _ui.Button(tabs, "Timeline", "行动时间线", () => OpenTab(RecipeTab.Timeline));
+            _timelineTab = _ui.Button(tabs, "Timeline", "制作步骤", () => OpenTab(RecipeTab.Timeline));
             _materialsTab = _ui.Button(tabs, "Materials", "用料清单", () => OpenTab(RecipeTab.Materials));
             _routesTab = _ui.Button(tabs, "Compare", "路线比较", () => OpenTab(RecipeTab.Routes));
             _replayTab = _ui.Button(tabs, "Replay", "配方回放", () => OpenTab(RecipeTab.Replay));
@@ -259,12 +213,26 @@ internal sealed partial class InventoryPanel : IDisposable
                 _choiceButtons[i] = button;
                 _choiceLabels[i] = label;
             }
-            HideAlternatives();
 
             var footer = UguiControls.Rect("Status", _panel);
             UguiControls.Size(footer, PanelDocking.FooterHeight); UguiControls.Vertical(footer, 0, 2);
             UguiControls.Rule(footer, PanelDocking.FooterHeight + 3);
-            var footerBar = UguiControls.Row(footer, "Summary", 28);
+            var commands = UguiControls.Row(footer, "Commands", 39, 10);
+            _optimizationButton = _ui.Button(commands, "Optimization", "优先省钱", () =>
+            {
+                if (_autoBrewing) return;
+                _layout.Optimization = Optimization == OptimizationMode.CostFirst ? OptimizationMode.CountFirst : OptimizationMode.CostFirst;
+                ResetSelection();
+            }, 112, 33);
+            _safeOnly = Option(commands, "仅安全路线", _layout.SafeOnly, on => { _layout.SafeOnly = on; ResetSelection(); });
+            _allowVortex = Option(commands, "允许漩涡", _layout.AllowVortex, on => { _layout.AllowVortex = on; ResetSelection(); });
+            _continueButton = _ui.Button(commands, "Continue", "继续", () => ContinueRequested?.Invoke(), 76, 34);
+            _actions = new SolverActions(_ui, commands, SolveOrCancel, ExecuteOrStop);
+            var footerBar = UguiControls.Row(footer, "Summary", 26);
+            _targetLabel = _ui.Label(footerBar, "TargetDetail", "", 14, 24);
+            UguiControls.Size(_targetLabel.rectTransform, 24, flexibleWidth: 1);
+            UguiControls.FitText(_targetLabel, 11, 14, false);
+            _targetLabel.color = RuntimeSkin.Muted;
             _consumptionLabel = _ui.Label(footerBar, "Consumption", "本锅尚未投料", 14, 26);
             UguiControls.Size(_consumptionLabel.rectTransform, 26, flexibleWidth: 1);
             UguiControls.FitText(_consumptionLabel, 12, 14, false);
@@ -275,29 +243,17 @@ internal sealed partial class InventoryPanel : IDisposable
             track.gameObject.SetActive(false);
             _detailsButton = _ui.Button(footerBar, "DetailsToggle", "详情", ToggleDetails, 68, 26, 14);
             _detailsButtonLabel = _detailsButton.GetComponentInChildren<TMP_Text>(true);
-            var statusContent = _ui.Scroll(footer, "Explanation", 50, 0);
+            var statusContent = _ui.Scroll(footer, "Explanation", 33, 0);
             statusContent.GetComponent<VerticalLayoutGroup>().padding = new RectOffset(0, 0, 0, 0);
             _statusLabel = _ui.Label(statusContent, "Text", "等待目标", PanelDocking.SecondaryFontSize);
             _statusLabel.enableAutoSizing = false; _statusLabel.overflowMode = TextOverflowModes.Overflow;
 
-            _hud = new CompactHud(_ui, skin, assets, _canvas, () => SetMode(PanelMode.Full), Fold,
-                () => ManualStep(_progress.ActiveIndex, true), RequestExactGrind, ExecuteOrStop, SolveOrCancel);
-            AttachDrag(_hud.Root, _hud.Root, PanelMode.Compact);
-
-            _bookmark = UguiControls.Rect("Bookmark", _canvas);
-            UguiControls.Horizontal(_bookmark, 4);
-            var open = _ui.Button(_bookmark, "Open", "炼药求解器", () => SetMode(_mode.LastExpanded), height: 36);
-            _bookmarkLabel = open.GetComponentInChildren<TMP_Text>(true);
-            _bookmarkExecute = _ui.Button(_bookmark, "AutoBrew", "自动执行", ExecuteOrStop, 114, 36, 16, true);
-            _bookmarkExecuteLabel = _bookmarkExecute.GetComponentInChildren<TMP_Text>(true);
-            AttachDrag(_bookmark, _bookmark, PanelMode.Bookmark);
-
-            foreach (var mode in new[] { PanelMode.Full, PanelMode.Compact, PanelMode.Bookmark })
-            {
-                var view = View(mode);
-                view.anchorMin = view.anchorMax = new Vector2(0.5f, 1); view.pivot = new Vector2(0.5f, 1);
-                view.anchoredPosition = _layout.Position(mode);
-            }
+            _bookmark = BuildStrip();
+            _panel.anchorMin = _panel.anchorMax = _panel.pivot = new Vector2(.5f, 1);
+            _panel.anchoredPosition = _layout.Position(PanelMode.Full);
+            _bookmark.anchorMin = _bookmark.anchorMax = _bookmark.pivot = new Vector2(.5f, 1);
+            _bookmark.anchoredPosition = Vector2.zero;
+            HideAlternatives();
             RenderSteps();
             ApplyMode();
             Canvas.ForceUpdateCanvases();
@@ -319,8 +275,6 @@ internal sealed partial class InventoryPanel : IDisposable
         _sceneVisible = visible;
         if (!visible)
         {
-            if (_dropdown != null && _dropdown.IsExpanded) { try { _dropdown.Hide(); } catch { } }
-            if (_replayDropdown != null && _replayDropdown.IsExpanded) _replayDropdown.Hide();
             _interaction.interactable = false; _interaction.blocksRaycasts = false; _waypoints.Hide();
             _aids.Hide();
         }
@@ -331,17 +285,17 @@ internal sealed partial class InventoryPanel : IDisposable
     public void Toggle() { _mode.ToggleBookmark(); ApplyMode(); }
     public void Fold() => SetMode(PanelMode.Bookmark);
     private void SetMode(PanelMode mode) { _mode.Show(mode); ApplyMode(); }
-    private RectTransform View(PanelMode mode) => mode == PanelMode.Full ? _panel : mode == PanelMode.Compact ? _hud.Root : _bookmark;
+    private RectTransform View(PanelMode mode) => mode == PanelMode.Full ? _panel : _bookmark;
 
     private void ApplyMode()
     {
-        _dropdown.Hide();
-        _replayDropdown.Hide();
+        _hover = null;
+        UpdateHint();
         _panel.gameObject.SetActive(_mode.Mode == PanelMode.Full);
-        _hud.Root.gameObject.SetActive(_mode.Mode == PanelMode.Compact);
         _bookmark.gameObject.SetActive(_mode.Mode == PanelMode.Bookmark);
-        _layout.Remember(_mode.LastExpanded);
-        RefreshCompact(); Canvas.ForceUpdateCanvases(); ClampPosition();
+        RefreshActions();
+        Canvas.ForceUpdateCanvases();
+        ClampPosition();
         if (_mode.Mode == PanelMode.Full) { _visibleStep = -2; RefreshProgress(); }
     }
 
@@ -357,7 +311,6 @@ internal sealed partial class InventoryPanel : IDisposable
     public bool HitTest(Vector2 position)
     {
         if (!_root.activeInHierarchy || !_renderBinding.IsReady) return false;
-        if (_mode.Mode == PanelMode.Full && (_dropdown.IsExpanded || _replayDropdown.IsExpanded)) return true;
         return RectTransformUtility.RectangleContainsScreenPoint(View(_mode.Mode), position, _renderBinding.EventCamera);
     }
 
@@ -387,14 +340,6 @@ internal sealed partial class InventoryPanel : IDisposable
         if (GameUiState.InAlchemy) _waypoints.RefreshZoom(); else _waypoints.Hide();
         var active = _plan != null && _progress.ActiveIndex >= 0 && _progress.ActiveIndex < _plan.Steps.Count ? _plan.Steps[_progress.ActiveIndex] : null;
         _aids.Sync(_snapshot, _mapWorld, SelectedTarget, active, _sceneVisible && GameUiState.InAlchemy, _layout.PourRay, _layout.CollisionEdges, _layout.BottlePeek);
-        if (!_renderBinding.IsReady) return;
-        foreach (var canvas in _root.GetComponentsInChildren<Canvas>(true))
-        {
-            if (canvas == _rootCanvas || !canvas.overrideSorting) continue;
-            canvas.sortingLayerID = _rootCanvas.sortingLayerID;
-            canvas.sortingOrder = _rootCanvas.sortingOrder + (canvas.name == "Blocker" ? 1 : 2);
-            canvas.worldCamera = _rootCanvas.worldCamera;
-        }
     }
 
     private void AttachDrag(RectTransform handle, RectTransform view, PanelMode mode) =>
@@ -405,45 +350,47 @@ internal sealed partial class InventoryPanel : IDisposable
     {
         var size = _canvas.rect.size;
         if (size.x < 1 || size.y < 1) return;
-        foreach (var mode in new[] { PanelMode.Full, PanelMode.Compact, PanelMode.Bookmark })
+        foreach (var mode in new[] { PanelMode.Full, PanelMode.Bookmark })
         {
-            var view = View(mode); var preferred = PanelDocking.Size(mode);
-            view.sizeDelta = new Vector2(Mathf.Min(preferred.X, size.x - 24), Mathf.Min(preferred.Y, size.y - 24));
-            var p = PanelDocking.Clamp(mode, new Point2(view.anchoredPosition.x, view.anchoredPosition.y), size.x, size.y);
-            view.anchoredPosition = new Vector2(p.X, p.Y);
+            var view = View(mode);
+            var preferred = PanelDocking.Size(mode);
+            view.sizeDelta = new Vector2(preferred.X, preferred.Y);
+            var scale = Mathf.Clamp(Mathf.Min((size.x - 24) / preferred.X, (size.y - 24) / preferred.Y), .01f, 1);
+            view.localScale = new Vector3(scale, scale, 1);
         }
+        var p = PanelDocking.Clamp(PanelMode.Full, new Point2(_panel.anchoredPosition.x, _panel.anchoredPosition.y), size.x, size.y);
+        _panel.anchoredPosition = new Vector2(p.X, p.Y);
+        _bookmark.anchoredPosition = Vector2.zero;
     }
 
-    private void RefreshCompact()
+    private void RefreshActions()
     {
         var calculating = _solverStatus == SolverStatus.Calculating;
         var active = _progress.ActiveIndex;
         var ready = _snapshot.IsReady && BeamSearch.IsSupportedBase(_snapshot.BaseId) && SelectedTarget != null;
         var actions = new SolverActionState(ready, calculating, _autoBrewing, _plan != null, active >= 0, HasCheckedSteps,
             _verifiedPreview);
-        _actions.Render(actions);
+        _actions.Render(actions, _mode.Mode == PanelMode.Full && _replayTools.gameObject.activeSelf && !_autoBrewing);
         _saveRecipe.interactable = _plan != null && !_autoBrewing && _mapWorld != null;
-        _loadReplay.interactable = _snapshot.IsReady && !calculating && !_autoBrewing && _replayDropdown.options.Count > 0;
-        _bookmarkExecute.gameObject.SetActive(actions.CanExecute);
-        _bookmarkExecuteLabel.text = actions.ExecuteTitle;
-        _bookmarkLabel.text = actions.BookmarkTitle(active, _progress.Count, Time.unscaledTime < _noticeUntil ? _bookmarkNotice : "");
+        _loadReplay.interactable = _snapshot.IsReady && !calculating && !_autoBrewing && _selectedReplay != null;
+        _orderControls.interactable = !_autoBrewing;
+        _safeOnly.interactable = _allowVortex.interactable = _optimizationButton.interactable = !_autoBrewing;
+        _adoptButton.interactable = !_autoBrewing && _snapshot.IsReady && _snapshot.Order != null;
         _activeLabel.text = calculating && !_verifiedPreview ? "正在搜索" : _plan == null ? "" : active < 0 ? "已完成" :
             $"第 {active + 1} / {_plan.Steps.Count} 步\n{_plan.Steps[active].Name}";
         _timeProgress.parent.gameObject.SetActive(calculating);
         _timeSlider.SetEnabled(!calculating); _memorySlider.SetEnabled(!calculating); _segmented.interactable = !calculating;
         _hybrid.interactable = !calculating;
-        _minerals.interactable = _saltedRainbowCap.interactable = !calculating && !_autoBrewing;
+        _saltedRainbowCap.interactable = !calculating && !_autoBrewing;
         _continueButton.interactable = !_autoBrewing && PlanSummary.CanContinue(_solverStatus);
-        _hud.Render(_snapshot, SelectedTarget, _plan, _progress, _automatic.IsManualPending(_progress.ActiveIndex),
-            _layout.EnableExactGrindAssist, _brewPhase, actions, calculating, Time.unscaledTime < _noticeUntil ? _notice : "",
-            StepFrameRate(active));
+        RenderStrip(actions);
     }
 
     internal void SetBrewPhase(string phase)
     {
         if (!_autoBrewing || _brewPhase == phase) return;
         _brewPhase = phase;
-        RefreshCompact();
+        RefreshActions();
         RenderSolverStatus();
     }
 
@@ -473,13 +420,14 @@ internal sealed partial class InventoryPanel : IDisposable
     internal void ShowNotice(string message, string bookmark)
     {
         _notice = message; _bookmarkNotice = bookmark; _noticeUntil = Time.unscaledTime + 6;
-        RenderSolverStatus(); RefreshCompact();
+        RenderSolverStatus(); RefreshActions();
     }
 
     private void SyncWaypoints() => _waypoints.Sync(_snapshot, _plan, _progress, ShowMapMarkers && _sceneVisible && GameUiState.InAlchemy);
     public void SetMapWorld(WorldSnapshot? world) { _mapWorld = world; }
 
-    private RectTransform BuildSettings(Transform parent, out Toggle hybrid, out Toggle minerals, out Toggle saltedRainbowCap)
+    private RectTransform BuildSettings(Transform parent, out Toggle hybrid, out Toggle saltedRainbowCap,
+        out BudgetSlider time, out BudgetSlider memory, out Toggle segmented)
     {
         var rect = UguiControls.Rect("SettingsDrawer", parent); UguiControls.Stretch(rect, 2);
         rect.gameObject.AddComponent<LayoutElement>().ignoreLayout = true;
@@ -487,14 +435,17 @@ internal sealed partial class InventoryPanel : IDisposable
         rect.gameObject.AddComponent<RectMask2D>();
         _ui.Label(rect, "SettingsTitle", "求解与辅助设置", 15, 22, _skin.TitleFont);
         var list = _ui.Scroll(rect, "SettingsList");
+        time = BudgetControl(list, "求解时间", 1, SearchBudget.MaxSeconds, 1, Budget.Seconds,
+            value => value < 60 ? value + " 秒" : $"{value / 60} 分 {value % 60:00} 秒", _layout.SetSeconds);
+        memory = BudgetControl(list, "估算内存", 1, 64, 64, Budget.MemoryMiB,
+            value => value + " MiB", _layout.SetMemory);
+        segmented = AddSetting(list, "分段搜索", Budget.Segmented, _layout.SetSegmented);
         var transparency = BudgetControl(list, "透明度", 0, 80, 1, _layout.Transparency,
             value => value + "%", value => _layout.Transparency = value);
         transparency.onValueChanged.AddListener(value => _interaction.alpha = 1f - value / 100f);
         BudgetControl(list, "自动倍速", 5, 30, 1, BrewSpeedTenths,
             value => (value / 10f).ToString("0.0") + "×", value => _layout.BrewSpeedTenths = value);
         _ui.Label(list, "SpeedHelp", "加盐、倒基底和漩涡移动。锁帧步骤使用原速。", 13);
-        minerals = AddSetting(list, "允许使用矿物（晶体）", AllowMinerals,
-            value => { _layout.AllowMinerals = value; ResetSelection(); });
         saltedRainbowCap = AddSetting(list, "允许盐腌彩虹盖", AllowSaltedRainbowCap,
             value => { _layout.AllowSaltedRainbowCap = value; ResetSelection(); });
         _ui.Label(list, "RainbowHelp", "关闭时优先不用彩虹盖，必要时只用无盐方案。", 13);
@@ -504,11 +455,11 @@ internal sealed partial class InventoryPanel : IDisposable
         AddSetting(list, "倒基底对齐线", _layout.PourRay, value => _layout.PourRay = value);
         AddSetting(list, "漩涡 / 骨头 / 沼泽边界", _layout.CollisionEdges, value => _layout.CollisionEdges = value);
         AddSetting(list, "瓶心与遮挡路径", _layout.BottlePeek, value => _layout.BottlePeek = value);
-        AddSetting(list, "步骤地图标记", _layout.MapMarkers, value => { _layout.MapMarkers = value; _showMapMarkers.SetIsOnWithoutNotify(value); SyncWaypoints(); });
+        AddSetting(list, "步骤地图标记", _layout.MapMarkers, value => { _layout.MapMarkers = value; SyncWaypoints(); });
         AddSetting(list, "商人物品库存提示", _layout.TraderStock, value => _layout.TraderStock = value);
         AddSetting(list, "自动讨价还价", _layout.AutoHaggle, value => _layout.AutoHaggle = value);
         AddSetting(list, "按步骤精确研磨", _layout.EnableExactGrindAssist, value =>
-        { _layout.EnableExactGrindAssist = value; RefreshProgress(); RefreshCompact(); });
+        { _layout.EnableExactGrindAssist = value; RefreshProgress(); RefreshActions(); });
         _ui.Label(list, "BudgetHelp", "默认使用几何搜索。分段搜索每 5 秒一轮，共用总时限。内存仅估算搜索状态，不含地图和游戏本体。", 13);
         _ui.Button(rect, "CloseSettings", "返回目标", ToggleSettings, height: 28, fontSize: 14);
         rect.gameObject.SetActive(false); return rect;
@@ -543,7 +494,7 @@ internal sealed partial class InventoryPanel : IDisposable
             }
         }
         SyncWaypoints();
-        RefreshCompact();
+        RefreshActions();
     }
 
     private void ManualStep(int index, bool done)
@@ -555,14 +506,18 @@ internal sealed partial class InventoryPanel : IDisposable
 
     public void SetSnapshot(GameSnapshot snapshot)
     {
+        var baseChanged = _snapshot.BaseId != snapshot.BaseId;
+        var slotsChanged = !_snapshot.IsReady || !Collected.SequenceEqual(snapshot.Brew?.CollectedEffects ?? Array.Empty<string>());
         _snapshot = snapshot;
-        UpdateSaltToggleAvailability();
         if (!snapshot.IsReady)
         {
             _adoptButton.interactable = false;
-            _dropdown.interactable = false;
-            _baseLabel.text = "等待地图";
-            _baseIcon.sprite = null; _baseIcon.color = new Color(1, 1, 1, 0);
+            _selection.Clear();
+            _followCustomer = _respectOrder = false;
+            _catalogSize = default;
+            _counts.Clear();
+            RefreshFilters();
+            DrawBaseIndicator("");
             _orderLabel.text = "当前柜台：数据未就绪";
             _targetLabel.text = snapshot.Message;
             _consumptionLabel.text = "本锅用料：—";
@@ -570,36 +525,29 @@ internal sealed partial class InventoryPanel : IDisposable
             _stepsMetaLabel.text = "—";
             _targetKey = _orderKey = "";
             _targets = Array.Empty<EffectTarget>();
-            _dropdown.Hide(); _dropdown.ClearOptions();
+            DrawGoals();
             ClearChildren(_tags); ClearChildren(_steps); ClearChildren(_materials);
             _forecastLabel.text = "等待可用地图"; _materialsTab.interactable = false;
             _ui.Label(_steps, "Waiting", snapshot.Message, 15);
             _stepUpdates.Clear(); _stepCards.Clear(); _automatic.Clear(); _progress.Reset(0); _plan = null; HideAlternatives();
             _solverStatus = SolverStatus.NotStarted; _solverDetail = ""; _solverTechDetail = "";
             SyncWaypoints();
-            RefreshCompact();
+            RefreshActions();
             return;
         }
-
-        _baseLabel.text = snapshot.BaseName;
-        var orderCount = RespectOrder && new OrderConstraints(snapshot.Order, true).PrefersCount;
-        _optimizationButton.GetComponentInChildren<TMP_Text>(true).text = orderCount ? "少料·订单" : Optimization == OptimizationMode.CostFirst ? "优先省钱" : "优先少料";
-        _baseIcon.sprite = ResolveIcon("base:" + snapshot.BaseId);
-        _baseIcon.color = _baseIcon.sprite != null ? Color.white : new Color(1, 1, 1, 0);
 
         var order = snapshot.Order;
         var names = order == null ? Array.Empty<string>() : order.DesiredEffectIds.Select(id =>
             snapshot.Targets.FirstOrDefault(t => t.EffectId == id)?.Name ?? id).ToArray();
         _orderLabel.text = order == null ? "暂无顾客订单" : "订单 · " + (names.Length == 0 ? "未指定药效" : string.Join(" / ", names));
-        var orderKey = order == null ? "none" : order.Id + string.Join("|", order.Requirements.Select(r => CustomerBonuses.Key(r) + r.Mandatory + r.Label));
-        if (orderKey != _orderKey)
+        var orderKey = order == null ? "none" : order.Id + string.Join("/", order.DesiredEffectIds) + string.Join("|", order.Requirements.Select(r => CustomerBonuses.Key(r) + r.Mandatory + r.Label));
+        var orderChanged = orderKey != _orderKey;
+        var wasFiltering = RespectOrder;
+        if (orderChanged)
         {
             _orderKey = orderKey;
-            if (_followCustomer)
-            {
-                _lastAdoptedOrder = "";
-                _goals.Clear(); DrawGoals();
-            }
+            if (order == null) _respectOrder = _followCustomer = false;
+            _tags.parent.parent.gameObject.SetActive(order != null && order.Requirements.Count > 0);
             _selectedBonuses.Clear();
             foreach (var key in CustomerBonuses.Defaults(order)) _selectedBonuses.Add(key);
             ClearChildren(_tags);
@@ -618,10 +566,11 @@ internal sealed partial class InventoryPanel : IDisposable
                         var key = CustomerBonuses.Key(requirement);
                         var check = _ui.Checkbox(tag, "BonusSelected", selected =>
                         {
+                            if (_autoBrewing) return;
                             if (selected) _selectedBonuses.Add(key); else _selectedBonuses.Remove(key);
+                            if (!RespectOrder) { _respectOrder = true; _followCustomer = true; }
                             if (_followCustomer) FillCustomerGoals();
                             ResetSelection();
-                            if (_snapshot.IsReady) SolveRequested?.Invoke();
                         }, 20);
                         check.SetIsOnWithoutNotify(_selectedBonuses.Contains(key));
                         var click = tag.gameObject.AddComponent<Button>(); click.targetGraphic = tag.GetComponent<Image>();
@@ -638,29 +587,29 @@ internal sealed partial class InventoryPanel : IDisposable
         }
 
         var targetKey = snapshot.BaseId + string.Join("|", snapshot.Targets.Select(t => t.Id + ":" + t.Name + ":" + t.Discovery));
-        if (targetKey != _targetKey)
+        var catalogChanged = SyncCatalog();
+        if (catalogChanged || baseChanged) DrawBaseIndicator(snapshot.BaseId);
+        var targetsChanged = targetKey != _targetKey;
+        _targetKey = targetKey;
+        _targets = snapshot.Targets;
+        if (baseChanged) _selection.Clear();
+        var stockChanged = catalogChanged || _counts.Count != snapshot.Inventory.Count;
+        foreach (var item in snapshot.Inventory)
+            if (Stock(item.Id) != item.Count) stockChanged = true;
+        if (stockChanged)
         {
-            if (_targets.Count > 0 && !string.Equals(_snapshot.BaseId, _targets[0].Id.Split('/')[0], StringComparison.Ordinal))
-            {
-                _lastAdoptedOrder = "";
-                _goals.Clear(); DrawGoals();
-            }
-            _targetKey = targetKey; _targets = snapshot.Targets;
-            var selectedIndex = _targets.ToList().FindIndex(t => t.Id == _selectedId);
-            _populating = true;
-            _dropdown.Hide(); _dropdown.ClearOptions();
-            _dropdown.AddOptions(_targets.Select(t => new TMP_Dropdown.OptionData(
-                t.Name + (t.Discovery == EffectDiscovery.Unknown ? " · 未发现" : t.Discovery == EffectDiscovery.Collected ? " · 已收集" : ""),
-                _assets.Icon("effect:" + t.EffectId))).ToList());
-            selectedIndex = Mathf.Max(0, selectedIndex);
-            _dropdown.SetValueWithoutNotify(selectedIndex);
-            _dropdown.RefreshShownValue();
-            _selectedId = _targets.Count > 0 ? _targets[selectedIndex].Id : "";
-            _populating = false;
+            _counts.Clear();
+            foreach (var item in snapshot.Inventory) _counts[item.Id] = item.Count;
         }
-        _dropdown.interactable = _targets.Count > 0;
-        _adoptButton.interactable = order != null && _targets.Any(t => order.DesiredEffectIds.Contains(t.EffectId));
-        if (_followCustomer && order != null && order.Id != _lastAdoptedOrder) AdoptCustomer();
+        if (catalogChanged) RefreshReplayIcons();
+        if (baseChanged || orderChanged)
+        {
+            if (_followCustomer) FillCustomerGoals();
+            if (baseChanged || wasFiltering) ResetSelection();
+            else RefreshFilters();
+        }
+        if (catalogChanged || slotsChanged || targetsChanged || orderChanged) DrawGoals();
+        if (stockChanged) PaintStock();
 
         if (!_autoBrewing) _automatic.Observe(snapshot, _progress);
         UpdateLiveLabels();
@@ -677,117 +626,46 @@ internal sealed partial class InventoryPanel : IDisposable
     {
         var index = _targets.ToList().FindIndex(t => t.Id == targetId);
         if (index < 0) throw new InvalidOperationException("此基底未找到对账目标");
-        _dropdown.SetValueWithoutNotify(index);
-        _dropdown.RefreshShownValue();
-        OnManualTarget(index);
+        _followCustomer = false;
+        _selection.Replace(new[] { new EffectGoal(_targets[index], 3) });
+        ResetSelection();
         SetMode(PanelMode.Full);
     }
 
-    private void OnManualTarget(int index)
+    private void RefreshFilters()
     {
-        if (_populating || index < 0 || index >= _targets.Count) return;
-        _followCustomer = false; _selectedId = _targets[index].Id; ResetSelection();
-    }
-
-    private void CycleTierCap()
-    {
-        _maxTargetTier = TargetTierPolicy.Next(_maxTargetTier);
-        var label = _tierCapButton.GetComponentInChildren<TMP_Text>(true);
-        if (label != null) label.text = TargetTierPolicy.Label(_maxTargetTier);
-        if (_followCustomer) FillCustomerGoals();
-        ResetSelection();
+        _selectionMaterials.ApplyOrder(_snapshot.Order, RespectOrder, _selectedBonuses);
+        _adoptButton.GetComponentInChildren<TMP_Text>(true).text = RespectOrder ? "取消筛选" : "按顾客筛选";
+        UguiControls.Select(_adoptButton, RespectOrder);
+        var orderCount = RespectOrder && new OrderConstraints(_snapshot.Order, true).PrefersCount;
+        _optimizationButton.GetComponentInChildren<TMP_Text>(true).text = orderCount ? "少料·订单" :
+            Optimization == OptimizationMode.CostFirst ? "优先省钱" : "优先少料";
+        PaintStock();
     }
 
     private void ResetSelection()
     {
-        _plan = null; HideAlternatives(); _automatic.Clear(); _progress.Reset(0); _solverStatus = SolverStatus.NotStarted; _solverDetail = ""; _solverTechDetail = "";
-        UpdateSaltToggleAvailability();
-        RenderSteps(); UpdateLiveLabels(); SyncWaypoints(); SelectionChanged?.Invoke();
-    }
-
-    private void UpdateSaltToggleAvailability()
-    {
-        var noSaltsLocked = _snapshot.IsReady && RespectOrder && _snapshot.Order != null &&
-            _snapshot.Order.Requirements.Any(r => r.Mandatory && r.Type == "QuestRequirementNoSalts");
-        _allowRotationSalts.interactable = !noSaltsLocked;
-        _allowRotationSaltsLabel.color = noSaltsLocked ? RuntimeSkin.Muted : RuntimeSkin.Ink;
-        _allowRotationSaltsLabel.text = noSaltsLocked ? "禁盐已锁定" : "允许旋转盐";
-    }
-
-    private void DrawGoals()
-    {
-        ClearChildren(_goalRow);
-        _ui.Button(_goalRow, "AddGoal", "+ 多效", () =>
-        {
-            var target = _targets.FirstOrDefault(t => t.Id == _selectedId);
-            if (target == null) return;
-            var index = _goals.FindIndex(g => g.Target.Id == target.Id);
-            if (_goals.Where(g => g.Target.Id != target.Id).Sum(g => g.Tier) + _maxTargetTier > 5)
-            { ShowNotice("总等级不能超过五级，点已添加药效可删除。"); return; }
-            var goal = new EffectGoal(target, _maxTargetTier);
-            if (index < 0) _goals.Add(goal); else _goals[index] = goal;
-            _followCustomer = false; DrawGoals(); ResetSelection();
-        }, 56, 25, 13);
-        if (_goals.Count == 0)
-        {
-            _ui.Label(_goalRow, "AddHint", "选药效和等级后添加 · 总计≤5", 12, 25);
-            return;
-        }
-        foreach (var goal in _goals)
-        {
-            var name = goal.Target.Name;
-            var limit = _goals.Count >= 4 ? 2 : 4;
-            var title = name.Substring(0, Math.Min(limit, name.Length)) + goal.Tier + "×";
-            _ui.Button(_goalRow, "RemoveGoal", title, () =>
-            {
-                _goals.Remove(goal); _followCustomer = false; DrawGoals(); ResetSelection();
-            }, Math.Min(110, 248f / _goals.Count), 25, 12);
-        }
-    }
-
-    private void FillCustomerGoals()
-    {
-        _goals.Clear();
-        var order = _snapshot.Order;
-        var primary = SelectedTarget;
-        if (order != null && primary != null && RespectOrder)
-        {
-            var active = order.Requirements.Where(r => r.Mandatory || _selectedBonuses.Contains(CustomerBonuses.Key(r))).ToArray();
-            var extras = active.Where(r => r.Type == "QuestRequirementsAdditionalEffects").ToArray();
-            if (extras.Length > 0)
-            {
-                var tier = active.FirstOrDefault(r => r.Type == "QuestRequirementPotionQuality")?.Amount ?? _maxTargetTier;
-                _goals.Add(new EffectGoal(primary, tier));
-                foreach (var extra in extras)
-                {
-                    var side = _targets.FirstOrDefault(t => t.EffectId == extra.ItemId);
-                    if (side != null && !_goals.Any(g => g.Target.Id == side.Id))
-                        _goals.Add(new EffectGoal(side, Math.Max(1, Math.Min(3, extra.Amount))));
-                }
-            }
-        }
+        _plan = null;
+        HideAlternatives();
+        _automatic.Clear();
+        _progress.Reset(0);
+        _solverStatus = SolverStatus.NotStarted;
+        _solverDetail = _solverTechDetail = "";
+        _verifiedPreview = false;
+        _noticeUntil = 0;
+        RefreshFilters();
         DrawGoals();
-        if (_goals.Count == 1) _ui.Label(_goalRow, "AutoExtra", "+ 自动兼容副效", 12, 25);
-    }
-
-
-    private void AdoptCustomer()
-    {
-        if (_snapshot.Order == null) return;
-        var index = _targets.ToList().FindIndex(t => _snapshot.Order.DesiredEffectIds.Contains(t.EffectId) && t.Discovery != EffectDiscovery.Collected);
-        if (index < 0) index = _targets.ToList().FindIndex(t => _snapshot.Order.DesiredEffectIds.Contains(t.EffectId));
-        if (index < 0) return;
-        _followCustomer = true; _lastAdoptedOrder = _snapshot.Order.Id;
-        _respectOrder.SetIsOnWithoutNotify(true);
-        _dropdown.SetValueWithoutNotify(index); _dropdown.RefreshShownValue();
-        _selectedId = _targets[index].Id; FillCustomerGoals(); ResetSelection();
+        RenderSteps();
+        UpdateLiveLabels();
+        SyncWaypoints();
+        SelectionChanged?.Invoke();
     }
 
     private void UpdateLiveLabels()
     {
         var target = SelectedTarget;
         var brew = _snapshot.Brew;
-        if (target == null) _targetLabel.text = "当前基底没有可读药效。";
+        if (target == null) _targetLabel.text = "请选择药效，或按顾客筛选。";
         else if (brew != null)
         {
             var distance = brew.Position.DistanceTo(target.Position);
@@ -797,9 +675,9 @@ internal sealed partial class InventoryPanel : IDisposable
                     target.Position.X, target.Position.Y, distance, angle, brew.Health)
                 : string.Format(CultureInfo.InvariantCulture, "距目标 {0:F2} · 角差 {1:F1}° · 生命 {2:P0}",
                     distance, angle, brew.Health);
-            if (_maxTargetTier < 3 || TargetTierPolicy.RemainingSlots(brew.CollectedEffects.Count) < 3)
+            if (MaxTargetTier < 3 || TargetTierPolicy.RemainingSlots(brew.CollectedEffects.Count) < 3)
             {
-                var effectiveCap = TargetTierPolicy.EffectiveCap(_maxTargetTier, brew.CollectedEffects.Count);
+                var effectiveCap = TargetTierPolicy.EffectiveCap(MaxTargetTier, brew.CollectedEffects.Count);
                 _targetLabel.text += " · 目标≤" + PlanSummary.Grade(effectiveCap);
             }
         }
@@ -815,7 +693,7 @@ internal sealed partial class InventoryPanel : IDisposable
                 Math.Max(0, _plan.MaterialCost.Total - spent).ToString("0.#", CultureInfo.InvariantCulture) + " 金币"
             : "本锅 " + usedCount + " 件 / " + usedKinds + " 种 · 盐 " + usedSalts + " 粒";
 
-        var collected = _goals.Count == 0 && target != null && brew.CollectedEffects.Count(e => e == target.EffectId) >= 3;
+        var collected = _selection.Items.Count == 1 && target != null && brew.CollectedEffects.Count(e => e == target.EffectId) >= 3;
         var aligned = target != null && target.EffectId == brew.TouchingEffectId && brew.LiveTier == 3;
         if (!_autoBrewing && Time.unscaledTime >= _noticeUntil && (_solverStatus == SolverStatus.NotStarted ||
             collected && _solverStatus != SolverStatus.Unsupported && _solverStatus != SolverStatus.KnownImpossible && _solverStatus != SolverStatus.Calculating))
@@ -829,7 +707,7 @@ internal sealed partial class InventoryPanel : IDisposable
             _statusLabel.text = baseStatus;
         }
         else RenderSolverStatus();
-        RefreshCompact();
+        RefreshActions();
     }
 
     private BrewFramePlan? _frames;
@@ -899,7 +777,7 @@ internal sealed partial class InventoryPanel : IDisposable
         }
         _solverStatus = status; _solverDetail = detail;
         _solverTechDetail = techDetail;
-        RenderSolverStatus(); RefreshCompact();
+        RenderSolverStatus(); RefreshActions();
     }
 
     public void InvalidatePlan(string detail)
@@ -927,21 +805,25 @@ internal sealed partial class InventoryPanel : IDisposable
     {
         if (_steps == null) return;
         ClearChildren(_steps); _stepUpdates.Clear(); _stepCards.Clear(); _visibleStep = -2;
+        DrawResultIcons();
         RenderMaterials();
         _materialsTab.interactable = _plan != null;
         if (_plan == null)
         {
-            _forecastLabel.text = "配方预览";
+            _forecastLabel.text = SelectedTarget == null ? "配方预览" :
+                string.Join(" · ", _selection.Items.Select(g => g.Target.Name + PlanSummary.Grade(g.Tier)));
             _forecastLabel.color = RuntimeSkin.Success;
             _stepsMetaLabel.text = "选定药效和等级后求解";
             _ui.Label(_steps, "HowTo", "等锅冷却，清空研钵，再点「一键求解」。", 16, 36, _skin.TitleFont);
             _ui.Label(_steps, "Follow", "有多条路线时可比较成本与用料。选好路线后，按步骤手动操作，或点「自动执行」。", 14).color = RuntimeSkin.Muted;
-            _ui.Label(_steps, "Help", "分段搜索每 5 秒保留候选落点。内存预算按搜索状态估算，所有分段共用总时长。", 14).color = RuntimeSkin.Muted;
         }
         else
         {
             var name = _targets.FirstOrDefault(t => t.Id == _plan.TargetId)?.Name ?? _plan.TargetId;
             _forecastLabel.text = (_plan.IsFallback ? "保底  " : "预计  ") + name + "  " + PlanSummary.Grade(_plan.PredictedTier);
+            if (_plan.Steps.Count(s => s.Action == RecipeAction.Collect) > 1)
+                _forecastLabel.text = string.Join(" · ", _plan.Steps.Where(s => s.Action == RecipeAction.Collect)
+                    .Select(s => EffectName(s.IngredientId.Substring(7)) + PlanSummary.Grade(s.Amount)));
             _forecastLabel.color = _plan.IsFallback ? RuntimeSkin.GoldAccent : RuntimeSkin.Success;
             _stepsMetaLabel.text = $"用料 {_plan.IngredientCount} 份   ·   操作 {_plan.Steps.Count} 步   ·   " + PlanForecast.Cost(_plan);
             for (var i = 0; i < _plan.Steps.Count; i++) AddStep(i + 1, _plan.Steps[i]);
@@ -1137,11 +1019,6 @@ internal sealed partial class InventoryPanel : IDisposable
     {
         _aids.Dispose();
         _waypoints.Dispose();
-        if (_replayDropdown != null && _replayDropdown.IsExpanded) _replayDropdown.Hide();
-        if (_dropdown != null && _dropdown.gameObject != null && _dropdown.IsExpanded)
-        {
-            try { _dropdown.Hide(); } catch { }
-        }
         if (_root != null)
         {
             _root.SetActive(false);

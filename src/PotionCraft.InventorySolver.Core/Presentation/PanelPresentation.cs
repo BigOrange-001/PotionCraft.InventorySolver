@@ -4,23 +4,13 @@ using PotionCraftInventorySolver.Core.Model;
 
 namespace PotionCraftInventorySolver.Core.Presentation;
 
-public enum PanelMode { Full, Compact, Bookmark }
+public enum PanelMode { Full, Bookmark }
 
 public sealed class PanelModeState
 {
-    public PanelModeState(PanelMode expanded = PanelMode.Compact)
-    {
-        LastExpanded = expanded == PanelMode.Full ? PanelMode.Full : PanelMode.Compact;
-        Mode = LastExpanded;
-    }
-    public PanelMode Mode { get; private set; }
-    public PanelMode LastExpanded { get; private set; }
-    public void Show(PanelMode mode)
-    {
-        Mode = mode;
-        if (mode != PanelMode.Bookmark) LastExpanded = mode;
-    }
-    public void ToggleBookmark() => Show(Mode == PanelMode.Bookmark ? LastExpanded : PanelMode.Bookmark);
+    public PanelMode Mode { get; private set; } = PanelMode.Full;
+    public void Show(PanelMode mode) => Mode = mode;
+    public void ToggleBookmark() => Show(Mode == PanelMode.Bookmark ? PanelMode.Full : PanelMode.Bookmark);
 }
 
 // Availability follows the verified plan and progress, never the panel size.
@@ -31,54 +21,40 @@ public readonly struct SolverActionState
     {
         CanSolve = !running && (ready || searching);
         CanExecute = running || (ready && (!searching || verifiedPreview) && hasPlan && hasNextStep && !checkedSteps);
-        Running = running;
-        Searching = searching;
+        StripExecutes = running || !searching && CanExecute;
         SolveTitle = searching ? "取消求解" : hasPlan ? "重新求解" : "一键求解";
         ExecuteTitle = running ? "停止 F10" : checkedSteps && hasNextStep ? "请先重算" : "自动执行";
     }
     public bool CanSolve { get; }
     public bool CanExecute { get; }
-    private bool Running { get; }
-    private bool Searching { get; }
-    public string BookmarkTitle(int active, int total, string notice = "")
-    {
-        if (Running) return active >= 0 && active < total ? $"{active + 1}/{total}" : "执行中";
-        if (notice.Length > 0) return CanExecute ? notice : notice + " · 展开";
-        return CanExecute ? "展开" : Searching ? "搜索中 · 展开" : "炼药求解器";
-    }
+    public bool StripExecutes { get; }
+    public string StripTitle => StripExecutes ? ExecuteTitle : SolveTitle;
     public string SolveTitle { get; }
     public string ExecuteTitle { get; }
 }
 
 public static class PanelDocking
 {
-    public const float LeftColumnFraction = 318f / 802f;
-    public const float Padding = 14;
-    public const float Gap = 10;
-    public const float HeaderHeight = 38;
-    public const float FooterHeight = 80;
-    public const float BodyHeight = 350;
-    public const float TitleFontSize = 21;
+    public const float LeftColumnFraction = 432f / 1024f;
+    public const float Padding = 20;
+    public const float Gap = 12;
+    public const float HeaderHeight = 44;
+    public const float FooterHeight = 102;
+    public const float BodyHeight = 520;
+    public const float TitleFontSize = 24;
     public const float BodyFontSize = 15;
     public const float SecondaryFontSize = 14;
     public static float ColumnWidth(bool left) => (Size(PanelMode.Full).X - Padding * 2 - Gap * 2) *
         (left ? LeftColumnFraction : 1 - LeftColumnFraction);
-    public static Point2 Size(PanelMode mode) => mode switch
-    {
-        PanelMode.Full => new Point2(850, 516),
-        PanelMode.Compact => new Point2(644, 120),
-        _ => new Point2(184, 36)
-    };
-    public static Point2 DefaultPosition(PanelMode mode) => mode switch
-    {
-        PanelMode.Full => new Point2(-510, -548),
-        PanelMode.Compact => new Point2(-640, -944),
-        _ => new Point2(0, -16)
-    };
+    public static Point2 Size(PanelMode mode) =>
+        mode == PanelMode.Full ? new Point2(1088, 730) : new Point2(1024, 54);
+    public static Point2 DefaultPosition(PanelMode mode) =>
+        mode == PanelMode.Full ? new Point2(0, -175) : default;
 
     // All views use a top-center anchor and top-center pivot, in CanvasScaler reference units.
     public static Point2 Clamp(PanelMode mode, Point2 position, float canvasWidth, float canvasHeight)
     {
+        if (mode == PanelMode.Bookmark) return default;
         var size = Size(mode);
         var limit = Math.Max(0, (canvasWidth - Math.Min(size.X, canvasWidth - 24)) * 0.5f - 12);
         var lowerY = Math.Min(-12, -canvasHeight + Math.Min(size.Y, canvasHeight - 24) + 12);

@@ -14,7 +14,9 @@ using PotionCraftInventorySolver.Replay;
 // Synthetic checkpoint fixtures only. No game process, save or Unity assemblies.
 var passed = 0;
 RecipeStorageChecks.Run(Check);
+WorkbenchChecks.Run(Check);
 var infiltration = ReplayPreset.Catalog().Single(p => p.Title == "5效地牢潜入药剂");
+Check(infiltration.Slots.Length == 5 && infiltration.IngredientCount == 15, "five-effect saved row");
 var recorded = infiltration.Resolve(exit => "live/" + exit.X + "/" + exit.Y);
 Check(infiltration.BaseId == "Water" && recorded.Length == 40 && infiltration.Label.Contains("263.1"), "replay metadata");
 Check(recorded.Where(s => s.Action == RecipeAction.Collect).Select(s => s.IngredientId).SequenceEqual(
@@ -309,34 +311,30 @@ Check(new SolverActionState(true, true, false, true, true, false, verifiedPrevie
 Check(!new SolverActionState(true, true, false, true, true, true, verifiedPreview: true).CanExecute,
     "no automatic takeover of already started preview");
 commands = new SolverActionState(true, false, false, true, true, false);
-var modes = new PanelModeState(PanelMode.Full);
-modes.Show(PanelMode.Compact);
+var modes = new PanelModeState();
 modes.ToggleBookmark();
-Check(commands.CanExecute && modes.Mode == PanelMode.Bookmark && modes.LastExpanded == PanelMode.Compact,
-    "verified plan supports compact and bookmark");
+Check(commands.CanExecute && modes.Mode == PanelMode.Bookmark && commands.StripExecutes,
+    "verified plan supports the top strip");
 modes.ToggleBookmark();
-modes.Show(PanelMode.Full);
 Check(commands.CanExecute && commands.SolveTitle == "重新求解" && commands.ExecuteTitle == "自动执行" &&
     modes.Mode == PanelMode.Full, "same commands in full view");
 Check(!new SolverActionState(true, false, false, true, true, true).CanExecute, "replan after manual progress");
 Check(!new SolverActionState(true, false, false, true, false, true).CanExecute, "finished plan cannot be replayed");
 commands = new SolverActionState(false, false, true, true, true, true);
 Check(!commands.CanSolve && commands.CanExecute && commands.ExecuteTitle == "停止 F10", "stop remains available while executing");
-foreach (var view in new[] { PanelMode.Full, PanelMode.Compact })
-{
-    modes.Show(view);
-    modes.ToggleBookmark();
-    Check(modes.Mode == PanelMode.Bookmark && commands.CanExecute && commands.ExecuteTitle == "停止 F10" &&
-        commands.BookmarkTitle(1, 9) == "2/9", "fold with progress and a working stop action");
-    modes.ToggleBookmark();
-    Check(modes.Mode == view && commands.CanExecute && commands.BookmarkTitle(2, 9) == "3/9",
-        "unfold after automatic progress");
-}
+modes.ToggleBookmark();
+Check(modes.Mode == PanelMode.Bookmark && commands.StripExecutes && commands.StripTitle == "停止 F10",
+    "stop remains available in the strip");
+modes.ToggleBookmark();
+Check(modes.Mode == PanelMode.Full && commands.CanExecute, "return directly to full panel");
 var finished = new SolverActionState(true, false, false, true, false, true);
-Check(!finished.CanExecute && finished.BookmarkTitle(-1, 9, "已收效") == "已收效 · 展开", "folded completion");
+Check(!finished.CanExecute && !finished.StripExecutes && finished.StripTitle == "重新求解", "folded completion");
 var readyToBrew = new SolverActionState(true, false, false, true, true, false);
-Check(readyToBrew.CanExecute && readyToBrew.BookmarkTitle(0, 9) == "展开" &&
-    readyToBrew.ExecuteTitle == "自动执行", "start without opening the panel");
+Check(readyToBrew.StripExecutes && readyToBrew.StripTitle == "自动执行", "start without opening the panel");
+var previewAction = new SolverActionState(true, true, false, true, true, false, true);
+Check(previewAction.CanExecute && !previewAction.StripExecutes && previewAction.StripTitle == "取消求解", "strip cancels running search");
+Check(PanelDocking.Clamp(PanelMode.Bookmark, new Point2(30, -541), 1920, 1080).Length == 0 &&
+    PanelDocking.Size(PanelMode.Bookmark).Y == 54, "fixed single line at screen top");
 Check(!new SearchBudget().Options(0, 0).EnableHybridAStar && !new SearchBudget().Options(1, 5).EnableHybridAStar,
     "original search is off by default on every segment");
 Check(new SearchBudget(enableHybridAStar:true).Options(1, 5).EnableHybridAStar, "retain explicit opt-in across segments");
@@ -372,7 +370,7 @@ Check(!minimum.ShouldAdvance(0, SolverStatus.BudgetExhausted, false) &&
 Check(PanelDocking.HeaderHeight + PanelDocking.BodyHeight + PanelDocking.FooterHeight +
     PanelDocking.Padding * 2 + PanelDocking.Gap * 2 == PanelDocking.Size(PanelMode.Full).Y, "full height");
 Check(PanelDocking.ColumnWidth(true) >= 317 && PanelDocking.ColumnWidth(false) >= 483, "column widths");
-foreach (var mode in new[] { PanelMode.Full, PanelMode.Compact, PanelMode.Bookmark })
+foreach (var mode in new[] { PanelMode.Full, PanelMode.Bookmark })
 {
     var p = PanelDocking.Clamp(mode, new Point2(-654, -958), 1920, 1080);
     var size = PanelDocking.Size(mode);

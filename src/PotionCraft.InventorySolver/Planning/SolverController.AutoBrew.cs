@@ -139,9 +139,9 @@ internal sealed partial class SolverController
             }
             else if (_brewGuard!.NeedsVortexRecovery(brew, index + 1))
             {
-                if (!_map.TryCreateRequest(now, request.Target, request.RespectOrder, request.AllowRotationSalts,
+                if (!_map.TryCreateRequest(panel.FilterForSearch(now), request.Target, request.RespectOrder, request.AllowRotationSalts,
                     request.AllowVortex, out var live, out var failure, request.Optimization, request.SelectedBonuses,
-                    request.MaxTargetTier, request.Compound?.Goals, request.SafeOnly, panel.AllowMinerals,
+                    request.MaxTargetTier, request.Compound?.Goals, request.SafeOnly, true,
                     panel.AllowSaltedRainbowCap, request.RainbowCap == RainbowCapMode.Plain))
                     throw new InvalidOperationException("漩涡落点重算失败：" + failure);
                 var step = plan.Steps[index];

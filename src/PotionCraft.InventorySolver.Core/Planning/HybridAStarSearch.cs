@@ -143,7 +143,7 @@ public sealed partial class HybridAStarSearch
         var requestedCap = TargetTierPolicy.NormalizeCap(request.MaxTargetTier);
         if (_constraints.MandatoryTier.HasValue && requestedCap < _constraints.MandatoryTier.Value)
             return Outcome(SolverStatus.Unsupported, "当前目标等级上限（" + TargetTierPolicy.Label(requestedCap) + "）低于顾客强制要求的 " +
-                PlanSummary.Grade(_constraints.MandatoryTier.Value) + " 级；请调高等级上限或关闭“遵守顾客限制”。");
+                PlanSummary.Grade(_constraints.MandatoryTier.Value) + " 级；请提高药效等级或点击「取消筛选」。");
         _goalTier = TargetTierPolicy.GoalTier(_constraints.RequiredTier, requestedCap);
         _maxAllowedTier = Math.Min(_goalTier, remainingSlots);
         if (brew.Heat > 0.001f) return Outcome(SolverStatus.Unsupported, "请先等待锅完全冷却后再求解。");

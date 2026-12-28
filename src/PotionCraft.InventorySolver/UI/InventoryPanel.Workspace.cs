@@ -89,7 +89,6 @@ internal sealed partial class InventoryPanel
 
     private void ToggleSettings()
     {
-        _dropdown.Hide();
         _settings.gameObject.SetActive(!_settings.gameObject.activeSelf);
     }
 
@@ -99,13 +98,16 @@ internal sealed partial class InventoryPanel
         _steps.parent.parent.gameObject.SetActive(tab == RecipeTab.Timeline);
         _materials.parent.parent.gameObject.SetActive(tab == RecipeTab.Materials);
         _choiceBar.parent.parent.gameObject.SetActive(tab == RecipeTab.Routes);
-        if (tab != RecipeTab.Replay && _replayDropdown.IsExpanded) _replayDropdown.Hide();
+        _forecast.gameObject.SetActive(tab != RecipeTab.Replay);
+        _replayTools.gameObject.SetActive(tab == RecipeTab.Replay);
+        if (tab == RecipeTab.Replay) RefreshReplayIcons();
         _replayList.parent.parent.gameObject.SetActive(tab == RecipeTab.Replay);
         UguiControls.Select(_replayTab, tab == RecipeTab.Replay);
         UguiControls.Select(_timelineTab, tab == RecipeTab.Timeline);
         UguiControls.Select(_materialsTab, tab == RecipeTab.Materials);
         UguiControls.Select(_routesTab, tab == RecipeTab.Routes);
         if (tab == RecipeTab.Timeline) _visibleStep = -2;
+        RefreshActions();
     }
 
     private void RenderMaterials()
