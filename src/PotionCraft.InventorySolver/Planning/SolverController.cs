@@ -45,7 +45,7 @@ internal sealed partial class SolverController : IDisposable
     public SolverController(GameSnapshotReader reader, Action<string> log, ExactGrindAssist grind)
     {
         _reader = reader; _log = log; _grind = grind;
-        _session = new SearchSession();
+        _session = new SearchSession(useRouteLibrary: true);
     }
     public void Attach(InventoryPanel? panel)
     {
@@ -254,6 +254,8 @@ internal sealed partial class SolverController : IDisposable
         var statsNow = result.Diagnostics;
         if (statsNow != null)
         {
+            if (statsNow.LibraryAttempts + statsNow.LibraryDonors > 0)
+                _log($"[Search] route library accepted={statsNow.LibraryAccepted}/{statsNow.LibraryAttempts} donors={statsNow.LibraryDonors} joins={statsNow.LibraryWins}/{statsNow.LibraryJoins}");
             _checkpointNote = $"  ·  上段约 {statsNow.FrontierBytes / 1048576.0:F1} MiB" +
                 (statsNow.MemoryLimited ? "（已限流）" : "");
             _log($"[Search] segment={_segment}, retainedEstimate={statsNow.FrontierBytes}, capped={statsNow.MemoryLimited}, resumedStates={statsNow.CheckpointStates}, workers={statsNow.PeakWorkers}/{statsNow.WorkerBudget}, lanes={statsNow.SearchLanes}, geometry={statsNow.GeometryLanes}, hybrid={statsNow.HybridLanes}");

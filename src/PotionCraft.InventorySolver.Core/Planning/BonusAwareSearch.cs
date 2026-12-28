@@ -7,6 +7,7 @@ namespace PotionCraftInventorySolver.Core.Planning;
 public sealed class BonusAwareSearch
 {
     internal Action<SearchRequest, SearchCandidate>? FirstSolution { get; set; }
+    internal SolverRoutes? Routes { get; set; }
     private CooperativeSearchEngine _engine = new CooperativeSearchEngine();
     private SearchRequest? _request, _effective;
     private CompoundPlanner.Frontier _compound = new CompoundPlanner.Frontier();
@@ -17,7 +18,7 @@ public sealed class BonusAwareSearch
         _request = request; _effective = CustomerBonuses.Apply(request);
         if (_effective.Compound != null)
             return CompoundPlanner.Run(_effective, options, cancellation, revision, expectedVersion,
-                _compound = new CompoundPlanner.Frontier(), FirstSolution);
+                _compound = new CompoundPlanner.Frontier { Library = Routes }, FirstSolution);
         _engine = new CooperativeSearchEngine() { FirstSolution = FirstSolution };
         return WithValidationRequest(_engine.Search(_effective, options, cancellation, revision, expectedVersion));
     }
