@@ -34,6 +34,7 @@ internal sealed partial class ReachabilitySearch
 
     internal sealed class Inputs
     {
+        internal bool UseTravel;
         internal SharedParetoPool? Pool;
         internal Approaches? Samples;
         internal readonly Prefix?[] Transfers=new Prefix?[32];

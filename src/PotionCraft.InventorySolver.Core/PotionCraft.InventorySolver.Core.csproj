@@ -6,6 +6,8 @@
   </PropertyGroup>
   <ItemGroup>
     <EmbeddedResource Include="RouteLibrary/*.tsv" LogicalName="SolverRoutes.%(Filename).tsv" />
+    <EmbeddedResource Include="RouteLibrary/Strong/*.tsv" LogicalName="StrongRoutes.%(Filename).tsv" />
+    <EmbeddedResource Include="RouteLibrary/Travel/*.tsv" LogicalName="Travel.%(Filename).tsv" />
     <InternalsVisibleTo Include="GeometryChecks" />
     <InternalsVisibleTo Include="CompoundSearch" />
     <InternalsVisibleTo Include="ColdSearch" />

@@ -38,6 +38,9 @@ public sealed class CooperativeSearchEngine
     internal const int MaxCorridorShare=54;
     internal static int CorridorShare(int flatSlices) => flatSlices<2 ? 0 : flatSlices<6 ? 18 : flatSlices<12 ? 36 : MaxCorridorShare;
     internal Action<SearchRequest, SearchCandidate>? FirstSolution { get; set; }
+    internal bool UseRouteLibrary { get; set; }
+    internal bool UseTravel { get; set; }
+    internal bool RefineStrong { get; set; }
     public SearchOutcome Search(SearchRequest request,SearchOptions? options=null,CancellationToken cancellation=default,
         SearchRevision? revision=null,long expectedRevision=0)
     {
@@ -63,7 +66,7 @@ public sealed class CooperativeSearchEngine
             partitions=Math.Max(partitions,6);
         var groups = options.EnableReachability && request.PendingSegments.Count == 0
             ? Math.Max(1, Math.Min(Math.Min(cpu, partitions), options.MemoryMiB / 8)) : 0;
-        var inputs = new ReachabilitySearch.Inputs { Pool = _pool };
+        var inputs = new ReachabilitySearch.Inputs { Pool = _pool, UseTravel = UseTravel };
         _geometry = Enumerable.Range(0, groups).Select(i => new ReachabilitySearch.Frontier(inputs, i, groups)).ToArray();
         var extra = Math.Min(Math.Max(0, options.Workers - 4), Math.Min(kinds * 3, options.MemoryMiB / 24));
         _engines = options.EnableHybridAStar
@@ -103,7 +106,23 @@ public sealed class CooperativeSearchEngine
         if (!options.EnableHybridAStar && goal==3 && ReachabilitySearch.LockedAngle(request,constraints) is { } locked)
             return new SearchOutcome(SolverStatus.KnownImpossible,locked,Array.Empty<SearchCandidate>(),0,0,
                 clock.Elapsed.TotalSeconds,diagnostics);
-        var reported = 0;
+        // Leave the search frontiers untouched. A native rejection or an
+        // explicit continuation can still start a full, unrestricted search.
+        if (UseRouteLibrary && !continuing && goal == 3 && request.MaxTargetTier == 3 &&
+            request.Compound == null && options.EnableReachability && options.IngredientFamily == null &&
+            SearchRequest.IsFreshPot(request) && ReachabilitySearch.Unavailable(request, constraints, goal) == null &&
+            SolverRoutes.Strong(request, constraints, options, diagnostics, cancellation,
+                () => { cancellation.ThrowIfCancellationRequested(); revision?.Check(expected, cancellation); },
+                () => clock.Elapsed.TotalSeconds >= options.BudgetSeconds - .01) is { } ready)
+        {
+            diagnostics.FirstCandidateSeconds = diagnostics.FirstGoalSeconds = clock.Elapsed.TotalSeconds;
+            FirstSolution?.Invoke(request, ready);
+            if (!RefineStrong)
+                return new SearchOutcome(SolverStatus.Tier3PlanReady, "自算路线库 · " + PlanSummary.Describe(ready.Plan),
+                    new[] { ready }, 0, 0, clock.Elapsed.TotalSeconds, diagnostics);
+            _pool.Publish(request, ready);
+        }
+        var reported = diagnostics.LibraryAccepted;
         _pool.OnPublish = candidate =>
         {
             if (candidate.Plan.PredictedTier != goal || Interlocked.Exchange(ref reported, 1) != 0) return;

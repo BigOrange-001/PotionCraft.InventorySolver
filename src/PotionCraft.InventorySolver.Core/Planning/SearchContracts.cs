@@ -260,6 +260,8 @@ public sealed class SearchDiagnostics
     public int LibraryDonors { get; internal set; }
     public int LibraryJoins { get; internal set; }
     public int LibraryWins { get; internal set; }
+    public int TravelTrials { get; internal set; }
+    public int TravelArrivals { get; internal set; }
     public int ExchangeReplays { get; internal set; }
     public int ExchangeMatches { get; internal set; }
     public int ExchangeAccepted { get; internal set; }
@@ -597,6 +599,8 @@ public sealed class SearchDiagnostics
         ExitReplays+=other.ExitReplays;
         ExitWins+=other.ExitWins;
         MixtureSets+=other.MixtureSets;
+        TravelTrials+=other.TravelTrials;
+        TravelArrivals+=other.TravelArrivals;
         MixtureStates+=other.MixtureStates;
         MixtureReplays+=other.MixtureReplays;
         MixtureWins+=other.MixtureWins;

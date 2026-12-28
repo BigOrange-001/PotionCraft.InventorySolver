@@ -5,7 +5,12 @@ using PotionCraftInventorySolver.Core.Model;
 using PotionCraftInventorySolver.Core.Planning;
 
 CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
-if (args.Length < 1) throw new ArgumentException("Expected maps directory, [seconds] [workers] [samples] [stock] [--map=Water] [--fixed-budget] [--fixed-order] [--allow-risk] [--library | --reuse=result.json ...] [effect:tier ...] or maps directory --check-library");
+if (args is [var maps, "--build-travel", var output])
+{
+    TravelBuilder.Run(maps, output);
+    return;
+}
+if (args.Length < 1) throw new ArgumentException("Expected maps directory, [seconds] [workers] [samples] [stock] [--map=Water] [--fixed-budget] [--fixed-order] [--allow-risk] [--ceiling=gold] [--library [--refine-strong] | --travel-only | --reuse=result.json ...] [effect:tier ...] or maps directory --check-library or maps directory --build-travel output.tsv");
 if (args.Length == 2 && args[1] == "--check-library")
 {
     LibraryChecks.Run(args[0]);
@@ -23,8 +28,16 @@ var fixedOrder = args.Contains("--fixed-order");
 var safeOnly = SearchPolicy.SafeOnlyByDefault && !args.Skip(5).Contains("--allow-risk");
 var inputs = args.Skip(5).Where(s => s.StartsWith("--reuse=", StringComparison.Ordinal)).Select(s => s[8..]).ToArray();
 var library = args.Skip(5).Contains("--library");
+var travel = args.Skip(5).Contains("--travel-only");
+var refine = args.Skip(5).Contains("--refine-strong");
+var ceiling = args.Skip(5).SingleOrDefault(s => s.StartsWith("--ceiling="));
+var limit = ceiling == null ? double.PositiveInfinity : double.Parse(ceiling.Substring(10));
 var targets = args.Skip(5).Where(s => s != "--fixed-order" && s != "--fixed-budget" && s != "--allow-risk" && s != "--library" &&
+    s != "--travel-only" && s != "--refine-strong" && s != ceiling &&
     !s.StartsWith("--reuse=", StringComparison.Ordinal) && !s.StartsWith("--map=")).ToArray();
+if (refine && (!library || targets.Length != 1)) throw new ArgumentException("--refine-strong requires --library and one target.");
+if (travel && (library || targets.Length != 1 || inputs.Length > 0) || inputs.Length > 0 && ceiling != null)
+    throw new ArgumentException("--travel-only requires a single unseeded goal. --ceiling cannot be combined with --reuse.");
 if (targets.Length == 0) targets = ["Dexterity:2", "MagicalVision:3"];
 var goals = targets.Select(s => {
     var parts = s.Split(':');
@@ -53,7 +66,7 @@ if (inputs.Length > 0)
 }
 var budget = new SearchBudget(seconds, true, 4096, adaptiveStop:!args.Contains("--fixed-budget"));
 var progress = new SearchConvergence();
-var engine = new BonusAwareSearch { Routes = library ? new SolverRoutes() : null };
+var engine = new BonusAwareSearch { Routes = library ? new SolverRoutes() : null, UseTravelOnly = travel, RefineStrong = refine };
 SearchCandidate? preview = null;
 double? firstSolutionSeconds = null;
 var watch = new Stopwatch();
@@ -66,7 +79,13 @@ var cpuStart = process.TotalProcessorTime;
 watch.Start();
 var slices = new List<object>();
 var liveTrace = Environment.GetEnvironmentVariable("POTION_CHAIN_TRACE");
-var outcome = engine.Search(request, budget.Options(0, 0, request));
+SearchOptions Slice(int n, double elapsed)
+{
+    var opt = budget.Options(n, elapsed, request);
+    return ceiling == null ? opt : new SearchOptions(opt.BudgetSeconds, opt.BeamWidth, opt.MaxIngredients,
+        goldLimit:limit, memoryMiB:opt.MemoryMiB, checkpoint:opt.Checkpoint, workers:opt.Workers);
+}
+var outcome = engine.Search(request, Slice(0, 0));
 for (int n=1;;n++)
 {
     var d = outcome.Diagnostics;
@@ -77,6 +96,7 @@ for (int n=1;;n++)
     slices.Add(new { elapsed, reason=stop ? progress.Reason : null, outcome.Detail, d?.PeakWorkers, d?.GeometryLanes, d?.GeometryPrefixes, d?.FrontierBytes,
         d?.FirstGoalSeconds, d?.DeferredEdges, d?.GeometryReplays, d?.RejectedIntervals, d?.TourDepths,
         d?.LibraryAttempts, d?.LibraryAccepted, d?.LibraryDonors, d?.LibraryJoins, d?.LibraryWins,
+        d?.TravelTrials, d?.TravelArrivals,
         d?.SkippedReviews, d?.BlockedPrefixes, d?.FailedStrokes, d?.MotionChecks, d?.MotionHits,
         d?.ExploreSeconds, d?.PairProbes, d?.CorridorLegs, d?.CorridorLinks, d?.TailCycles, d?.FragilePrefixes,
         d?.IngredientFields, d?.EdgeCosts, d?.PrefixCosts, d?.ChordChecks, d?.ChordHits, d?.OrderAttempts, d?.OrderVerified,
@@ -129,7 +149,7 @@ for (int n=1;;n++)
             d.PickupAttempts,d.PickupWins,
             orders=d.OrderAttempts?.Count, verified=d.OrderVerified?.Count }) + "\n");
     if (!more || stop) break;
-    outcome = engine.Continue(budget.Options(n, elapsed, request));
+    outcome = engine.Continue(Slice(n, elapsed));
 }
 watch.Stop();
 var cpu = (process.TotalProcessorTime - cpuStart).TotalSeconds;
@@ -146,6 +166,6 @@ var choices=PlanAlternative.Select(outcome.Candidates,request.SafeOnly).Select(c
 // might have been superseded before the end of its slice.
 var firstPlan = preview == null ? null : Stress.Evaluate(request, preview.Plan, first.MaxTargetTier, true, samples);
 Console.WriteLine(JsonSerializer.Serialize(new {
-    map, targets, fixedOrder, stock, library, safeOnly=request.SafeOnly, vortex=request.AllowVortex, seconds, workers, samples, cpu, reset, firstSolutionSeconds, elapsed=watch.Elapsed.TotalSeconds,
+    map, targets, fixedOrder, stock, library, travel, refine, ceiling, safeOnly=request.SafeOnly, vortex=request.AllowVortex, seconds, workers, samples, cpu, reset, firstSolutionSeconds, elapsed=watch.Elapsed.TotalSeconds,
     overrun=watch.Elapsed.TotalSeconds>seconds, status=outcome.Status.ToString(), slices, firstPlan, plans, choices
 }));

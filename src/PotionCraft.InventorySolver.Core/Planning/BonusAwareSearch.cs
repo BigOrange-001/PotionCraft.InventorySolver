@@ -8,6 +8,8 @@ public sealed class BonusAwareSearch
 {
     internal Action<SearchRequest, SearchCandidate>? FirstSolution { get; set; }
     internal SolverRoutes? Routes { get; set; }
+    internal bool UseTravelOnly { get; set; }
+    internal bool RefineStrong { get; set; }
     private CooperativeSearchEngine _engine = new CooperativeSearchEngine();
     private SearchRequest? _request, _effective;
     private CompoundPlanner.Frontier _compound = new CompoundPlanner.Frontier();
@@ -19,7 +21,8 @@ public sealed class BonusAwareSearch
         if (_effective.Compound != null)
             return CompoundPlanner.Run(_effective, options, cancellation, revision, expectedVersion,
                 _compound = new CompoundPlanner.Frontier { Library = Routes }, FirstSolution);
-        _engine = new CooperativeSearchEngine() { FirstSolution = FirstSolution };
+        _engine = new CooperativeSearchEngine { FirstSolution = FirstSolution, UseRouteLibrary = Routes != null,
+            UseTravel = Routes != null || UseTravelOnly, RefineStrong = RefineStrong };
         return WithValidationRequest(_engine.Search(_effective, options, cancellation, revision, expectedVersion));
     }
     public SearchOutcome Continue(SearchOptions options, CancellationToken cancellation = default,
