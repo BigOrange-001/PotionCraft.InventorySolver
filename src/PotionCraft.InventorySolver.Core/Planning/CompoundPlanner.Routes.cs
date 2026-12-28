@@ -138,7 +138,8 @@ public static partial class CompoundPlanner
             private double _idle;
             private double _best = double.PositiveInfinity;
             internal PaidFront? Pending;
-            internal bool UseQueue, FromBottle;
+            internal bool UseQueue, FromBottle, Detour;
+            internal int Resumptions;
             internal double Opportunity;
             internal Trial(Checkpoint start) => Start = start;
 
@@ -171,6 +172,22 @@ public static partial class CompoundPlanner
             private readonly List<Trial> _active = new();
             private int _wave;
             private long _work, _visits;
+            private readonly List<Trial> _unfinished=new();
+
+            // Long workers can be interrupted inside an approach. Keep a
+            // simulated purchase and its actual order. The quote schedules
+            // a retry only. It cannot certify a prefix or lower its cost.
+            internal void Suspend(EffectTour tour,Trial prior,Checkpoint stop)
+            {
+                var p=stop.State;
+                if (prior.Resumptions>=4 || p.Count<=prior.Start.State.Count ||
+                    stop.Next<prior.Start.Next || p.Collected!=stop.Next || stop.Next>=stop.Order.Length ||
+                    stop.Order.Length!=prior.Start.Order.Length ||
+                    p.Count>=tour._options.MaxIngredients) return;
+                var trial=new Trial(stop) { Resumptions=prior.Resumptions+1 };
+                if (_unfinished.Count>=24) _unfinished.RemoveAt(0);
+                _unfinished.Add(trial);
+            }
 
             internal void NoteWork(Trial trial,long expanded)
             {
@@ -185,6 +202,8 @@ public static partial class CompoundPlanner
             // those before any collection and those with a loaded curve.
             // A large gap earns an experiment, never a discount or a cut.
             private readonly List<Trial> _restarts=new();
+            private readonly List<Trial> _detours=new();
+            private int _choice;
             internal void RecordBottle(EffectTour tour,Stop[] route)
             {
                 var spec=tour._request.Compound!;
@@ -192,6 +211,8 @@ public static partial class CompoundPlanner
                     .Select(p=>spec.Find(p.Step!.IngredientId)!).ToArray();
                 if (order.Length!=spec.Goals.Count || order.Any(g=>g==null)) return;
                 var starts=new List<Trial>();
+                var detours=new List<Trial>();
+                var cheap=tour._ordinary.Length==0 ? double.PositiveInfinity : tour._ordinary[0].Item.BasePrice;
                 for (int i=1;i<route.Length;++i)
                 {
                     var s=route[i].Step!;
@@ -200,12 +221,41 @@ public static partial class CompoundPlanner
                     if (p.Collected>=order.Length) break;
                     double quote=tour.Estimate(order,p,p.Collected)-WeakBranches.Penalty(p);
                     double opportunity=route[^1].Cost-quote;
+                    // A crystal can cross a barrier before the inexpensive
+                    // approach has finished. Try backing up several actual
+                    // purchases, keeping the old rotation and paid tail.
+                    if (s.Action==RecipeAction.Ingredient && cheap>0 && double.IsFinite(cheap) &&
+                        !(p.Tail==null && p.Step?.ExpectedRemainingPathLength>.01f))
+                    {
+                        for (int j=i;j<route.Length && route[j].Count-p.Count<=7;++j)
+                        {
+                            if (!route[j].Step!.IsTeleportation || route[j].Cost-route[j-1].Cost<5*cheap)
+                                continue;
+                            double excess=route[j].Cost-route[j-1].Cost-3*cheap;
+                            var restart=new Trial(new Checkpoint(p,order,p.Collected,quote))
+                            {
+                                FromBottle=true,Detour=true,Opportunity=Math.Max(opportunity,excess)
+                            };
+                            detours.Add(restart);
+                            break;
+                        }
+                    }
                     if (opportunity<=0) continue;
                     starts.Add(new Trial(new Checkpoint(p,order,p.Collected,quote))
                         { Opportunity=opportunity, FromBottle=true });
                 }
                 // Different positions on the same program get independent
                 // chances. Repeated near-duplicates cannot reset their work.
+                foreach (var t in detours.OrderBy(x=>x.Priority(cheap))
+                    .GroupBy(x=>x.Start.State.Count/2).Select(g=>g.First()).Take(6))
+                {
+                    var p=t.Start.State;
+                    if (_detours.Any(x=>x.Start.Next==t.Start.Next && x.Start.Order.SequenceEqual(order) &&
+                        x.Start.State.At.DistanceTo(p.At)<.35f && Math.Abs(x.Start.State.Cost-p.Cost)<.05 &&
+                        SimilarBend(p,x.Start.State))) continue;
+                    _detours.Insert(0,t);
+                }
+                if (_detours.Count>32) _detours.RemoveRange(32,_detours.Count-32);
                 var cuts=starts.OrderByDescending(t=>t.Opportunity)
                     .GroupBy(t=>(t.Start.State.Count/4,GeometryClass(t.Start.State))).Select(g=>g.First());
                 foreach (var t in cuts.Take(6))
@@ -360,10 +410,30 @@ public static partial class CompoundPlanner
                     if (selected.Length>0)
                         queue=selected.Concat(queue).Take(count).ToArray();
                 }
+                if (_detours.Count>0 && ++_choice%3!=0)
+                {
+                    _detours.RemoveAll(r=>r.Visits>=4 || r.Start.State.Cost>limit+.001 ||
+                        tour._cache.BadStarts?.Contains(r.Start.State.Steps())==true);
+                    var candidates=_detours.OrderBy(r=>r.Priority(unit)+2*unit*r.Visits).Take(6).ToList();
+                    if (candidates.Count>0) queue=new[]{candidates[_choice/2%candidates.Count]}
+                        .Concat(queue).Take(count).ToArray();
+                }
+                if (_unfinished.Count!=0 && (count>1 || queue.Length==0 || !queue[0].Detour && _wave%2==0))
+                {
+                    _unfinished.RemoveAll(t=>t.Start.State.Cost>limit*1.12+.001 ||
+                        tour._cache.BadStarts?.Contains(t.Start.State.Steps())==true);
+                    // Keep most slots for fresh orders and distinct entrants.
+                    int places=Math.Max(1,count/3);
+                    var pending=_unfinished.OrderBy(t=>t.Priority(unit))
+                        .GroupBy(t=>tour.OrderKey(t.Start.Order)).Select(g=>g.First())
+                        .Take(places).ToArray();
+                    foreach (var trip in pending) _unfinished.Remove(trip);
+                    if (pending.Length!=0) queue=pending.Concat(queue).Take(count).ToArray();
+                }
                 int n=0;
                 foreach (var trial in queue)
                 {
-                    trial.UseQueue=!trial.FromBottle && tour._options.MemoryMiB>=1024 && trial.Visits%4!=2 && n<6 &&
+                    trial.UseQueue=trial.Resumptions==0 && !trial.FromBottle && tour._options.MemoryMiB>=1024 && trial.Visits%4!=2 && n<6 &&
                         tour._cache.Paid.ContainsKey(trial.Start.Order[trial.Start.Next]);
                     if (!trial.UseQueue) continue;
                     ++n;

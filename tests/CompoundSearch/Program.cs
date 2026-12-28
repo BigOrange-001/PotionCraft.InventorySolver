@@ -5,7 +5,7 @@ using PotionCraftInventorySolver.Core.Model;
 using PotionCraftInventorySolver.Core.Planning;
 
 CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
-if (args.Length < 1) throw new ArgumentException("Expected maps directory, [seconds] [workers] [samples] [stock] [--map=Water] [--fixed-budget] [--fixed-order] [effect:tier ...]");
+if (args.Length < 1) throw new ArgumentException("Expected maps directory, [seconds] [workers] [samples] [stock] [--map=Water] [--fixed-budget] [--fixed-order] [--allow-risk] [--reuse=result.json ...] [effect:tier ...]");
 int seconds = int.Parse(args.ElementAtOrDefault(1) ?? "10");
 if (seconds is < 1 or > 300) throw new ArgumentOutOfRangeException(nameof(seconds));
 int workers = int.Parse(args.ElementAtOrDefault(2) ?? "16");
@@ -13,11 +13,16 @@ int samples = int.Parse(args.ElementAtOrDefault(3) ?? "32");
 string stock = args.ElementAtOrDefault(4) ?? "paired";
 var map = args.Skip(5).SingleOrDefault(s => s.StartsWith("--map="))?.Substring(6) ?? "Water";
 var fixedOrder = args.Contains("--fixed-order");
-var targets = args.Skip(5).Where(s => s != "--fixed-order" && s != "--fixed-budget" && !s.StartsWith("--map=")).ToArray();
+// Permit a successful full replay even if an adjacent grind or frame cadence fails.
+// Continue reporting all sampled failures separately from the nominal result.
+var safeOnly = SearchPolicy.SafeOnlyByDefault && !args.Skip(5).Contains("--allow-risk");
+var inputs = args.Skip(5).Where(s => s.StartsWith("--reuse=", StringComparison.Ordinal)).Select(s => s[8..]).ToArray();
+var targets = args.Skip(5).Where(s => s != "--fixed-order" && s != "--fixed-budget" && s != "--allow-risk" &&
+    !s.StartsWith("--reuse=", StringComparison.Ordinal) && !s.StartsWith("--map=")).ToArray();
 if (targets.Length == 0) targets = ["Dexterity:2", "MagicalVision:3"];
 var goals = targets.Select(s => {
     var parts = s.Split(':');
-    return WorldData.Load(args[0], map, parts[0], int.Parse(parts[1]), stock, OptimizationMode.CostFirst, true);
+    return WorldData.Load(args[0], map, parts[0], int.Parse(parts[1]), stock, OptimizationMode.CostFirst, true, safeOnly:safeOnly);
 }).ToArray();
 var first = goals[0];
 var snapshot = first.Snapshot;
@@ -30,10 +35,15 @@ if (stock == "paired")
 var request = goals.Length == 1 ? first : new SearchRequest(first.World, snapshot, first.Target, first.ContactRadius,
     first.RemainingPath, true, true, string.Join("+", targets), allowRotationSalts:true, allowVortex:true,
     maxTargetTier:first.MaxTargetTier, compound:new CompoundSpec(goals.Select(g => new EffectGoal(g.Target, g.MaxTargetTier, g.ContactRadius)), fixedOrder:fixedOrder),
-    rainbowCap:first.RainbowCap);
+    safeOnly:safeOnly, rainbowCap:first.RainbowCap);
 CooperativeSearchEngine.PreferredWorkers = workers;
 ThreadPool.GetMinThreads(out var min, out var io);
 ThreadPool.SetMinThreads(Math.Max(min, workers), io);
+if (inputs.Length > 0)
+{
+    Environment.ExitCode = RecipeReuse.Run(request, args[0], map, stock, targets, inputs, seconds, workers, samples);
+    return;
+}
 var budget = new SearchBudget(seconds, true, 4096, adaptiveStop:!args.Contains("--fixed-budget"));
 var progress = new SearchConvergence();
 var engine = new BonusAwareSearch();

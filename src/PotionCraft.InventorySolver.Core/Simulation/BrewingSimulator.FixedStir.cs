@@ -146,6 +146,8 @@ public sealed partial class BrewingSimulator
         var frame = 0;
         var active = ActiveZones.None;
         var pendingContacts=ActiveZones.None;
+        var possible = ActiveZones.None;
+        var nearbySwamp = false;
         var lastObserved=start;
         var fraction=_renderPhase;
         bool grouped=!_spoonFrames && _renderHz>0 && _renderHz*dt<1;
@@ -161,6 +163,21 @@ public sealed partial class BrewingSimulator
             {
                 cache = Bounds2.Segment(center, center).Expand(.5f);
                 _index.Query(cache.Expand(reach + (_spoonFrames ? Math.Max(Approach,maxStep) : maxStep)), _nearby);
+
+                // Trigger presence, not the number of overlapping shapes, affects
+                // health. Keep testing each shape for Stay until its kind is seen.
+                // Hard boundaries always require the full intersection pass.
+                possible = ActiveZones.None;
+                nearbySwamp = false;
+                foreach (var shape in _nearby)
+                    switch (shape.Kind)
+                    {
+                        case ZoneKind.Swamp: nearbySwamp = true; break;
+                        case ZoneKind.Weak: possible |= ActiveZones.Weak; break;
+                        case ZoneKind.Strong: possible |= ActiveZones.Strong; break;
+                        case ZoneKind.Heal: possible |= ActiveZones.Heal; break;
+                        default: possible = (ActiveZones)(-1); break;
+                    }
             }
 
             int ticks=1;
@@ -171,7 +188,7 @@ public sealed partial class BrewingSimulator
                 fraction-=ticks;
             }
             var swamp = false;
-            if (deletion > 0 && cursor > 0)
+            if (nearbySwamp && deletion > 0 && cursor > 0)
                 foreach (var zone in _nearby)
                 {
                     if (zone.Kind != ZoneKind.Swamp) continue;
@@ -228,12 +245,16 @@ public sealed partial class BrewingSimulator
             var swept = Bounds2.Segment(center, target);
             foreach (var zone in _nearby)
             {
+                if (contacts == possible && _settings.UseTriggerUpdates) break;
                 if (zone.Kind == ZoneKind.Swamp) continue;
                 var hard = zone.Kind == ZoneKind.ForcefieldEdge || zone.Kind == ZoneKind.Excluded;
                 var r = hard ? guard : ContactRadius(zone);
                 if (zone.Kind is ZoneKind.Weak or ZoneKind.Strong) r+=_boneMargin;
                 if (!hard && _settings.UseTriggerUpdates)
                 {
+                    if (zone.Kind == ZoneKind.Strong && (contacts & ActiveZones.Strong) != 0 ||
+                        zone.Kind == ZoneKind.Weak && (contacts & ActiveZones.Weak) != 0 ||
+                        zone.Kind == ZoneKind.Heal && (contacts & ActiveZones.Heal) != 0) continue;
                     // Two fixed ticks at the same rendered position permit
                     // both Enter and Stay before health is observed.
                     if ((ticks>=2 || zone.IntersectsCircle(center, r)) && zone.IntersectsCircle(target, r))
