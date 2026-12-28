@@ -255,6 +255,11 @@ public sealed class SearchDiagnostics
     public int PaidCrossings { get; internal set; }
     public int TrialFinishes { get; internal set; }
     public int ExchangeAttempts { get; internal set; }
+    public int LibraryAttempts { get; internal set; }
+    public int LibraryAccepted { get; internal set; }
+    public int LibraryDonors { get; internal set; }
+    public int LibraryJoins { get; internal set; }
+    public int LibraryWins { get; internal set; }
     public int ExchangeReplays { get; internal set; }
     public int ExchangeMatches { get; internal set; }
     public int ExchangeAccepted { get; internal set; }

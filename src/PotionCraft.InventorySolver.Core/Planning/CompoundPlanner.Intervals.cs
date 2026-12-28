@@ -332,11 +332,13 @@ public static partial class CompoundPlanner
             }
         }
 
-        internal Stop[]? Index(RecipePlan plan)
+        internal Stop[]? Index(RecipePlan plan) => Index(plan, _request);
+
+        internal Stop[]? Index(RecipePlan plan, SearchRequest source)
         {
             var trace=new List<RecipeStep>(plan.Steps.Count);
             var states=new (float health,Polyline? tail)[plan.Steps.Count];
-            if (!RecipeReplay.RunObserved(_request,plan,trace:trace,correctFinalPour:false,
+            if (!RecipeReplay.RunObserved(source,plan,trace:trace,correctFinalPour:false,
                 observe:(k,_,_,hp,_)=>states[k].health=hp,
                 observeTail:(k,_,_,_,curve)=>states[k].tail=curve).Success) return null;
             var end=FromReplay(trace.ToArray(),states);
@@ -355,7 +357,7 @@ public static partial class CompoundPlanner
         // curve when needed, only while no operation changes the queued
         // geometry. Keep the original index as well. A re-indexed sequence
         // must survive replay before it can propose any replacement.
-        internal Stop[]? DeferPurchases(Stop[] route)
+        internal Stop[]? DeferPurchases(Stop[] route, SearchRequest? source = null)
         {
             var steps=new List<RecipeStep>(route.Length);
             int pending=0,last=-1;
@@ -413,8 +415,9 @@ public static partial class CompoundPlanner
                 }
             }
             if (!changed || pending<=last) return null;
-            return Index(new RecipePlan(_request.Snapshot.Sequence,_request.Target.Id,steps,"",
-                _request.Compound!.Goals[0].Tier));
+            source ??= _request;
+            return Index(new RecipePlan(source.Snapshot.Sequence,source.Target.Id,steps,"",
+                source.Compound!.Goals[0].Tier), source);
         }
 
         internal sealed class Change

@@ -76,6 +76,9 @@ public static partial class CompoundPlanner
 {
     internal sealed class Frontier
     {
+        internal SolverRoutes? Library;
+        internal SolverRoutes.Entry[]? LibraryEntries;
+        internal readonly HashSet<SolverRoutes.Entry> TriedRoutes = new();
         internal readonly FrontierBudget Memory = new FrontierBudget();
         internal int Round;
         internal int Cursor;
@@ -317,6 +320,15 @@ public static partial class CompoundPlanner
             state.Inventory.Any(i => i.IsIngredient && i.Count > 0 && i.PriceKnown && i.BasePrice > 0) &&
             Math.Abs(TierRules.DeltaAngle(initial.Angle, world.BaseAngle)) < .0001f &&
             request.Optimization == OptimizationMode.CostFirst;
+        bool reuse = frontier.Library != null && options.EnableReachability &&
+            (spec.Auto || fixedGoals.Length >= 2) && SearchRequest.IsFreshPot(request);
+        if (reuse && options.BudgetSeconds >= .2 && round < 3)
+        {
+            if (tour) frontier.Tour ??= new EffectTour.Cache();
+            var stop = Math.Min(options.BudgetSeconds * .22, 1.0);
+            expanded += TryLibrary(request, options, rules, token, frontier, stats, round,
+                () => Expired() || clock.Elapsed.TotalSeconds >= stop, Submit);
+        }
         if (tour)
         {
             var cache = frontier.Tour ??= new EffectTour.Cache();
@@ -482,6 +494,8 @@ public static partial class CompoundPlanner
         if (tour && fixedGoals.Length>=2)
             frontier.Tour!.Selection.Report(spec,paths,stats);
         results.Sort(CandidateVerification.Compare);
+        if (reuse && results.Count > 0)
+            frontier.Library!.Remember(request, results[0].Plan);
         return results.Count == 0 ? Finish(SolverStatus.BudgetExhausted, "未找到完整多效方案，可继续扩大搜索。") :
             Finish(SolverStatus.OrderPlanReady, $"多效首解 {firstMs} ms，候选宽度 {width}，按顺序收效并等待冷却。");
     }

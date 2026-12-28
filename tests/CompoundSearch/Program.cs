@@ -5,7 +5,12 @@ using PotionCraftInventorySolver.Core.Model;
 using PotionCraftInventorySolver.Core.Planning;
 
 CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
-if (args.Length < 1) throw new ArgumentException("Expected maps directory, [seconds] [workers] [samples] [stock] [--map=Water] [--fixed-budget] [--fixed-order] [--allow-risk] [--reuse=result.json ...] [effect:tier ...]");
+if (args.Length < 1) throw new ArgumentException("Expected maps directory, [seconds] [workers] [samples] [stock] [--map=Water] [--fixed-budget] [--fixed-order] [--allow-risk] [--library | --reuse=result.json ...] [effect:tier ...] or maps directory --check-library");
+if (args.Length == 2 && args[1] == "--check-library")
+{
+    LibraryChecks.Run(args[0]);
+    return;
+}
 int seconds = int.Parse(args.ElementAtOrDefault(1) ?? "10");
 if (seconds is < 1 or > 300) throw new ArgumentOutOfRangeException(nameof(seconds));
 int workers = int.Parse(args.ElementAtOrDefault(2) ?? "16");
@@ -17,7 +22,8 @@ var fixedOrder = args.Contains("--fixed-order");
 // Continue reporting all sampled failures separately from the nominal result.
 var safeOnly = SearchPolicy.SafeOnlyByDefault && !args.Skip(5).Contains("--allow-risk");
 var inputs = args.Skip(5).Where(s => s.StartsWith("--reuse=", StringComparison.Ordinal)).Select(s => s[8..]).ToArray();
-var targets = args.Skip(5).Where(s => s != "--fixed-order" && s != "--fixed-budget" && s != "--allow-risk" &&
+var library = args.Skip(5).Contains("--library");
+var targets = args.Skip(5).Where(s => s != "--fixed-order" && s != "--fixed-budget" && s != "--allow-risk" && s != "--library" &&
     !s.StartsWith("--reuse=", StringComparison.Ordinal) && !s.StartsWith("--map=")).ToArray();
 if (targets.Length == 0) targets = ["Dexterity:2", "MagicalVision:3"];
 var goals = targets.Select(s => {
@@ -41,12 +47,13 @@ ThreadPool.GetMinThreads(out var min, out var io);
 ThreadPool.SetMinThreads(Math.Max(min, workers), io);
 if (inputs.Length > 0)
 {
+    if (library) throw new ArgumentException("Use --library for automatic search or --reuse for explicit input files.");
     Environment.ExitCode = RecipeReuse.Run(request, args[0], map, stock, targets, inputs, seconds, workers, samples);
     return;
 }
 var budget = new SearchBudget(seconds, true, 4096, adaptiveStop:!args.Contains("--fixed-budget"));
 var progress = new SearchConvergence();
-var engine = new BonusAwareSearch();
+var engine = new BonusAwareSearch { Routes = library ? new SolverRoutes() : null };
 SearchCandidate? preview = null;
 double? firstSolutionSeconds = null;
 var watch = new Stopwatch();
@@ -69,6 +76,7 @@ for (int n=1;;n++)
     var stop = more && progress.Observe(budget,request,best,elapsed);
     slices.Add(new { elapsed, reason=stop ? progress.Reason : null, outcome.Detail, d?.PeakWorkers, d?.GeometryLanes, d?.GeometryPrefixes, d?.FrontierBytes,
         d?.FirstGoalSeconds, d?.DeferredEdges, d?.GeometryReplays, d?.RejectedIntervals, d?.TourDepths,
+        d?.LibraryAttempts, d?.LibraryAccepted, d?.LibraryDonors, d?.LibraryJoins, d?.LibraryWins,
         d?.SkippedReviews, d?.BlockedPrefixes, d?.FailedStrokes, d?.MotionChecks, d?.MotionHits,
         d?.ExploreSeconds, d?.PairProbes, d?.CorridorLegs, d?.CorridorLinks, d?.TailCycles, d?.FragilePrefixes,
         d?.IngredientFields, d?.EdgeCosts, d?.PrefixCosts, d?.ChordChecks, d?.ChordHits, d?.OrderAttempts, d?.OrderVerified,
@@ -138,6 +146,6 @@ var choices=PlanAlternative.Select(outcome.Candidates,request.SafeOnly).Select(c
 // might have been superseded before the end of its slice.
 var firstPlan = preview == null ? null : Stress.Evaluate(request, preview.Plan, first.MaxTargetTier, true, samples);
 Console.WriteLine(JsonSerializer.Serialize(new {
-    map, targets, fixedOrder, stock, safeOnly=request.SafeOnly, vortex=request.AllowVortex, seconds, workers, samples, cpu, reset, firstSolutionSeconds, elapsed=watch.Elapsed.TotalSeconds,
+    map, targets, fixedOrder, stock, library, safeOnly=request.SafeOnly, vortex=request.AllowVortex, seconds, workers, samples, cpu, reset, firstSolutionSeconds, elapsed=watch.Elapsed.TotalSeconds,
     overrun=watch.Elapsed.TotalSeconds>seconds, status=outcome.Status.ToString(), slices, firstPlan, plans, choices
 }));

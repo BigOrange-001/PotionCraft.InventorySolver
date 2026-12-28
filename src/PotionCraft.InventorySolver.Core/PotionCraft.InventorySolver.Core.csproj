@@ -5,6 +5,7 @@
     <Description>Game-independent snapshots and presentation contracts for Inventory Solver.</Description>
   </PropertyGroup>
   <ItemGroup>
+    <EmbeddedResource Include="RouteLibrary/*.tsv" LogicalName="SolverRoutes.%(Filename).tsv" />
     <InternalsVisibleTo Include="GeometryChecks" />
     <InternalsVisibleTo Include="CompoundSearch" />
     <InternalsVisibleTo Include="ColdSearch" />
