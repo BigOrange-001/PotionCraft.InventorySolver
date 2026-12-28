@@ -60,10 +60,15 @@ internal static class ProbeInput
 
     // StirToEnd consumes only the leading continuous ordinary segment.
     // Later crystals and everything behind them belong to separate actions.
-    internal static float StirTail(BrewMotion motion, bool toEnd, float? plannedTail, float travel)
+    internal static float StirTail(BrewMotion motion, bool toEnd, float? plannedTail, float travel, bool allowDrift = false)
     {
         var reserved = motion.CrystalTail;
         var target = toEnd ? reserved : plannedTail ?? (motion.RemainingPathLength - travel);
+        // If the predicted tail is unreachable, use the planned stroke up to the
+        // real end. Never relax the boundary of a queued crystal.
+        if (allowDrift && !toEnd && motion.PendingCrystals == 0 && float.IsFinite(target) &&
+            (target < 0 || target >= motion.RemainingPathLength) && float.IsFinite(travel) && travel > 0)
+            target = Math.Max(0, motion.RemainingPathLength - travel);
         if (!(target >= 0 && target < motion.RemainingPathLength) ||
             motion.PendingCrystals > 0 && !(target >= reserved - .0001f))
             throw new InvalidOperationException("余路不足或搅拌目标越过晶体");

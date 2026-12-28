@@ -74,10 +74,14 @@ internal sealed class AutoBrewGuard
 
     // Call only after PlanExecutionGuard has validated the order, effect sequence,
     // upper bounds on usage and stock for the rest of the plan.
-    internal void Check(BrewSnapshot brew, int completed, bool beforeAction)
+    internal void Check(BrewSnapshot brew, int completed, bool beforeAction, Action<string>? log = null)
     {
         if (!(brew.Health > 0) || brew.Motion == null || brew.Motion.Stirring || brew.Motion.Pouring || brew.Motion.Teleporting)
             throw new InvalidOperationException("药瓶尚未稳定，请检查当前锅");
+        if (!float.IsFinite(brew.Position.X) || !float.IsFinite(brew.Position.Y) ||
+            !float.IsFinite(brew.Angle) || !float.IsFinite(brew.Motion.RemainingPathLength) ||
+            brew.Motion.RemainingPathLength < 0)
+            throw new InvalidOperationException("药瓶位置、角度或余路读数无效");
         if (brew.MortarIngredientId.Length != 0)
             throw new InvalidOperationException("请先清空研钵，再重新求解");
         if (brew.Motion.PendingCrystals != _pendingCrystals[completed])
@@ -99,15 +103,17 @@ internal sealed class AutoBrewGuard
             throw new InvalidOperationException("锅内材料与执行进度不符，请重新求解");
 
         var next = completed < _plan.Steps.Count ? _plan.Steps[completed] : null;
-        if (completed > 0 && next != null)
+        // Completed inputs are authoritative. Never repeat a debit or stop at an
+        // estimated marker. Report once, after settling, not again at BeforeAction.
+        if (!beforeAction && completed > 0 && next != null && log != null)
         {
             var last = _plan.Steps[completed - 1];
-            if (next.Action != RecipeAction.Collect || last.Action == RecipeAction.Teleport || last.IsTeleportation)
+            if (OffTarget(last, brew) || TailChanged(last, brew))
             {
-                if (OffTarget(last, brew))
-                    throw new InvalidOperationException("药瓶偏离预计停点，请按当前锅重新求解");
-                if (TailChanged(last, brew))
-                    throw new InvalidOperationException("剩余路径与预计不符，请重新求解");
+                var positionError = last.ExpectedPosition?.DistanceTo(brew.Position);
+                var angleError = Math.Abs(TierRules.DeltaAngle(brew.Angle, last.ExpectedAngle));
+                var tailError = brew.Motion.RemainingPathLength - last.ExpectedRemainingPathLength;
+                log(FormattableString.Invariant($"[AutoBrew] drift step={completed} action={last.Action} positionError={positionError:F6} limit={last.PositionTolerance:F6} angleError={angleError:F4} angleLimit={AutomaticStepProgress.AngleTolerance:F4} tailDelta={tailError:F6} tailLimit={AutomaticStepProgress.PathTolerance:F4} continuing={completed + 1}"));
             }
         }
         if (!beforeAction || next?.Action != RecipeAction.Collect) return;
