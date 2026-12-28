@@ -126,34 +126,42 @@ internal sealed partial class SolverController
             {
                 var candidate = _vortexRecovery.GetAwaiter().GetResult();
                 ClearRecovery();
-                if (candidate == null || RecipeMapExtractor.VerifyNative(candidate, request) != candidate.Plan.PredictedTier)
-                    throw new InvalidOperationException("漩涡落点偏移，沿用原材料无法确认能达到目标等级");
-                plan = candidate.Plan;
-                var rebound = new AutoBrewGuard(plan, request.Snapshot.Brew!, request.PendingSegments.Count(s => s.IsTeleportation),
-                    isCompound: request.Compound != null);
-                _brewGuard = rebound;
-                _choices = PlanAlternative.Select(new[] { candidate }, request.SafeOnly);
-                _publishedTechDetail = "已根据漩涡实际落点重新计算后续步骤";
-                ShowChoice(panel, request, 0, completed: index);
-                _log($"[AutoBrew] vortex resumed next={index + 2}/{plan.Steps.Count} tier={plan.PredictedTier}");
+                var alternatives = candidate != null && RecipeMapExtractor.VerifyNative(candidate, request) == candidate.Plan.PredictedTier
+                    ? PlanAlternative.Select(new[] { candidate }, request.SafeOnly) : null;
+                if (alternatives != null && alternatives.Count > 0)
+                {
+                    plan = alternatives[0].Plan;
+                    _brewGuard = new AutoBrewGuard(plan, request.Snapshot.Brew!, request.PendingSegments.Count(s => s.IsTeleportation),
+                        isCompound: request.Compound != null);
+                    _choices = alternatives;
+                    _publishedTechDetail = "已根据漩涡实际落点重新计算后续步骤";
+                    ShowChoice(panel, request, 0, completed: index);
+                    _log($"[AutoBrew] vortex resumed next={index + 2}/{plan.Steps.Count} tier={plan.PredictedTier}");
+                }
+                else
+                    _log($"[AutoBrew] vortex recovery not verified step={index + 1}, keeping original steps");
             }
             else if (_brewGuard!.NeedsVortexRecovery(brew, index + 1))
             {
-                if (!_map.TryCreateRequest(panel.FilterForSearch(now), request.Target, request.RespectOrder, request.AllowRotationSalts,
+                if (_map.TryCreateRequest(panel.FilterForSearch(now), request.Target, request.RespectOrder, request.AllowRotationSalts,
                     request.AllowVortex, out var live, out var failure, request.Optimization, request.SelectedBonuses,
                     request.MaxTargetTier, request.Compound?.Goals, request.SafeOnly, true,
-                    panel.AllowSaltedRainbowCap, request.RainbowCap == RainbowCapMode.Plain))
-                    throw new InvalidOperationException("漩涡落点重算失败：" + failure);
-                var step = plan.Steps[index];
-                var frame = Mathf.Clamp(Time.smoothDeltaTime, .0001f, .25f);
-                _log(FormattableString.Invariant($"[AutoBrew] vortex drift step={index+1} expected=({step.ExpectedPosition?.X:F4},{step.ExpectedPosition?.Y:F4}) actual=({brew.Position.X:F4},{brew.Position.Y:F4}) tail={brew.Motion!.RemainingPathLength:F4} dt={frame:R}"));
-                panel.SetBrewPhase("正在按漩涡落点重算");
-                _recoveryCancellation = new CancellationTokenSource();
-                var token = _recoveryCancellation.Token;
-                _vortexRecovery = Task.Run(() => VortexRecovery.Recover(live!, plan, index + 1, frame, token), token);
-                return;
+                    panel.AllowSaltedRainbowCap, request.RainbowCap == RainbowCapMode.Plain) && live != null)
+                {
+                    var step = plan.Steps[index];
+                    var frame = Mathf.Clamp(Time.smoothDeltaTime, .0001f, .25f);
+                    _log(FormattableString.Invariant($"[AutoBrew] vortex drift step={index+1} expected=({step.ExpectedPosition?.X:F4},{step.ExpectedPosition?.Y:F4}) actual=({brew.Position.X:F4},{brew.Position.Y:F4}) tail={brew.Motion!.RemainingPathLength:F4} dt={frame:R}"));
+                    panel.SetBrewPhase("正在按漩涡落点重算");
+                    _recoveryCancellation = new CancellationTokenSource();
+                    var token = _recoveryCancellation.Token;
+                    _vortexRecovery = Task.Run(() => VortexRecovery.Recover(live, plan, index + 1, frame, token), token);
+                    return;
+                }
+                _log($"[AutoBrew] vortex recovery unavailable step={index + 1}, keeping original steps: {failure}");
             }
-            _brewGuard!.Check(brew, index + 1, false);
+            // Finish this input exactly once, even when optional vortex correction
+            // could not improve it. The next native action still checks the live pot.
+            _brewGuard!.Check(brew, index + 1, false, _log);
             _log(FormattableString.Invariant($"[AutoBrew] done={index+1} position=({brew.Position.X:F4},{brew.Position.Y:F4}) angle={brew.Angle:F2} tail={brew.Motion!.RemainingPathLength:F4} hp={brew.Health:F3} effects={string.Join(",",brew.CollectedEffects)}"));
             _brewIndex++;
             panel.CompleteBrewStep(index, now);

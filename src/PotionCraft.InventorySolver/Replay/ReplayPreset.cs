@@ -22,6 +22,35 @@ internal sealed class ReplayPreset
     internal readonly int IngredientCount;
     internal readonly string[] Slots;
 
+    // Compute from actions, not the rounded legacy gold total. Continuations
+    // also include materials already paid for at the saved starting position.
+    internal string V3Points(IReadOnlyDictionary<string, double> costs)
+    {
+        double sum = 0;
+        bool Add(string id, string quantity)
+        {
+            if (!costs.TryGetValue(id, out var cost) ||
+                !int.TryParse(quantity, NumberStyles.None, CultureInfo.InvariantCulture, out var count)) return false;
+            sum += cost * count;
+            return true;
+        }
+        if (StartKey.Length != 0)
+        {
+            var components = StartKey.Substring(StartKey.LastIndexOf('/') + 1);
+            foreach (var item in components.Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries))
+            {
+                var at = item.LastIndexOf('=');
+                if (at < 1 || !Add(item.Substring(0, at), item.Substring(at + 1))) return "?";
+            }
+        }
+        foreach (var row in _rows)
+        {
+            if (row[0] == "Ingredient" && !Add(row[1], "1")) return "?";
+            if (row[0] == "Salt" && !Add(row[1], row[10])) return "?";
+        }
+        return RecipePricing.Number(sum, true);
+    }
+
     internal static ReplayPreset[] Catalog()
     {
         var assembly = typeof(ReplayPreset).Assembly;

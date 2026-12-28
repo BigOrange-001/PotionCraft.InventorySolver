@@ -40,7 +40,10 @@ internal static class ReplayStore
         if (goals.Length == 0) throw new InvalidDataException("当前方案没有收效步骤");
         int Tier(RecipeStep s) => goals.Length == 1 ? plan.PredictedTier : s.Amount;
         var grade = string.Join("+", goals.Select(s => Grade(Tier(s))));
-        var cost = plan.MaterialCost ?? new MaterialCostLedger(snap).Estimate(plan.Steps);
+        // TSV column 6 is always gold, including when the active plan was ranked in V3 points.
+        var gold = RecipePricing.ForSearch(snap, false);
+        var cost = ReferenceEquals(gold, snap) && plan.MaterialCost != null
+            ? plan.MaterialCost : new MaterialCostLedger(gold).Estimate(plan.Steps);
         var conditions = plan.SaltGrains == 0 ? "无盐" : $"盐{plan.SaltGrains}粒";
         if (plan.UsesVortex) conditions += " · 漩涡";
         var start = StartKey(snap);

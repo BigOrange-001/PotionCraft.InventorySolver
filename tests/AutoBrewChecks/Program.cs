@@ -14,6 +14,7 @@ using PotionCraftInventorySolver.Replay;
 // Synthetic checkpoint fixtures only. No game process, save or Unity assemblies.
 var passed = 0;
 RecipeStorageChecks.Run(Check);
+PricingChecks.Run(Check);
 WorkbenchChecks.Run(Check);
 var infiltration = ReplayPreset.Catalog().Single(p => p.Title == "5效地牢潜入药剂");
 Check(infiltration.Slots.Length == 5 && infiltration.IngredientCount == 15, "five-effect saved row");
@@ -40,13 +41,13 @@ void Reject(Action action, string name)
 InventoryEntry Item(string id, int n) => new(id, id, "", n, true);
 BrewSnapshot Pot(int flowers = 0, int roots = 0, string touching = "", int tier = 0,
     string mortar = "", string[]? effects = null, float x = 0, float tail = 0, bool vortex = false,
-    int crystals = 0, int pending = 0)
+    int crystals = 0, int pending = 0, float angle = 0, float y = 0)
 {
     var used = new List<InventoryEntry>();
     if (flowers > 0) used.Add(Item("Waterbloom", flowers));
     if (roots > 0) used.Add(Item("Terraria", roots));
     if (crystals > 0) used.Add(Item("Crystal", crystals));
-    return new BrewSnapshot(new Point2(x, 0), 0, 1, 0, 0, touching, tier, mortar, 0, used,
+    return new BrewSnapshot(new Point2(x, y), angle, 1, 0, 0, touching, tier, mortar, 0, used,
         effects ?? Array.Empty<string>(), new BrewMotion(tail, inVortex: vortex, pendingCrystals: pending,
             crystalTail: pending > 0 ? tail : 0));
 }
@@ -76,8 +77,35 @@ Check(plan.IngredientCount == 7 && plan.Steps.Count == 9, "steps vs ingredients"
 Reject(() => guard.Check(Pot(1,2), 2, true), "extra consecutive root");
 Reject(() => guard.Check(Pot(1,1), 3, false), "missing root");
 Reject(() => guard.Check(Pot(mortar: "Waterbloom"), 0, true), "occupied mortar");
-Reject(() => guard.Check(Pot(1, x: .1f), 1, true), "position drift");
-Reject(() => guard.Check(Pot(1, tail: .2f), 1, true), "tail drift");
+var driftLog = new List<string>();
+foreach (var off in new[] { Pot(1, x: .1f), Pot(1, tail: .2f), Pot(1, angle: 2) })
+{
+    driftLog.Clear();
+    guard.Check(off, 1, false, driftLog.Add);
+    guard.Check(off, 1, true, driftLog.Add);
+    Check(driftLog.Count == 1 && driftLog[0].Contains("continuing=2"), "log drift once and proceed");
+}
+Reject(() => guard.Check(Pot(1, x:float.NaN), 1, true), "invalid position");
+Reject(() => guard.Check(Pot(1, tail:float.PositiveInfinity), 1, true), "invalid tail");
+Reject(() => guard.Check(Pot(1, angle:float.NaN), 1, true), "invalid angle");
+Reject(() => guard.Check(Pot(2, x:.1f), 1, false), "drift never masks a duplicate debit");
+
+// Oil five-effect incident: after the fourth collection a swamp stroke
+// settled off its marker. The expected stop here is deliberately synthetic.
+var fourEffects = new[] { "AntiMagic", "FireProtection", "AcidProtection", "LightningProtection" };
+var beforeStroke = Pot(effects:fourEffects, x:4.4939f, y:-26.9415f, tail:12.3326721f);
+var afterStroke = Pot(effects:fourEffects, x:9.1065f, y:-28.4361f, tail:6.519862f);
+var throughSwamp = new RecipeStep("", "", 0, "", new Point2(9.15f, -28.4361f), RecipeAction.Stir,
+    travelDistance:5.81281f, stirToEnd:false, expectedRemainingPathLength:6.519862f);
+var oilPlan = new RecipePlan(1, "Oil/FrostProtection", new[] { throughSwamp, pour, Collect("FrostProtection") }, "", 1);
+var oilGuard = new AutoBrewGuard(oilPlan, beforeStroke, 0, isCompound:true);
+driftLog.Clear();
+oilGuard.Check(afterStroke, 1, false, driftLog.Add);
+oilGuard.Check(afterStroke, 1, true, driftLog.Add);
+Check(driftLog.Single().Contains("action=Stir") && driftLog[0].Contains("positionError="), "swamp stroke drift is advisory");
+oilGuard.Check(Pot(touching:"FrostProtection", tier:1, effects:fourEffects), 2, true);
+oilGuard.Check(Pot(effects:fourEffects.Append("FrostProtection").ToArray()), 3, false);
+Reject(() => oilGuard.Check(afterStroke, 2, true), "do not heat with no live contact after drift");
 Reject(() => guard.Check(Pot(4,3,"WildGrowth",2), 8, true), "lower tier");
 Reject(() => guard.Check(Pot(4,3,"Healing",3), 8, true), "wrong effect");
 Reject(() => guard.Check(Pot(4,3,"WildGrowth",3,vortex:true), 8, true), "vortex at collection");
@@ -261,7 +289,12 @@ var landed = Pot(crystals:1, x:3, touching:"Healing", tier:3);
 RecipePlan Route(params RecipeStep[] steps) => new(1, "", steps.Append(Collect("Healing")), "");
 var immediate = new AutoBrewGuard(Route(crystal), Pot(), 0);
 immediate.Check(landed,1,true);
-Reject(() => immediate.Check(Pot(crystals:1,x:2,touching:"Healing",tier:3),1,true), "wrong exit despite tier");
+driftLog.Clear();
+var offExit = Pot(crystals:1,x:2,touching:"Healing",tier:3);
+immediate.Check(offExit,1,false,driftLog.Add);
+immediate.Check(offExit,1,true);
+Check(driftLog.Count == 1, "actual effect and tier at a shifted crystal exit");
+Reject(() => immediate.Check(Pot(crystals:1,x:2),1,true), "crystal drift does not waive live contact");
 Reject(() => immediate.Check(armed,1,false), "crystal not fired");
 var queued = new AutoBrewGuard(Route(queue, jump), Pot(), 0);
 queued.Check(armed,1,true);
@@ -300,6 +333,10 @@ Check(ProbeInput.StirTail(mixed,true,null,3) == 6, "stop before queued crystal a
 Check(ProbeInput.StirTail(mixed,false,7,2) == 7, "partial stir before crystal");
 Reject(() => ProbeInput.StirTail(mixed,false,5,4), "partial stir past crystal");
 Check(ProbeInput.StirTail(new BrewMotion(3),true,null,3) == 0, "ordinary stir to end");
+Check(ProbeInput.StirTail(new BrewMotion(3),false,null,3.1f,allowDrift:true) == 0, "use remaining ordinary curve");
+Check(ProbeInput.StirTail(new BrewMotion(3),false,3.1f,1,allowDrift:true) == 2, "unreachable stop uses measured stroke");
+Reject(() => ProbeInput.StirTail(new BrewMotion(3),false,null,3.1f), "diagnostic probe stays strict");
+Reject(() => ProbeInput.StirTail(mixed,false,5,4,allowDrift:true), "drift cannot consume a queued crystal");
 Check(ProbeInput.StirInput(.002f,0,1,.02f,1) * .02f > .001f, "native trigger threshold");
 var budgetBefore = passed;
 var commands = new SolverActionState(true, false, false, false, false, false);
@@ -416,7 +453,10 @@ var liveTail = new Polyline(new Point2[] { default, new(.64f, 0), new(.6403f, 0)
 var liveRequest = new SearchRequest(world, State(drifted,0,0), east, .002f, liveTail, true, false, "live", allowVortex:true);
 Check(driftGuard.NeedsVortexRecovery(drifted, 2) && !driftGuard.NeedsVortexRecovery(drifted, 1) &&
     !driftGuard.NeedsVortexRecovery(Pot(1,x:.5f,tail:.64f), 2), "recover only a displaced vortex boundary");
-Reject(() => driftGuard.Check(drifted, 2, false), "prior stop cannot be silently accepted");
+driftLog.Clear();
+driftGuard.Check(drifted, 2, false, driftLog.Add);
+driftGuard.Check(drifted, 2, true);
+Check(driftLog.Single().Contains("continuing=3"), "continue original stroke when vortex repair is unavailable");
 var recovered = VortexRecovery.Recover(liveRequest, driftPlan, 2, 1f/240, default)!.Plan;
 Check(recovered.Steps.Count == 4 && recovered.Steps[0] == flower && recovered.IngredientCount == 1 &&
     recovered.Steps[1].ExpectedPosition!.Value.DistanceTo(drifted.Position) < .00001f &&

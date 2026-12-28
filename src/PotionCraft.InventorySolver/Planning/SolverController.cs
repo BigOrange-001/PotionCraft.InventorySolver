@@ -267,7 +267,7 @@ internal sealed partial class SolverController : IDisposable
             if (statsNow.GeometryMilliseconds > 0)
                 _log(FormattableString.Invariant($"[Geometry] ms={statsNow.GeometryMilliseconds:F2} solved={statsNow.GeometrySolved} timeout={statsNow.GeometryTimedOut} depth={statsNow.GeometryDepth} joins={statsNow.GeometryIntersections} replays={statsNow.GeometryReplays} frontOffers={statsNow.JoinOffers} frontHits={statsNow.JoinHits} bestRayGap={statsNow.BestRayGap:F2} maxStalled={statsNow.StagnantLayers} bounds={statsNow.BoundPrunes} envelopes={statsNow.EnvelopePrunes} vortexTargets={statsNow.VortexTargets} vortexVerified={statsNow.VortexArrivals} landings={statsNow.BeamLandings} repeats={statsNow.RepeatedLandings} skipped={statsNow.SkippedLandings}"));
             if (verified != null)
-                _log(FormattableString.Invariant($"[Search] approved tier={verified.Plan.PredictedTier} cost={verified.Plan.MaterialCost?.Added:F2} ingredients={verified.Plan.IngredientCount} minimumHealth={verified.Plan.MinimumHealth:F4}"));
+                _log(FormattableString.Invariant($"[Search] approved tier={verified.Plan.PredictedTier} cost={(verified.Plan.MaterialCost == null ? "?" : RecipePricing.Number(verified.Plan.MaterialCost.Added, panel.UseV3))} unit={(panel.UseV3 ? "V3" : "gold")} ingredients={verified.Plan.IngredientCount} minimumHealth={verified.Plan.MinimumHealth:F4}"));
         }
         var rejected = verified == null && result.Candidates.Count > 0;
         var status = verified != null ? PlanSummary.Status(verified.Plan) : result.Status;

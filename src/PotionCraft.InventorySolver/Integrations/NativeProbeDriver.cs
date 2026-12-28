@@ -266,8 +266,12 @@ internal sealed class NativeProbeDriver
                         break;
                     case RecipeAction.Pour:
                         _startRadius = Radius();
-                        if (s.TravelDistance > _startRadius + (_beforeAction != null ? s.PositionTolerance : .0001f))
+                        // Phase.Pour already clamps travel to the current radius. A smaller
+                        // radius after drift is fine for play, but still fails an exact probe.
+                        if (_beforeAction == null && s.TravelDistance > _startRadius + .0001f)
                             throw new InvalidOperationException("倒液量超出可执行距离");
+                        if (_beforeAction != null && s.TravelDistance > _startRadius + s.PositionTolerance)
+                            _log(FormattableString.Invariant($"[AutoBrew] limiting pour to origin step={index + 1} requested={s.TravelDistance:R} radius={_startRadius:R}"));
                         Enter(Phase.Pour);
                         break;
                     case RecipeAction.VortexArc:
@@ -598,7 +602,8 @@ internal sealed class NativeProbeDriver
         // any unused tail. Preserve explicit aim-based stops and probe anchors.
         var byDistance = _pulseHz != 0 || _beforeAction != null && !s.StirToEnd &&
             !s.AdaptiveStir && s.TravelDistance > 0 && s.TravelDistance < start - motion.CrystalTail;
-        _tail = ProbeInput.StirTail(motion, s.StirToEnd, byDistance ? null : s.ExpectedRemainingPathLength, s.TravelDistance);
+        _tail = ProbeInput.StirTail(motion, s.StirToEnd, byDistance ? null : s.ExpectedRemainingPathLength,
+            s.TravelDistance, allowDrift: _beforeAction != null);
         _log(FormattableString.Invariant($"[PhysicsStir] before={start:R} targetTail={_tail:R} plannedTravel={s.TravelDistance:R}"));
         Enter(Phase.Stir);
     }
@@ -627,7 +632,8 @@ internal sealed class NativeProbeDriver
             hints.Count == 1 ? hints[0].evenlySpacedPointsFixedPhysics?.points?.Length ?? 0 : 0,
             hints.Count == 1 && hints[0] is TeleportationFixedHint))
         {
-            if (_tail > 0) throw new InvalidOperationException("原版已无可搅路径，未保留计划余路");
+            if (_tail > 0 && _beforeAction == null)
+                throw new InvalidOperationException("原版已无可搅路径，未保留计划余路");
             if (queued > .001f) return;
             _log(FormattableString.Invariant($"[PhysicsEnd] hints={hints.Count} cachedTail={tail:R} queued={queued:R}"));
             Enter(Phase.Settling);

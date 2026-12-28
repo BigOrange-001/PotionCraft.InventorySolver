@@ -42,6 +42,7 @@ public sealed class InventoryEntry
     {
         Id = id; Name = name; Category = category; Count = count; IsIngredient = isIngredient;
         BasePrice = double.IsNaN(basePrice) || double.IsInfinity(basePrice) || basePrice < 0 ? 0 : basePrice;
+        GoldPrice = BasePrice;
         RarityWeight = Math.Max(1, Math.Min(1.25, double.IsNaN(rarityWeight) ? 1 : rarityWeight));
         PriceKnown = priceKnown && !double.IsNaN(basePrice) && !double.IsInfinity(basePrice) && basePrice >= 0;
     }
@@ -50,6 +51,12 @@ public sealed class InventoryEntry
     public string Category { get; }
     public int Count { get; }
     public bool IsIngredient { get; }
+    // Search prices may be reweighted. Keep the native value for portable recipe saves.
+    internal double GoldPrice { get; }
+    private InventoryEntry(InventoryEntry item, double price)
+        : this(item.Id, item.Name, item.Category, item.Count, item.IsIngredient, price, item.RarityWeight, item.PriceKnown)
+    { GoldPrice = item.GoldPrice; }
+    internal InventoryEntry WithPrice(double price) => price == BasePrice ? this : new InventoryEntry(this, price);
     public double BasePrice { get; }
     public double RarityWeight { get; }
     public bool PriceKnown { get; }

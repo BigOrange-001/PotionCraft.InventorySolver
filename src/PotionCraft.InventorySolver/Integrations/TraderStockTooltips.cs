@@ -18,14 +18,14 @@ internal sealed class TraderStockTooltips : IDisposable
     private Harmony? _harmony;
     private bool _installed, _attempted;
     private static TraderStockTooltips? _current;
-    private readonly Func<bool> _enabled;
+    private readonly Func<bool> _enabled, _useV3;
     private readonly Action<string> _warning;
     private PropertyInfo? _item, _panel;
     private FieldInfo[] _fields = Array.Empty<FieldInfo>();
     private string _lastWarning = "";
-    public TraderStockTooltips(Func<bool> enabled, Action<string> warning)
+    public TraderStockTooltips(Func<bool> enabled, Func<bool> useV3, Action<string> warning)
     {
-        _enabled = enabled; _warning = warning;
+        _enabled = enabled; _useV3 = useV3; _warning = warning;
     }
     public bool Install()
     {
@@ -68,12 +68,13 @@ internal sealed class TraderStockTooltips : IDisposable
                 .Select(c => InventoryPricing.Capture((InventoryItem)c.Component, c.Amount))
                 .Where(e => e.IsIngredient || e.Category == "Salt").ToArray();
             if (entries.Length == 0 || entries.Any(e => !e.PriceKnown)) return;
-            var cost = MaterialCostLedger.StandardTotal(entries) * Math.Max(1, amount);
+            var v3 = current._useV3();
+            var cost = entries.Sum(e => RecipePricing.UnitCost(e.Id, e.BasePrice, v3) * e.Count) * Math.Max(1, amount);
             var clone = new TooltipContent(); foreach (var field in current._fields) field.SetValue(clone, field.GetValue(__result));
             var ownField = current._fields.FirstOrDefault(f => f.FieldType == typeof(string) &&
                 (f.GetValue(clone) as string)?.Contains(MaterialCostText.Prefix) == true);
-            if (ownField != null) ownField.SetValue(clone, MaterialCostText.RefreshOwn(ownField.GetValue(clone) as string, cost));
-            else clone.description1 = MaterialCostText.RefreshOwn(clone.description1, cost);
+            if (ownField != null) ownField.SetValue(clone, MaterialCostText.RefreshOwn(ownField.GetValue(clone) as string, cost, v3));
+            else clone.description1 = MaterialCostText.RefreshOwn(clone.description1, cost, v3);
             __result = clone;
         }
         catch (Exception ex) { current.Warn("Potion cost tooltip skipped: " + ex.GetBaseException().Message); }
