@@ -111,6 +111,7 @@ public static partial class CompoundPlanner
         SearchRevision? revision, long expected, Frontier frontier,
         Action<SearchRequest, SearchCandidate>? firstSolution = null)
     {
+        long started = Stopwatch.GetTimestamp();
         var clock = Stopwatch.StartNew();
         var spec = request.Compound!;
         var state = request.Snapshot;
@@ -206,12 +207,14 @@ public static partial class CompoundPlanner
         var ranked = paths.OrderBy(Estimate).ToArray();
         var quickDeadline = Math.Min(.45, options.BudgetSeconds * .35);
         var opening = false;
-        bool Expired()
+        bool Interrupted()
         {
             token.ThrowIfCancellationRequested();
             revision?.Check(expected, token);
-            return memory.Full || Left() <= .008 || opening && clock.Elapsed.TotalSeconds >= quickDeadline;
+            return memory.Full;
         }
+        bool Expired() => Interrupted() || Left() <= .008 ||
+            opening && clock.Elapsed.TotalSeconds >= quickDeadline;
         // The waypoint beam and the whole-order search share the exact same
         // inventory, replay and safety gate. Only the caller publishes plans.
         bool Submit(RecipeStep[] all)
@@ -289,7 +292,7 @@ public static partial class CompoundPlanner
                 active.Exchange.Note(verified.Plan);
                 active.Refits.Note(verified.Plan);
             }
-            if (frontier.Tour is {} searches && fixedGoals.Length>=4)
+            if (frontier.Tour is {} searches && fixedGoals.Length>=2)
             {
                 int sequence=spec.OrderKey(all.Where(s=>s.Action==RecipeAction.Collect)
                     .Select(s=>spec.Find(s.IngredientId)));
@@ -328,8 +331,10 @@ public static partial class CompoundPlanner
             double Limit() => results.Count == 0 ? options.GoldLimit :
                 Math.Min(options.GoldLimit, results.Min(c => c.Plan.MaterialCost!.Added));
             var phase = clock.Elapsed.TotalSeconds;
-            expanded += tours.Run(paths, round, parallel, () => Expired() || clock.Elapsed.TotalSeconds >= until,
-                Limit, Submit, stats, Expired);
+            // A search wave has a tighter deadline than verification. Compare
+            // a single monotonic clock reading with the earliest cutoff.
+            var deadline=started+Math.Min(until,options.BudgetSeconds-.008)*Stopwatch.Frequency;
+            expanded += tours.Run(paths, round, parallel, Interrupted, Limit, Submit, stats, Expired, deadline);
             stats.ExploreSeconds = clock.Elapsed.TotalSeconds - phase;
             stats.ChainTotals = cache.Chains.Snapshot();
             cache.Race?.Report(stats);
@@ -474,7 +479,7 @@ public static partial class CompoundPlanner
             frontier.Cursor = (index + 1) % ranked.Length;
             if (results.Count >= 32 + round * 16) break;
         }
-        if (tour && fixedGoals.Length>=4)
+        if (tour && fixedGoals.Length>=2)
             frontier.Tour!.Selection.Report(spec,paths,stats);
         results.Sort(CandidateVerification.Compare);
         return results.Count == 0 ? Finish(SolverStatus.BudgetExhausted, "未找到完整多效方案，可继续扩大搜索。") :

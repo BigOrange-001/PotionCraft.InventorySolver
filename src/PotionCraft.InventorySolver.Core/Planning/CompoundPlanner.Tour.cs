@@ -202,11 +202,12 @@ public static partial class CompoundPlanner
             return lower;
         }
 
-        internal long Run(List<EffectGoal[]> paths, int round, ParallelOptions parallel, Func<bool> expired,
+        internal long Run(List<EffectGoal[]> paths, int round, ParallelOptions parallel, Func<bool> interrupted,
             Func<double> ceiling, Func<RecipeStep[],bool> submit, SearchDiagnostics stats,
-            Func<bool>? verificationExpired = null)
+            Func<bool>? verificationExpired = null, double deadline = double.PositiveInfinity)
         {
             if (_stock.Length == 0) return 0;
+            Func<bool> expired=()=>interrupted() || Stopwatch.GetTimestamp()>=deadline;
             var orders = paths.Select(order => {
                 var floor = Bounds(order, out var estimate);
                 return (order, floor, estimate);
@@ -238,7 +239,13 @@ public static partial class CompoundPlanner
             var reserve=prices!=null && paths[0].Length>=2 && _options.MemoryMiB>=512 &&
                 _options.BudgetSeconds>=1 && !_request.Compound!.Auto
                 ? _cache.LongPaths??=new LongChainBank() : null;
-            var race = longOrder && paths.Count > 1 && prices != null
+            // A short order can also have an expensive shared approach. Once the
+            // early cold search has run, let verified arrivals compete for the
+            // remaining budget while keeping independent whole-tour workers.
+            bool relay = !longOrder && paths[0].Length>=2 && paths.Count>1 &&
+                !_request.Compound!.Auto && _options.BudgetSeconds>=1.5 &&
+                _options.MemoryMiB>=512 && lanes>=3 && round>=2;
+            var race = (longOrder || relay) && paths.Count > 1 && prices != null
                 ? _cache.Race??=new Competition() : null;
             if (race!=null)
             {
@@ -275,9 +282,9 @@ public static partial class CompoundPlanner
                 // pursue the cheapest predicted complete tours, including unspent path.
                 // Mixed-grade estimates have particularly uneven runtimes.
                 // Leave work for lanes whose first order finishes quickly.
-                bool refill=race==null && lanes>=3 && _options.BudgetSeconds>=1.5 &&
+                bool refill=(race==null || relay) && lanes>=3 && _options.BudgetSeconds>=1.5 &&
                     _options.MemoryMiB>=512 && paths[0].Length>=2;
-                int jobs = race == null ? (refill ? 4*lanes : lanes) :
+                int jobs = refill ? 4*lanes : race == null ? lanes :
                     Math.Max(lanes, Math.Min(orders.Length, lanes * 3));
                 var selection=_cache.Selection;
                 var active=selection.Choose(this,paths);
@@ -295,7 +302,7 @@ public static partial class CompoundPlanner
                     ranked.OrderBy(o=>race.Attempts.GetValueOrDefault(OrderKey(o.order))).Take(independent))
                     .Concat(ranked).Distinct().Take(jobs).ToArray();
                 var departures = race == null ? Array.Empty<Checkpoint>()
-                    : Departures(active, race, limit, jobs / 2, focus);
+                    : Departures(active, race, limit, jobs / (relay ? 4 : 2), focus);
                 // Do not wait for all permutations before attempting to
                 // finish a promising branch. Preserve the independent quota.
                 var trials = focus ? _cache.Starts.Take(this, Math.Min(departures.Length,lanes / 2 + 1),
@@ -328,8 +335,9 @@ public static partial class CompoundPlanner
                 var concurrency = new ParallelOptions { MaxDegreeOfParallelism = lanes, CancellationToken = _token };
                 // Seal one generation periodically. Fast workers take more orders while
                 // difficult ones yield their screened handoffs to the next generation.
-                var wave = race == null && !refill ? null : Stopwatch.StartNew();
-                bool WaveDone() => expired() || wave != null && wave.Elapsed.TotalSeconds >= seconds;
+                var waveEnd = race == null && !refill ? deadline :
+                    Math.Min(deadline,Stopwatch.GetTimestamp()+seconds*Stopwatch.Frequency);
+                bool WaveDone() => interrupted() || Stopwatch.GetTimestamp()>=waveEnd;
                 Parallel.For(0, workers.Length+edits.Length+exchanges.Length+tune.Length, concurrency, lane =>
                 {
                     if (WaveDone()) return;
@@ -403,18 +411,25 @@ public static partial class CompoundPlanner
                         // Give new and productive branches complete attempts.
                         // A persistent queue belongs to exactly one transition;
                         // never replay it under the goal of another transition.
-                        bool full=trial.FromBottle || start.Next+1<start.Order.Length &&
+                        bool full=trial.Resumptions>0 || trial.FromBottle || start.Next+1<start.Order.Length &&
                             (trial.Visits+batch+slot/2)%3!=1;
                         bool queued=trial.UseQueue && !full;
                         double budget=full ? Math.Min(_options.GoldLimit,limit*1.12) : limit;
                         var probe = workers[slot] = new LegSearch(this, WaveDone, 2+seed%3, seed,
-                            budget, seed%2==0, seed%5!=0 && _ordinary.Length>0,
-                            continuation:true, corridor:queued || seed%4!=1)
+                            budget, seed%2==0, (trial.Detour || seed%5!=0) && _ordinary.Length>0,
+                            continuation:true, corridor:queued || seed%4!=1,
+                            finishFirst:full && start.Order.Length>=3 && (seed%4!=0 || trial.Resumptions>0))
                             { Trial=trial, Rollout=full, Frontier=queued ? trial.Pending : null };
-                        var path=trial.FromBottle && trial.Visits>0
+                        var path=trial.FromBottle && trial.Visits>0 && (!trial.Detour || trial.Visits%3==0)
                             ? ContinuationOrder(new Checkpoint(start.State,start.Order,start.Next,start.Score)
                                 {Visits=2},paths) : start.Order;
                         hits[slot] = probe.Follow(path, Bounds(path, out _), start, !full);
+                        if (full && hits[slot].Count==0 && WaveDone() && probe.LastPurchase is {} p &&
+                            p.Collected<path.Length && p.Count>start.State.Count)
+                        {
+                            double quote=Estimate(path,p,p.Collected)-WeakBranches.Penalty(p);
+                            probe.Interrupted=new Checkpoint(p,path,p.Collected,quote);
+                        }
                         Interlocked.Increment(ref counts[probe.Reached]);
                         Interlocked.Add(ref expanded, probe.Expanded);
                         Interlocked.Increment(ref used);
@@ -423,25 +438,28 @@ public static partial class CompoundPlanner
                     var from = slot % 2 == 0 && slot/2 < departures.Length ? departures[slot/2] : null;
                     int index = slot - Math.Min((slot+1)/2, departures.Length);
                     bool ordered = from == null && index < independent;
-                    var job = race == null ? ranked[ticket % ranked.Length] :
+                    // Retain some end-to-end attempts with the independent seed
+                    // schedule. A cached prefix is only one way into the next leg.
+                    bool fresh=relay && !ordered && from==null && (slot+batch)%3!=0;
+                    var job = race == null || fresh ? ranked[ticket % ranked.Length] :
                         from == null ? field[index % field.Length] : (order:from.Order, floor:Bounds(from.Order, out _), estimate:from.Score);
                     // Vary stock, heuristic and seed independently across waves.
-                    int phase = race == null ? round + ticket - slot : round + batch;
+                    int phase = race == null || fresh ? round + ticket - slot : round + batch;
                     if (focus && from != null) phase += slot/7;
                     bool scout = !ordered && from == null && longOrder && (slot + phase) % 2 == 0;
                     bool corridor = prices != null && (slot + phase) % 3 == 1;
-                    bool ordinary = _ordinary.Length > 0 && (race == null
+                    bool ordinary = _ordinary.Length > 0 && (race == null || fresh
                         ? (ticket + round) % 3 == 0 : (slot / 3 + phase) % 2 == 0);
-                    bool frugal = race == null ? round % 3 == 1 : (slot + phase) % 4 == 1;
+                    bool frugal = race == null || fresh ? round % 3 == 1 : (slot + phase) % 4 == 1;
                     if (refill && slot>=lanes)
                     {
                         ordinary=_ordinary.Length>0 && (ticket/2+round)%3!=1;
                         frugal=(ticket+round)%4==1;
                         corridor=prices!=null && (ticket/3+batch)%2==1;
                     }
-                    int pass = race == null ? round % 4 + ticket / orders.Length : (phase + slot / 2) % 4;
+                    int pass = race == null || fresh ? round % 4 + ticket / orders.Length : (phase + slot / 2) % 4;
                     if (refill && slot>=lanes) pass=(round+slot/2+batch)%5;
-                    int variant = race == null ? ticket + 13 * round : ticket + 17 * round + 7 * batch;
+                    int variant = race == null || fresh ? ticket + 13 * round : ticket + 17 * round + 7 * batch;
                     if (focus && from != null) variant += slot/7;
                     // Explore a new permutation without another order's incumbent cap.
                     int key = ordered ? OrderKey(job.order) : 0;
@@ -505,6 +523,8 @@ public static partial class CompoundPlanner
                         if (trial.Visits++ == 0) ++stats.FreshTrials;
                         else ++stats.ReturnTrials;
                         _cache.Starts.NoteWork(trial,worker.Expanded);
+                        if (worker.Interrupted is {} paused)
+                            _cache.Starts.Suspend(this,trial,paused);
                     }
                     stats.DeferredBatches+=worker.DeferredBatches;
                     stats.DeferredScreens+=worker.DeferredScreens;
@@ -780,12 +800,15 @@ public static partial class CompoundPlanner
             private readonly Point2 _home;
             internal long Expanded;
             internal Trial? Trial;
+            internal Stop? LastPurchase;
+            internal Checkpoint? Interrupted;
             internal int OrderedKey, Reached, ScheduledOrder;
             internal bool Practice, Rollout;
+            private readonly bool _finishFirst;
             internal int DeferredBatches, DeferredScreens;
             internal readonly List<((int, int), Stop)> Saved = new();
 
-            internal LegSearch(EffectTour tour, Func<bool> expired, int pass, int seed, double limit, bool frugal, bool ordinary, bool continuation = false, bool scout = false, bool bridge = false, bool corridor = false)
+            internal LegSearch(EffectTour tour, Func<bool> expired, int pass, int seed, double limit, bool frugal, bool ordinary, bool continuation = false, bool scout = false, bool bridge = false, bool corridor = false, bool finishFirst=false)
             {
                 _tour = tour; _expired = expired; _seed = seed;
                 Ordinary = ordinary;
@@ -817,6 +840,8 @@ public static partial class CompoundPlanner
                     _weight = 2.15 + .45 * (seed % 5);
                     _width = Math.Min(24, 10 + seed % 13);
                 }
+                _finishFirst=finishFirst;
+                if (finishFirst) _width=Math.Min(_width,7+seed%5);
                 _sim = new BrewingSimulator(_world.Map, _world.Physics, tour._token, tour._request.AllowVortex,
                     _world.SpatialIndex, false);
             }
@@ -1748,7 +1773,11 @@ public static partial class CompoundPlanner
                     steps=24+_seed%15;
                 }
                 int first = -1;
-                int stretch=Trial!=null ? 6 : _continuation ? 2+_seed%3 : _scout ? 0 : _seed%2;
+                // A rollout has to pay for every subsequent approach in
+                // this same slice. Once there is a feasible continuation,
+                // reserve deep alternatives for the dedicated leg workers.
+                int stretch=_finishFirst ? (next==null ? 2 : _seed%2) :
+                    Trial!=null ? 6 : _continuation ? 2+_seed%3 : _scout ? 0 : _seed%2;
                 int startFits=RimFits;
                 for (int depth = 0; depth < steps && (fringe.Count!=0 || carry is { Count: > 0 } ||
                     Frontier is { Empty:false }); depth++)
@@ -1773,7 +1802,8 @@ public static partial class CompoundPlanner
                     }
                     if (first>=0 && depth>first+stretch)
                     {
-                        if (next != null || prices == null || Frontier!=null) break;
+                        if (next != null || prices == null || Frontier!=null ||
+                            _finishFirst && bestHit<=_limit/1.12) break;
                         // Continue the last leg while a cheaper complete tour is possible.
                         if (carry is not { Count: > 0 } &&
                             fringe.All(s => s.Cost + _tour._stock[0].Item.BasePrice >= bestHit)) break;
@@ -1799,6 +1829,8 @@ public static partial class CompoundPlanner
                         }
                     }
                     var ranked=fringe.OrderBy(Rank);
+                    bool remember=Rollout && Trial is { Resumptions:<4 } && Trial.Start.Order.Length>=3 &&
+                        _tour._options.MemoryMiB>=512;
                     if (carry!=null && (hits.Count==0 || depth==first))
                         ExpandCourse(ranked.FirstOrDefault(),_seed+depth,arrivals);
                     foreach (var p in follow==null ? ranked : Prioritize(ranked,follow))
@@ -1806,6 +1838,11 @@ public static partial class CompoundPlanner
                         // steps bounds this leg. Count is cumulative across
                         // all legs and is limited only by the whole-pot cap.
                         if (p.Count >= _tour._options.MaxIngredients) continue;
+                        if (remember && p.Count>Trial!.Start.State.Count && p.Health>_reserve)
+                        {
+                            LastPurchase=p;
+                            remember=false;
+                        }
                         p.Trace?.Mark(Stage.Visited);
                         if (!chosen.Add(StateCell(p.At,Frontier==null ? .55f : 2.4f,p.Angle)))
                         { p.Trace?.Mark(Stage.SameCell); continue; }

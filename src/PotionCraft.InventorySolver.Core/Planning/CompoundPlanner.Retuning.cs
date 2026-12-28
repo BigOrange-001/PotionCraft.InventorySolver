@@ -11,6 +11,61 @@ public static partial class CompoundPlanner
 {
     internal sealed partial class EffectTour
     {
+        // Parameterize a partial whirl by its swept angle. Keeping the old
+        // entry point fixed overconstrains all the grinds leading up to the
+        // whirl. Conversely a full teleport is a reset, so its old model
+        // continues to apply. Unsupported spirals keep the fixed-entry fit.
+        internal sealed class ArcControl
+        {
+            internal readonly VortexDefinition Gate;
+            internal readonly float Theta;
+            private readonly Point2 _correction;
+            private readonly float _pitch;
+            private readonly VortexSettings _settings;
+
+            private ArcControl(VortexSettings settings,VortexDefinition gate,float theta,Point2 correction)
+            {
+                _settings=settings;
+                Gate=gate;
+                Theta=theta;
+                _correction=correction;
+                _pitch=settings.SpiralStep/(2*MathF.PI);
+            }
+
+            internal static ArcControl? From(VortexSettings settings,VortexDefinition gate,Point2 start,
+                Point2 finish,float distance)
+            {
+                if (settings.SpiralThetaPower!=1 || !(settings.SpiralStep>.001f) || distance<.08f)
+                    return null;
+                float radius=start.DistanceTo(gate.EntryCenter);
+                float lo=0,hi=(radius-.14f)*(2*MathF.PI/settings.SpiralStep);
+                if (hi<=0) return null;
+                // Invert the actual arc length instead of taking the angle
+                // between endpoints. A single step can exceed a full turn.
+                for (int i=0;i<19;i++)
+                {
+                    float at=.5f*(lo+hi);
+                    if (ReachabilitySearch.PredictArc(settings,start,gate,at,out _,out float d) && d>distance)
+                        hi=at;
+                    else lo=at;
+                }
+                if (!ReachabilitySearch.PredictArc(settings,start,gate,hi,out var point,out float length) ||
+                    Math.Abs(length-distance)>.004f || point.DistanceTo(finish)>.05f) return null;
+                return new ArcControl(settings,gate,hi,finish-point);
+            }
+
+            internal Point2 Advance(Point2 at,float theta,out float distance,out float deficit)
+            {
+                float radius=at.DistanceTo(Gate.EntryCenter);
+                float sweep=Math.Min(theta,Math.Max(0,(radius-.135f)/_pitch));
+                deficit=Math.Max(0,.135f+theta*_pitch-radius);
+                if (ReachabilitySearch.PredictArc(_settings,at,Gate,sweep,out var point,out distance))
+                    return point+_correction;
+                distance=0;
+                return at;
+            }
+        }
+
         // Store stirring cuts in the coordinates of the ingredient being
         // consumed, not as a distance from the last pickup. A replacement
         // changes the distance on all earlier parts of a queued stroke.
@@ -22,6 +77,7 @@ public static partial class CompoundPlanner
             internal readonly float[] Length, Cut;
             internal readonly EffectGoal?[] Goals;
             internal readonly VortexDefinition?[] Gates;
+            internal readonly ArcControl?[] Arcs;
             internal readonly List<int> Buys=new();
             internal readonly double Price;
             private StrokeProgram(Stop[] path)
@@ -34,6 +90,7 @@ public static partial class CompoundPlanner
                 Cut=new float[path.Length];
                 Goals=new EffectGoal?[path.Length];
                 Gates=new VortexDefinition?[path.Length];
+                Arcs=new ArcControl?[path.Length];
             }
 
             internal static StrokeProgram? Read(EffectTour tour,Stop[] path)
@@ -54,6 +111,10 @@ public static partial class CompoundPlanner
                         if ((p.Gates[i]=Array.Find(tour._gates,v=>"vortex:"+v.Id==s.IngredientId))==null)
                             return null;
                     }
+                    if (s.Action==RecipeAction.VortexArc &&
+                        Array.Find(tour._gates,v=>"vortex:"+v.Id==s.IngredientId) is {} portal)
+                        p.Arcs[i]=ArcControl.From(tour._world.Physics.Vortex,portal,
+                            path[i-1].At,path[i].At,s.TravelDistance);
                     if (s.Action==RecipeAction.Salt && s.IngredientId!=tour._world.Salts.SunId &&
                         s.IngredientId!=tour._world.Salts.MoonId) return null;
                     if (s.Action==RecipeAction.Teleport || s.AdaptiveStir) return null;
@@ -111,12 +172,14 @@ public static partial class CompoundPlanner
             internal sealed class Edit
             {
                 internal readonly StrokeProgram Program;
-                internal readonly int Index, Remove, Salt;
+                internal readonly int Index, Remove, Salt, Omit;
+                internal readonly Material? Second;
+                internal readonly float SecondGrind;
                 internal readonly Material? Substitute;
                 internal readonly float Grind;
                 internal readonly double Cost, Merit;
                 internal Edit(StrokeProgram program,int index,Material? herb,float grind,double price,
-                    double merit,int remove=0,int salt=0)
+                    double merit,int remove=0,int salt=0,Material? second=null,float secondGrind=0,int omit=0)
                 {
                     Program=program;
                     Index=index;
@@ -125,6 +188,9 @@ public static partial class CompoundPlanner
                     Cost=price;
                     Merit=merit;
                     Remove=remove;
+                    Second=second;
+                    SecondGrind=secondGrind;
+                    Omit=omit;
                     Salt=salt;
                 }
             }
@@ -133,6 +199,67 @@ public static partial class CompoundPlanner
             private readonly List<StrokeProgram> _plans=new();
             private readonly HashSet<int> _seen=new();
             private int _round;
+            // A pair of inexpensive curves can cover an interval for which
+            // no single replacement has enough reach. Query the existing
+            // displacement index, then fit both grinds together in the full
+            // sequence. The old turns, pours and paid cuts remain variables.
+            private PairIndex? _localPairs;
+            private void Trade(EffectTour tour,StrokeProgram program,int pos,int mark,Func<bool> expired)
+            {
+                var buys=program.Buys;
+                if (pos+1>=buys.Count || tour._ordinary.Length==0 || tour._options.MemoryMiB<512) return;
+                var pairs=tour._cache.Pairs ?? (_localPairs??=PairIndex.Build(tour._ordinary.Take(22).ToArray(),expired));
+                if (pairs==null || expired()) return;
+                int first=buys[pos];
+                var route=program.Path;
+                Point2 Tip(int i)=>program.Items[i]!.Profile.AtGrind(route[i].Step!.GrindFraction).End;
+                var start=Tip(first);
+                var delta=start;
+                double paid=program.Items[first]!.Item.BasePrice;
+                for (int k=1;k<=2 && pos+k<buys.Count;k++)
+                {
+                    int last=buys[pos+k];
+                    if (last-first>8 || expired()) break;
+                    // Collection preserves the path. A pair can straddle it,
+                    // provided the joint fit still reaches the pickup. Do not
+                    // add displacements across a jump or a spiral.
+                    for (int i=buys[pos+k-1]+1;i<last;i++)
+                        if (route[i].Step!.Action is RecipeAction.Vortex or RecipeAction.VortexArc or
+                            RecipeAction.VortexPulse or RecipeAction.Teleport || route[i].Step!.IsTeleportation) return;
+                    delta+=Tip(last);
+                    paid+=program.Items[last]!.Item.BasePrice;
+                    if (paid<=2*tour._ordinary[0].Item.BasePrice+.001) continue;
+                    int x=(int)Math.Round(delta.X),y=(int)Math.Round(delta.Y);
+                    var candidates=new List<Edit>();
+                    for (int u=x-2;u<=x+2;u++)
+                    for (int v=y-2;v<=y+2;v++)
+                    {
+                        if (!pairs.Buckets.TryGetValue((u,v),out var bucket)) continue;
+                        foreach (var pair in bucket)
+                        {
+                            if (pair.Price>=paid-.001) break;
+                            if (k==1 && (pair.A.Item.Id==program.Items[first]!.Item.Id ||
+                                pair.B.Item.Id==program.Items[last]!.Item.Id)) continue;
+                            double residual=pair.Delta.DistanceTo(delta);
+                            double gain=paid-pair.Price;
+                            if (residual>1.5+Math.Min(1.4,.17*gain)) continue;
+                            double shift=pair.U.Path.End.DistanceTo(start);
+                            double score=5.8+.53*Math.Min(gain,12)-1.38*residual-.26*shift-.35*(k-1);
+                            if (score<2.2) continue;
+                            candidates.Add(new Edit(program,first,pair.A,pair.U.Grind,program.Price-gain,score,
+                                remove:last,second:pair.B,secondGrind:pair.V.Grind,omit:k==1 ? 0 : buys[pos+1]));
+                        }
+                    }
+                    int keep=0;
+                    foreach (var bid in candidates.OrderByDescending(q=>q.Merit))
+                    {
+                        if (!_seen.Add(HashCode.Combine(mark,last,bid.Substitute!.Item.Id,bid.Second!.Item.Id))) continue;
+                        _jobs.Add(bid);
+                        if (++keep==4) break;
+                    }
+                }
+            }
+
             internal void Add(EffectTour tour,Stop[] route,Func<bool> expired)
             {
                 if (expired() || StrokeProgram.Read(tour,route) is not {} program) return;
@@ -167,6 +294,8 @@ public static partial class CompoundPlanner
                     }
                     if (program.Items[i] is not {} old || s.IsTeleportation) continue;
                     int pos=buys.IndexOf(i);
+                    if (pos>=0) Trade(tour,program,pos,mark,expired);
+                    if (expired()) return;
                     var end=old.Profile.AtGrind(s.GrindFraction).End;
                     if (_seen.Add(HashCode.Combine(mark,0)))
                         _jobs.Add(new Edit(program,i,null,0,total-paid,
@@ -273,7 +402,8 @@ public static partial class CompoundPlanner
                 _world=tour._world;
                 _items=(Material?[])_program.Items.Clone();
                 _items[edit.Index]=edit.Substitute;
-                if (edit.Remove>0) _items[edit.Remove]=null;
+                if (edit.Remove>0) _items[edit.Remove]=edit.Second;
+                if (edit.Omit>0) _items[edit.Omit]=null;
                 int n=_path.Length;
                 _x=new float[4*n];
                 _low=new float[4*n];
@@ -296,7 +426,8 @@ public static partial class CompoundPlanner
                     bool involved=local<=13 || _program.Until[i]==edit.Index;
                     if (_items[i] is {} m)
                     {
-                        float d=i==edit.Index ? m.Profile.PrefixAt(edit.Grind).Length : _program.Length[i];
+                        float d=i==edit.Index ? m.Profile.PrefixAt(edit.Grind).Length :
+                            i==edit.Remove ? m.Profile.PrefixAt(edit.SecondGrind).Length : _program.Length[i];
                         Set(4*i,d,m.Profile.PrefixAt(0).Length,m.Profile.Full.Length,involved && !s.IsTeleportation);
                     }
                     int end=_program.Until[i];
@@ -305,6 +436,8 @@ public static partial class CompoundPlanner
                     float radius=_path[i-1].At.DistanceTo(tour._home);
                     if (s.Action==RecipeAction.Pour)
                         Set(4*i+2,s.TravelDistance,0,radius+8,involved);
+                    if (involved && _program.Arcs[i] is {} arc)
+                        Set(4*i+2,arc.Theta,.02f,arc.Theta+3.5f,true);
                     if (local<=5 && radius>.25f && (s.Action==RecipeAction.Ingredient ||
                         s.Action==RecipeAction.Collect || s.Action==RecipeAction.Stir) &&
                         _path[i-1].Step?.Action!=RecipeAction.Pour)
@@ -408,7 +541,7 @@ public static partial class CompoundPlanner
                         _orient[i]=rotation;
                         if (output!=null && _items[i] is {} herb)
                         {
-                            float grind=i!=_edit.Index && Math.Abs(_x[4*i]-_program.Length[i])<.00001f
+                            float grind=i!=_edit.Index && i!=_edit.Remove && Math.Abs(_x[4*i]-_program.Length[i])<.00001f
                                 ? s.GrindFraction : herb.Profile.GrindAtArc(_x[4*i]);
                             output.Add(new RecipeStep(herb.Item.Id,herb.Item.Name,grind,
                                 "加入材料，暂不搅拌",at,expectedAngle:angle,queueOnly:true));
@@ -481,6 +614,19 @@ public static partial class CompoundPlanner
                     {
                         Contact(dst,goal,at,angle,_path[i]);
                         output?.Add(s);
+                    }
+                    else if (_program.Arcs[i] is {} arc && _high[4*i+2]>0)
+                    {
+                        var gateIn=arc.Gate;
+                        var delta=at+_world.Physics.Offset.Rotate(angle)-gateIn.ColliderCenter;
+                        float radius=gateIn.ColliderRadius+_world.Physics.Radius-.09f;
+                        Error(dst,delta,Math.Max(0,1-radius/Math.Max(.001f,delta.Length)));
+                        at=arc.Advance(at,_x[4*i+2],out float travel,out float deficit);
+                        Residual(dst,deficit);
+                        Residual(dst,Math.Max(0,.06f-travel));
+                        if (output!=null && travel>.04f)
+                            output.Add(new RecipeStep(s.IngredientId,s.Name,0,s.Instruction,at,
+                                RecipeAction.VortexArc,angle,travel));
                     }
                     else if (s.Action is RecipeAction.VortexArc or RecipeAction.VortexPulse)
                     {

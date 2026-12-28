@@ -916,6 +916,21 @@ static SearchRequest Make(IngredientDefinition[] items, Point2 goal, int stock =
         new Polyline(new Point2[]{default,new Point2(2,0)-c}));
     Check(ReachabilitySearch.PredictArc(VortexSettings.Default,new(8,0),v,1.087f,
         out var arcEnd,out _),"interior spiral");
+    var start=new Point2(8,0);
+    Check(ReachabilitySearch.PredictArc(VortexSettings.Default,start,v,6.7f,out var farEnd,out float distance),
+        "spiral can exceed one full turn");
+    var control=CompoundPlanner.EffectTour.ArcControl.From(VortexSettings.Default,v,start,farEnd,distance);
+    Check(control!=null && Math.Abs(control.Theta-6.7f)<.0001f,
+        "invert swept length without folding full turns");
+    var shifted=start+new Point2(.12f,.08f);
+    var predicted=control!.Advance(shifted,1.087f,out float paid,out float deficit);
+    Check(ReachabilitySearch.PredictArc(VortexSettings.Default,shifted,v,1.087f,out var correct,out float arc) &&
+        predicted.DistanceTo(correct)<.0001f && Math.Abs(paid-arc)<.0001f && deficit==0,
+        "changing entry changes both the length and the end of a vortex arc");
+    Check(CompoundPlanner.EffectTour.ArcControl.From(new VortexSettings(spiralThetaPower:2),v,
+        start,farEnd,distance)==null && CompoundPlanner.EffectTour.ArcControl.From(
+        VortexSettings.Default,v,start,start,distance)==null,
+        "unknown spirals and inconsistent endpoints retain fixed-entry fitting");
     var aim=arcEnd-arcEnd*(.32f/arcEnd.Length)+new Point2(15,4);
     var req=Make(new[]{a,b},aim,portals:new[]{v});
     var held=new IngredientUsage(new Dictionary<string,int>(),new[]{a.Id,b.Id});
@@ -2029,6 +2044,31 @@ Check(Probe(Make(new[]{east}, new(10,0), portals:new[]{portal}), 1)?.Plan.UsesVo
     Check(answer.Candidates.Any(c=>c.Plan.IngredientCount==1 &&
         c.Plan.Steps.Count(s=>s.Action==RecipeAction.Vortex)==2 && RecipeReplay.Run(chain,c.Plan).Success),
         "one paid stroke traverses two portals and stops mid-suffix");
+}
+{
+    // A Stay belongs to one collider, even in a cluster. Once one
+    // shape registers its kind, other kinds and hard hits still count.
+    var ticks=new PhysicsSettings(.01f,default,heal:.2f,clearance:0,
+        coldStirArc:.015f,fixedDeltaTime:.005f,useTriggerUpdates:true);
+    var danger=ZoneShape.Circle(ZoneKind.Strong,default,3);
+    var recovery=ZoneShape.Circle(ZoneKind.Heal,default,3);
+    var edge=ZoneShape.Circle(ZoneKind.Excluded,new(.75f,0),.04f);
+    var stroke=new Polyline(new Point2[]{default,new(1,0)});
+    StirResult Run(params ZoneShape[] zones)
+    {
+        var test=new MapGeometry(3,new Bounds2(-4,-4,4,4),zones);
+        return new BrewingSimulator(test,ticks,useAtlas:false).StirPhysical(default,stroke,0,1);
+    }
+    var one=Run(danger);
+    var twins=Run(danger,ZoneShape.Circle(ZoneKind.Strong,new(.2f,0),2));
+    var withRecovery=Run(danger,danger,recovery);
+    Check(one.Success && one.Health==twins.Health && withRecovery.Success &&
+        withRecovery.Health>one.Health && withRecovery.Health<1 && Run(recovery,danger).Health==withRecovery.Health,
+        "clustered impacts are idempotent per kind and preserve healing");
+    Check(!Run(danger,recovery,edge).Success && !Run(edge,danger,danger).Success,
+        "matching all active trigger kinds cannot bypass a hard edge");
+    var delayed=Run(ZoneShape.Circle(ZoneKind.Strong,new(0,.38f),.03f),danger);
+    Check(delayed.Health==one.Health,"an inactive first shape cannot hide a later collider");
 }
 {
     var splitWall=new MapGeometry(3,new Bounds2(-10,-10,10,10),new[]{
@@ -3436,6 +3476,71 @@ Check(multi.Candidates.Any(c=>c.Plan.Steps.Count(s=>s.Action==RecipeAction.Colle
             "remove a throw and fit the entire two-pickup bottle without refunding material");
         Check(fitTour.Retune(jobs,2,()=>false).Steps==null && fitTour.Retune(jobs,4,()=>true).Tried==0,
             "a joint fit obeys the price cap and cancellation");
+    }
+    // Both purchases precede the first effect. Neither of the cheaper
+    // replacements can reach the second target on its own.
+    {
+        var pot=Make(new[]{Herb("small",3,0,1),Herb("costly",3,0,1),Herb("left",-1,0,1),
+            Herb("down",0,-1,1),Herb("jump",3,0,1,true)},new(3.3f,0),stock:2,tier:1);
+        var pairedGoals=new[]{new EffectGoal(pot.Target,1,.4f),
+            new EffectGoal(new EffectTarget("Water/End","End","End",new(6.3f,0),0,EffectDiscovery.Known),1,.4f)};
+        var ask=new SearchRequest(pot.World,pot.Snapshot,pot.Target,.4f,Polyline.Empty,true,false,"pair",
+            allowVortex:false,maxTargetTier:1,compound:new CompoundSpec(pairedGoals,fixedOrder:true));
+        var steps=new[]{
+            new RecipeStep("costly","",1,"",default(Point2),queueOnly:true),
+            new RecipeStep("costly","",1,"",default(Point2),queueOnly:true),
+            new RecipeStep("","",0,"",new(3,0),RecipeAction.Stir,0,3,false),
+            new RecipeStep("effect:Test","",0,"",new(3,0),RecipeAction.Collect),
+            new RecipeStep("","",0,"",new(6,0),RecipeAction.Stir,0,3),
+            new RecipeStep("effect:End","",0,"",new(6,0),RecipeAction.Collect)};
+        var cache=new CompoundPlanner.EffectTour.Cache();
+        var pairedTour=new CompoundPlanner.EffectTour(ask,new SearchOptions(1,maxIngredients:2,workers:2),
+            new OrderConstraints(null,false),default,cache);
+        RecipePlan Bottle(RecipeStep[] a)=>new(1,ask.Target.Id,a,"",1,
+            materialCost:new MaterialCostLedger(pot.Snapshot).Estimate(a));
+        var pairedRoute=pairedTour.Index(Bottle(steps));
+        Check(pairedRoute!=null && pairedRoute[^1].Cost==4,"pair trade starts with a valid route");
+        cache.Tuning.Add(pairedTour,pairedRoute!,()=>false);
+        var jobs=cache.Tuning.Take(8,4).SelectMany(a=>a).Where(a=>a.Index==1 &&
+            a.Second?.Item.Id=="small" && a.Substitute?.Item.Id=="small").ToArray();
+        var fit=pairedTour.Retune(jobs,4,()=>false);
+        Check(fit.Steps!=null && fit.Cost==2 && fit.Steps.Count(s=>s.IngredientId=="small")==2 &&
+            RecipeReplay.Run(ask,Bottle(fit.Steps),correctFinalPour:false).Success,
+            "two replacement curves retain the intervening pickup and both units of stock");
+
+        var across=pairedTour.Index(Bottle(new[]{steps[0],steps[2],steps[3],steps[1],steps[4],steps[5]}));
+        Check(across!=null,"valid second purchase after collection");
+        var trials=new CompoundPlanner.EffectTour.Retuning();
+        trials.Add(pairedTour,across!,()=>false);
+        var swapped=trials.Take(8,4).SelectMany(a=>a).Where(a=>a.Index==1 && a.Remove==4 &&
+            a.Substitute?.Item.Id=="small" && a.Second?.Item.Id=="small").ToArray();
+        var acrossFit=pairedTour.Retune(swapped,4,()=>false);
+        Check(acrossFit.Steps!=null && acrossFit.Cost==2 &&
+            RecipeReplay.Run(ask,Bottle(acrossFit.Steps),correctFinalPour:false).Success,
+            "two replacements can straddle a pickup without losing its constraint");
+
+        var crystalRoute=pairedTour.Index(Bottle(new[]{
+            new RecipeStep("jump","",1,"",new(3,0),RecipeAction.Ingredient,0,3,true,isTeleportation:true),
+            steps[3],new RecipeStep("small","",1,"",new(6,0),RecipeAction.Ingredient,0,3),steps[5]}));
+        Check(crystalRoute!=null && crystalRoute[^1].Cost==6,"valid route with an early crystal");
+        cache.Starts.RecordBottle(pairedTour,crystalRoute!);
+        var detourTrial=cache.Starts.Take(pairedTour,2,6,new SearchDiagnostics()).FirstOrDefault(t=>t.Detour);
+        Check(detourTrial!=null && detourTrial.Start.State==crystalRoute![0] && detourTrial.Start.Next==0 &&
+            detourTrial.Start.Order.SequenceEqual(pairedGoals),"retry a crystal before the first purchase");
+        Check(!cache.Starts.Take(pairedTour,0,6,new SearchDiagnostics()).Any(),
+            "no retry can spend a zero slot allocation");
+
+        var holds=new CompoundPlanner.EffectTour.RaceStarts();
+        var originalTrial=new CompoundPlanner.EffectTour.Trial(
+            new CompoundPlanner.EffectTour.Checkpoint(pairedRoute![0],pairedGoals,0,0));
+        var purchase=new CompoundPlanner.EffectTour.Checkpoint(pairedRoute[1],pairedGoals,0,2);
+        holds.Suspend(pairedTour,originalTrial,originalTrial.Start);
+        holds.Suspend(pairedTour,originalTrial,purchase);
+        var continued=holds.Take(pairedTour,3,4,new SearchDiagnostics());
+        Check(continued.Length==1 && continued[0].Start==purchase && continued[0].Resumptions==1 &&
+            continued[0].Start.State.Tail!=null,"suspended trial retains the actual paid path");
+        Check(!holds.Take(pairedTour,3,4,new SearchDiagnostics()).Any(),
+            "resuming consumes one entry and ignores a no-progress suspension");
     }
     // A first-tier pickup in the middle of a six-purchase interval. Three
     // longer throws can cross it without emptying the cauldron at the effect.
