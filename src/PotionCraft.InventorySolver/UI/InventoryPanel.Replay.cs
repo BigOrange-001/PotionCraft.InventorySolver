@@ -11,6 +11,17 @@ namespace PotionCraftInventorySolver.UI;
 internal sealed partial class InventoryPanel
 {
     private readonly Button _replayTab;
+    private TMP_Text _priceHeader = null!;
+    private readonly Dictionary<string, double> _catalogCosts = new(StringComparer.Ordinal);
+    private readonly List<TMP_Text> _replayPrices = new();
+
+    private void RefreshReplayPrices()
+    {
+        _priceHeader.text = UseV3 ? "V3 积分" : "总价（金）";
+        for (var i = 0; i < _replayPrices.Count; i++)
+            _replayPrices[i].text = UseV3 ? _catalog[i].V3Points(_catalogCosts) : _catalog[i].Price;
+    }
+
     private RectTransform _replayList = null!, _replayTools = null!;
     private Button _loadReplay = null!;
     private ReplayPreset? _selectedReplay;
@@ -24,7 +35,7 @@ internal sealed partial class InventoryPanel
         _replayTools = UguiControls.Row(parent, "ReplayColumns", 31, 4);
         Caption(_replayTools, "基底", 52);
         Caption(_replayTools, "药效", 207);
-        Caption(_replayTools, "总价（金）", 92);
+        _priceHeader = Caption(_replayTools, "", 92);
         Caption(_replayTools, "用料（份）", 82);
         _renameRecipe = _ui.Button(_replayTools, "Rename", "重命名", () =>
         {
@@ -55,6 +66,7 @@ internal sealed partial class InventoryPanel
         _replayList.anchoredPosition = Vector2.zero;
         _replayRows.Clear();
         _replayImages.Clear();
+        _replayPrices.Clear();
         for (var i = 0; i < _catalog.Count; i++)
         {
             var item = _catalog[i];
@@ -87,13 +99,16 @@ internal sealed partial class InventoryPanel
                 UguiControls.Size(box, 32, 32);
                 IconBox(box, key);
             }
-            Caption(row, item.Price, 92).color = RuntimeSkin.Success;
+            var price = Caption(row, "", 92);
+            price.color = RuntimeSkin.Success;
+            _replayPrices.Add(price);
             Caption(row, item.IngredientCount.ToString(), 82);
             var hint = Caption(row, item.StartKey.Length == 0 ? ">" : "接续  >", -1);
             hint.color = RuntimeSkin.Muted;
         }
         if (_catalog.Count == 0) _ui.Label(_replayList, "Empty", "暂无回放", 15);
         SelectRow(index);
+        RefreshReplayPrices();
         RefreshReplayIcons();
     }
 

@@ -91,7 +91,7 @@ internal sealed partial class InventoryPanel
         _stripNext.interactable = manual && step != null;
         _stripGrind.gameObject.SetActive(manual && _layout.EnableExactGrindAssist && step?.Action == RecipeAction.Ingredient);
         _stripIndex.text = _plan == null ? "" : $"{(index < 0 ? _progress.Count : index + 1)} / {_progress.Count}";
-        _stripInfo.text = _plan == null ? "" : (_plan.MaterialCost?.Complete == true ? $"{_plan.MaterialCost.Total:0.#} 金   " : "") + _plan.IngredientCount + " 份";
+        _stripInfo.text = _plan == null ? "" : (_plan.MaterialCost?.Complete == true ? RecipePricing.Number(_plan.MaterialCost.Total, UseV3) + (UseV3 ? " 分   " : " 金   ") : "") + _plan.IngredientCount + " 份";
         Set(_stripIngredient, step?.IngredientId);
         var amount = step?.Action == RecipeAction.Ingredient ? $"{step.GrindFraction * 100:0.###}%" :
             step?.Action == RecipeAction.Salt ? step.Amount + " 粒" : "";

@@ -5,6 +5,7 @@ using PotionCraft.ScriptableObjects;
 using PotionCraft.ScriptableObjects.Ingredient;
 using PotionCraft.ScriptableObjects.Salts;
 using PotionCraftInventorySolver.Core.Model;
+using PotionCraftInventorySolver.Core.Planning;
 using TMPro;
 using UnityEngine;
 using UnityEngine.UI;
@@ -38,7 +39,7 @@ internal sealed partial class InventoryPanel
         "MagmaMorel|DragonPepper|Boombloom|LustMushroom|GraveTruffle|Spellbloom|PhantomSkirt|Mageberry|RainbowCap|" +
         "Sun Salt|Moon Salt|Life Salt|Void Salt|Philosopher's Salt").Split('|');
 
-    internal GameSnapshot FilterForSearch(GameSnapshot snapshot) => _selectionMaterials.Filter(snapshot);
+    internal GameSnapshot FilterForSearch(GameSnapshot snapshot) => RecipePricing.ForSearch(_selectionMaterials.Filter(snapshot), UseV3);
 
     private void BuildStockPage()
     {
@@ -69,6 +70,7 @@ internal sealed partial class InventoryPanel
         ClearChildren(_stockGrid);
         _items.Clear();
         _groups.Clear();
+        _catalogCosts.Clear();
         var catalog = new Dictionary<string, (string Name, Group Kind)>(StringComparer.Ordinal);
         void Add(InventoryItem item, Group group)
         {
@@ -77,6 +79,14 @@ internal sealed partial class InventoryPanel
             try { name = item.GetLocalizedTitleText(); }
             catch (Exception) { name = item.name; }
             catalog[item.name] = (name, group);
+            // Use the entire catalog so saved routes remain priced even with zero stock.
+            try
+            {
+                var price = item.GetPrice();
+                if (price >= 0 && !float.IsInfinity(price))
+                    _catalogCosts[item.name] = RecipePricing.UnitCost(item.name, price, true);
+            }
+            catch (Exception) { _catalogCosts.Remove(item.name); }
         }
         foreach (var item in Ingredient.allIngredients)
             if (item != null) Add(item, item.isTeleportationIngredient ? Group.Mineral : Group.Herb);

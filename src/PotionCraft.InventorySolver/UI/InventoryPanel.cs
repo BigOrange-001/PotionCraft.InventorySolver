@@ -28,7 +28,7 @@ internal sealed partial class InventoryPanel : IDisposable
     private readonly MapWaypointOverlay _waypoints;
     private readonly MapAidOverlay _aids;
     private readonly RectTransform _settings;
-    private readonly Toggle _hybrid, _saltedRainbowCap;
+    private readonly Toggle _hybrid, _saltedRainbowCap, _v3;
     private WorldSnapshot? _mapWorld;
     private readonly PanelLayoutSettings _layout;
     private readonly PanelModeState _mode;
@@ -99,6 +99,7 @@ internal sealed partial class InventoryPanel : IDisposable
     public bool AllowRotationSalts => _selectionMaterials.Enabled("Moon Salt", true) || _selectionMaterials.Enabled("Sun Salt", true);
     public bool AllowVortex => _allowVortex.isOn;
     public bool AllowMinerals => _items.Keys.Any(id => _items[id].Kind == Group.Mineral && Enabled(id));
+    public bool UseV3 => _layout.UseV3;
     public bool AllowSaltedRainbowCap => _layout.AllowSaltedRainbowCap;
     public bool SafeOnly => _safeOnly.isOn;
     public int BrewSpeedTenths => _layout.BrewSpeedTenths;
@@ -155,7 +156,7 @@ internal sealed partial class InventoryPanel : IDisposable
             UguiControls.Size(target, PanelDocking.BodyHeight, PanelDocking.ColumnWidth(true));
             UguiControls.Vertical(target, 0, 6);
             BuildSelector(target);
-            _settings = BuildSettings(target, out _hybrid, out _saltedRainbowCap, out _timeSlider, out _memorySlider, out _segmented);
+            _settings = BuildSettings(target, out _hybrid, out _saltedRainbowCap, out _v3, out _timeSlider, out _memorySlider, out _segmented);
 
             var steps = UguiControls.Rect("Recipe", body);
             UguiControls.Size(steps, PanelDocking.BodyHeight, PanelDocking.ColumnWidth(false));
@@ -381,7 +382,7 @@ internal sealed partial class InventoryPanel : IDisposable
         _timeProgress.parent.gameObject.SetActive(calculating);
         _timeSlider.SetEnabled(!calculating); _memorySlider.SetEnabled(!calculating); _segmented.interactable = !calculating;
         _hybrid.interactable = !calculating;
-        _saltedRainbowCap.interactable = !calculating && !_autoBrewing;
+        _v3.interactable = _saltedRainbowCap.interactable = !calculating && !_autoBrewing;
         _continueButton.interactable = !_autoBrewing && PlanSummary.CanContinue(_solverStatus);
         RenderStrip(actions);
     }
@@ -426,7 +427,7 @@ internal sealed partial class InventoryPanel : IDisposable
     private void SyncWaypoints() => _waypoints.Sync(_snapshot, _plan, _progress, ShowMapMarkers && _sceneVisible && GameUiState.InAlchemy);
     public void SetMapWorld(WorldSnapshot? world) { _mapWorld = world; }
 
-    private RectTransform BuildSettings(Transform parent, out Toggle hybrid, out Toggle saltedRainbowCap,
+    private RectTransform BuildSettings(Transform parent, out Toggle hybrid, out Toggle saltedRainbowCap, out Toggle v3,
         out BudgetSlider time, out BudgetSlider memory, out Toggle segmented)
     {
         var rect = UguiControls.Rect("SettingsDrawer", parent); UguiControls.Stretch(rect, 2);
@@ -440,6 +441,13 @@ internal sealed partial class InventoryPanel : IDisposable
         memory = BudgetControl(list, "估算内存", 1, 64, 64, Budget.MemoryMiB,
             value => value + " MiB", _layout.SetMemory);
         segmented = AddSetting(list, "分段搜索", Budget.Segmented, _layout.SetSegmented);
+        v3 = AddSetting(list, "按 V3 积分计价", UseV3, value =>
+        {
+            _layout.UseV3 = value;
+            ResetSelection();
+            RefreshReplayPrices();
+        });
+        _ui.Label(list, "PricingHelp", "开启后按社区积分选路，关闭后按金币选路。", 13);
         var transparency = BudgetControl(list, "透明度", 0, 80, 1, _layout.Transparency,
             value => value + "%", value => _layout.Transparency = value);
         transparency.onValueChanged.AddListener(value => _interaction.alpha = 1f - value / 100f);
@@ -601,7 +609,7 @@ internal sealed partial class InventoryPanel : IDisposable
             _counts.Clear();
             foreach (var item in snapshot.Inventory) _counts[item.Id] = item.Count;
         }
-        if (catalogChanged) RefreshReplayIcons();
+        if (catalogChanged) { RefreshReplayIcons(); RefreshReplayPrices(); }
         if (baseChanged || orderChanged)
         {
             if (_followCustomer) FillCustomerGoals();
@@ -639,7 +647,7 @@ internal sealed partial class InventoryPanel : IDisposable
         UguiControls.Select(_adoptButton, RespectOrder);
         var orderCount = RespectOrder && new OrderConstraints(_snapshot.Order, true).PrefersCount;
         _optimizationButton.GetComponentInChildren<TMP_Text>(true).text = orderCount ? "少料·订单" :
-            Optimization == OptimizationMode.CostFirst ? "优先省钱" : "优先少料";
+            Optimization == OptimizationMode.CostFirst ? (UseV3 ? "优先低分" : "优先省钱") : "优先少料";
         PaintStock();
     }
 
@@ -687,10 +695,10 @@ internal sealed partial class InventoryPanel : IDisposable
         var usedCount = brew.UsedComponents.Where(c => c.IsIngredient).Sum(c => c.Count);
         var usedKinds = brew.UsedComponents.Count(c => c.IsIngredient);
         var usedSalts = brew.UsedComponents.Where(c => !c.IsIngredient && c.Category == "Salt").Sum(c => c.Count);
-        var spent = brew.UsedComponents.Sum(c => c.BasePrice * c.Count);
+        var spent = brew.UsedComponents.Sum(c => RecipePricing.UnitCost(c.Id, c.BasePrice, UseV3) * c.Count);
         _consumptionLabel.text = _plan?.MaterialCost != null
-            ? "本锅 " + usedCount + " 件 · 已耗 " + spent.ToString("0.#", CultureInfo.InvariantCulture) + " / 待用 " +
-                Math.Max(0, _plan.MaterialCost.Total - spent).ToString("0.#", CultureInfo.InvariantCulture) + " 金币"
+            ? "本锅 " + usedCount + " 件 · 已耗 " + RecipePricing.Number(spent, UseV3) + " / 待用 " +
+                RecipePricing.Number(Math.Max(0, _plan.MaterialCost.Total - spent), UseV3) + " " + RecipePricing.Unit(UseV3)
             : "本锅 " + usedCount + " 件 / " + usedKinds + " 种 · 盐 " + usedSalts + " 粒";
 
         var collected = _selection.Items.Count == 1 && target != null && brew.CollectedEffects.Count(e => e == target.EffectId) >= 3;
@@ -749,9 +757,10 @@ internal sealed partial class InventoryPanel : IDisposable
             var option = options[i];
             var plan = option.Plan;
             var price = plan.MaterialCost?.Complete == true ?
-                plan.MaterialCost.Added.ToString("0.#", CultureInfo.InvariantCulture) + "金" : "价未知";
+                RecipePricing.Number(plan.MaterialCost.Added, UseV3) + (UseV3 ? "分" : "金") : "未知";
+            var kind = UseV3 && option.Label == "省钱" ? "低分" : option.Label;
             var label = _choiceLabels[i];
-            label.text = $"{(i == index ? "当前 · " : "")}{option.Label}    新增 {price}    {plan.IngredientCount} 份 / {option.Kinds} 种    {plan.Steps.Count} 步\n" +
+            label.text = $"{(i == index ? "当前 · " : "")}{kind}    新增 {price}    {plan.IngredientCount} 份 / {option.Kinds} 种    {plan.Steps.Count} 步\n" +
                 (option.Salt ? $"盐 {plan.SaltGrains} 粒" : "无盐") + (option.Vortex ? "    使用漩涡" : "    避开漩涡") + $"    最低生命 {plan.MinimumHealth:P0}";
             UguiControls.Select(button, i == index);
         }
@@ -825,7 +834,7 @@ internal sealed partial class InventoryPanel : IDisposable
                 _forecastLabel.text = string.Join(" · ", _plan.Steps.Where(s => s.Action == RecipeAction.Collect)
                     .Select(s => EffectName(s.IngredientId.Substring(7)) + PlanSummary.Grade(s.Amount)));
             _forecastLabel.color = _plan.IsFallback ? RuntimeSkin.GoldAccent : RuntimeSkin.Success;
-            _stepsMetaLabel.text = $"用料 {_plan.IngredientCount} 份   ·   操作 {_plan.Steps.Count} 步   ·   " + PlanForecast.Cost(_plan);
+            _stepsMetaLabel.text = $"{_plan.IngredientCount} 份 · {_plan.Steps.Count} 步 · " + PlanForecast.Cost(_plan, UseV3);
             for (var i = 0; i < _plan.Steps.Count; i++) AddStep(i + 1, _plan.Steps[i]);
         }
         RefreshProgress();

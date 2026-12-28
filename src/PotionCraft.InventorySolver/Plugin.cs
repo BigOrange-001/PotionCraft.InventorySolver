@@ -82,7 +82,7 @@ public sealed class Plugin : BaseUnityPlugin
         _inputGuard ??= new PointerInputGuard(PluginGuid, point =>
             _garden?.HitTest(point) == true || _panel?.HitTest(point) == true);
         _guardReady = _inputGuard.Install(Logger);
-        _traderTooltips ??= new TraderStockTooltips(() => _layout.TraderStock, message => Logger.LogWarning(message));
+        _traderTooltips ??= new TraderStockTooltips(() => _layout.TraderStock, () => _layout.UseV3, message => Logger.LogWarning(message));
         _traderTooltips.Install();
         _autoHaggle ??= new AutoHaggleController(message => Logger.LogWarning(message), message => Logger.LogInfo(message));
         if (_superGarden.Value) SuperGarden.Set(true, message => Logger.LogWarning(message));

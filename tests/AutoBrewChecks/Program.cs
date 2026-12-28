@@ -14,6 +14,7 @@ using PotionCraftInventorySolver.Replay;
 // Synthetic checkpoint fixtures only. No game process, save or Unity assemblies.
 var passed = 0;
 RecipeStorageChecks.Run(Check);
+PricingChecks.Run(Check);
 WorkbenchChecks.Run(Check);
 var infiltration = ReplayPreset.Catalog().Single(p => p.Title == "5效地牢潜入药剂");
 Check(infiltration.Slots.Length == 5 && infiltration.IngredientCount == 15, "five-effect saved row");

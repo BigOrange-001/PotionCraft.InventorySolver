@@ -49,7 +49,7 @@ internal sealed partial class SolverController
             var plan = new RecipePlan(snap.Sequence, request.Target.Id, steps, preset.Title, tier, preset.MinimumHealth,
                 saltGrains: steps.Where(s => s.Action == RecipeAction.Salt).Sum(s => s.Amount),
                 usesVortex: steps.Any(s => s.Action is RecipeAction.Vortex or RecipeAction.VortexArc or RecipeAction.VortexPulse),
-                goalTier: tier, materialCost: new MaterialCostLedger(snap).Estimate(steps));
+                goalTier: tier, materialCost: new MaterialCostLedger(request.Snapshot).Estimate(steps));
             var replay = RecipeReplay.Run(request, plan, correctFinalPour: false);
             if (!replay.Success || replay.Tier != tier || replay.MinimumHealth < .008f)
                 throw new InvalidOperationException("当前地图回放复核失败 " + replay.Failure);
@@ -60,7 +60,7 @@ internal sealed partial class SolverController
             _choices = choices;
             _published = request;
             _preview = null;
-            _publishedTechDetail = preset.Label;
+            _publishedTechDetail = panel.UseV3 ? preset.Title : preset.Label;
             _bonusNotice = "回放 · " + preset.Title + " · ";
             try { ShowChoice(panel, request, 0); }
             finally { _bonusNotice = ""; }
