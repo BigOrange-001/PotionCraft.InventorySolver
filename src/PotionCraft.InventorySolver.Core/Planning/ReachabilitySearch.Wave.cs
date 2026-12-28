@@ -761,6 +761,31 @@ internal sealed partial class ReachabilitySearch
             // Re-open the source only if a previous slice ended during expansion.
             wave.Seen.Clear(); wave.History.Clear();
             Expand(resume ?? root);
+            if (_lane.Shared.UseTravel && _lane.Index % 3 != 2 && _reattach == null &&
+                (resume ?? root) is { Tail:null } start && start.Position.DistanceTo(_target) >= 10)
+            {
+                var stock = _materials.Where(m => !m.Path.Definition.IsTeleportation).ToDictionary(m => m.Id);
+                double Price(string id) => stock.TryGetValue(id, out var m) ? m.Price : double.PositiveInfinity;
+                int landed = 0;
+                foreach (var move in TravelPrograms.Shared.Value.Near(_target - start.Position, cap - start.Depth,
+                             _options.GoldLimit - start.Cost, _lane.Index, Price))
+                {
+                    Check();
+                    stats.TravelTrials++;
+                    Prefix? node = start;
+                    for (int i = 0; i < move.Steps.Length && node != null; i++)
+                    {
+                        var step = move.Steps[_lane.Index % 2 == 0 ? i : move.Steps.Length - 1 - i];
+                        var m = stock[step.Id];
+                        node = CanAdd(node.Used, m, node.Cost) && Competitive(node.Depth + 1, node.Cost + m.Price)
+                            ? Advance(node, m, step.Grind) : null;
+                    }
+                    if (node == null || node.Position.DistanceTo(_target) >= start.Position.DistanceTo(_target) - 1) continue;
+                    stats.TravelArrivals++;
+                    Expand(node);
+                    if (++landed >= 2) break;
+                }
+            }
             wave.Started = true;
         }
         while (wave.Open.TryPeek(out var edge, out _))

@@ -38,9 +38,82 @@ static class LibraryChecks
                     throw new InvalidDataException($"Failed {map}/{row.Id}");
             }
             Console.WriteLine($"{map} {rows.Length} live bindings and two complete replays per recipe");
+            CheckStrong(map, Goal);
             if (map == "Water") CheckReuse(rows, Order);
         }
-        Console.WriteLine($"PASS {ids.Count} built-in solver recipes");
+        Console.WriteLine($"PASS {ids.Count} built-in compound recipes");
+        TravelBuilder.Verify(directory);
+    }
+
+    private static void CheckStrong(string map, Func<string, SearchRequest> goal)
+    {
+        var rows = SolverRoutes.StrongEntries(map);
+        var keys = rows.Select(r => r.Effects.Single()).Distinct().ToArray();
+        if (keys.Length == 0 || !goal(keys[0]).Snapshot.Targets.Select(t => t.EffectId + ":3").ToHashSet().SetEquals(keys))
+            throw new InvalidDataException("Missing strong effect in " + map);
+        var failures = new List<string>();
+        foreach (var row in rows)
+        {
+            var request = goal(row.Effects[0]);
+            var steps = row.Resolve(request) ?? throw new InvalidDataException(row.Id);
+            var trace = SolverRoutes.Replay(request, steps);
+            if (trace == null || trace.Count(s => s.Action == RecipeAction.Collect) != 1 ||
+                trace[^1].IngredientId != "effect:" + request.Target.EffectId || trace[^1].Amount != 3)
+            {
+                failures.Add(row.Id);
+                continue;
+            }
+            // Reject old arc markers even when the actual endpoint still collects.
+            var cost = new MaterialCostLedger(request.Snapshot).Estimate(trace);
+            var plan = new RecipePlan(request.Snapshot.Sequence, request.Target.Id, trace, "", 3, materialCost:cost);
+            var replay = RecipeReplay.Run(request, plan);
+            if (!cost.Complete || !replay.Success || replay.MinimumHealth <= 0 || !new SharedParetoPool().Publish(request,
+                    new SearchCandidate(plan, replay.Position, replay.Angle, 1)))
+                failures.Add(row.Id);
+        }
+        if (failures.Count != 0) throw new InvalidDataException("Strong " + string.Join(" ", failures));
+        var direct = new List<double>();
+        var order = new OrderConstraints(null, false);
+        foreach (var key in keys)
+        {
+            var request = goal(key);
+            if (!rows.Any(r => r.Effects[0] == key && r.Safe))
+                throw new InvalidDataException($"No tested strong alternative for {map}/{key}");
+            var engine = new BonusAwareSearch { Routes = new SolverRoutes() };
+            var hit = engine.Search(request, new SearchOptions(3, maxIngredients:64, workers:2));
+            if (hit.Status != SolverStatus.Tier3PlanReady || hit.Expanded != 0 || hit.Diagnostics?.LibraryAccepted != 1 ||
+                !RecipeReplay.Run(request, hit.Candidates[0].Plan).Success)
+                throw new InvalidDataException($"No direct strong solution for {map}/{key}");
+            var ledger = new MaterialCostLedger(request.Snapshot);
+            var cheapest = rows.Where(r => r.Effects[0] == key)
+                .Min(r => ledger.Estimate(r.Resolve(request)!).Added);
+            if (Math.Abs(ledger.Estimate(hit.Candidates[0].Plan.Steps).Added - cheapest) > .0001)
+                throw new InvalidDataException($"Cost-first lookup missed the cheapest replay for {map}/{key}");
+            direct.Add(1000 * hit.Seconds);
+            var snapshot = request.Snapshot;
+            var plain = new GameSnapshot(snapshot.Sequence, snapshot.Availability, "", map, map, null, snapshot.Brew,
+                snapshot.Inventory.Where(i => i.Category != "Crystal" && i.Id != SearchPolicy.RainbowCapId), snapshot.Targets);
+            SearchRequest With(GameSnapshot state, bool safe) => new(request.World, state, request.Target,
+                request.ContactRadius, request.RemainingPath, true, false, key, allowVortex:true,
+                maxTargetTier:3, safeOnly:safe, rainbowCap:request.RainbowCap);
+            foreach (var r in new[] { With(plain, false), With(snapshot, true), With(plain, true) })
+            {
+                var result = SolverRoutes.Strong(r, order, new SearchOptions(maxIngredients:64, workers:4),
+                    new SearchDiagnostics(), default, () => { }, () => false);
+                if (result == null || !RecipeReplay.Run(r, result.Plan).Success)
+                    throw new InvalidDataException($"No strong solution for {map}/{key}, safe={r.SafeOnly}, stock={r.Snapshot.Inventory.Count}");
+            }
+        }
+        var sample = goal("Healing:3");
+        var solver = new BonusAwareSearch { Routes = new SolverRoutes() };
+        var opts = new SearchOptions(.35, maxIngredients:64, workers:2);
+        if (solver.Search(sample, opts).Diagnostics?.LibraryAccepted != 1 ||
+            solver.Continue(opts).Diagnostics?.LibraryAttempts != 0)
+            throw new InvalidDataException("The user must be able to resume ordinary search after a lookup.");
+        if (SolverRoutes.Strong(sample, order, new SearchOptions(goldLimit:0), new SearchDiagnostics(),
+                default, () => { }, () => false) != null)
+            throw new InvalidDataException("Stored single ignored price ceiling.");
+        Console.WriteLine($"PASS {map} {rows.Length} strong recipes, {keys.Length} tier III goals, full/safe/plain, median {direct.Order().ElementAt(keys.Length / 2):F2} ms (full)");
     }
 
     private static void CheckReuse(SolverRoutes.Entry[] rows, Func<string[], bool, SearchRequest> order)

@@ -332,6 +332,7 @@ public static partial class CompoundPlanner
         if (tour)
         {
             var cache = frontier.Tour ??= new EffectTour.Cache();
+            cache.UseTravel = frontier.Library != null;
             if (request.SafeOnly) cache.Strikes ??= new EffectTour.StrokeFailures();
             var tours = new EffectTour(request, options, rules, token, cache);
             // A final batch can use the whole expansion window. Its results still

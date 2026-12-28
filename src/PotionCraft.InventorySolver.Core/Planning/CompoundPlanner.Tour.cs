@@ -34,6 +34,7 @@ public static partial class CompoundPlanner
         // Workers read a stable generation and merge only between batches.
         internal sealed class Cache
         {
+            internal bool UseTravel;
             internal MotionCache? Motion;
             internal StrokeFailures? Strikes;
             internal StrokeFailures? BadStarts;
@@ -143,6 +144,7 @@ public static partial class CompoundPlanner
             _stock = _world.Ingredients.Where(d => entries.ContainsKey(d.Id))
                 .Select(d => new Material(entries[d.Id], d)).OrderBy(m => m.Item.BasePrice).ToArray();
             _ordinary = _stock.Where(m => !m.Profile.Definition.IsTeleportation).ToArray();
+            _travelStock = new Lazy<Dictionary<string, Material>>(() => _ordinary.ToDictionary(m => m.Item.Id));
             _reach = _ordinary.Select(m => m.Reach).DefaultIfEmpty().Max();
             _salts = request.AllowRotationSalts && !rules.ForbidsSalts
                 ? request.Snapshot.Inventory.Where(s => s.Count > 0 && !rules.Forbidden(s.Id) &&
@@ -556,6 +558,8 @@ public static partial class CompoundPlanner
                     stats.PriceHits+=worker.PriceHits;
                     stats.SettledSkips+=worker.SettledSkips;
                     stats.MotionChecks+=worker.MotionChecks;
+                    stats.TravelTrials+=worker.TravelTrials;
+                    stats.TravelArrivals+=worker.TravelArrivals;
                     stats.MotionHits+=worker.MotionHits;
                     if (reserve!=null)
                         foreach (var checkpoint in worker.Protected) reserve.Save(checkpoint);
@@ -1747,6 +1751,8 @@ public static partial class CompoundPlanner
                         steps = Math.Min(_tour._options.MaxIngredients, Math.Max(steps, 12 + (int)(walk / 2.6f)));
                 }
                 if (Trial != null) steps = Math.Min(_tour._options.MaxIngredients, steps + 8);
+                if (_tour._cache.UseTravel && _seed % 3 != 2 && !_expired())
+                    TryTravel(fringe, goal, Math.Min(_limit, paidCap), Contact);
                 void Enqueue()
                 {
                     var pool=Frontier!;

@@ -11,7 +11,7 @@ namespace PotionCraftInventorySolver.Core.Planning;
 
 // This is not the playback catalogue. Only built-in solver outputs and a worker's
 // own completed searches enter the library. No player files or game objects.
-internal sealed class SolverRoutes
+internal sealed partial class SolverRoutes
 {
     private static readonly Dictionary<string, Lazy<Entry[]>> Maps =
         new[] { "Water", "Oil", "Wine" }.ToDictionary(m => m, m => new Lazy<Entry[]>(() => Load(m)));
@@ -22,7 +22,7 @@ internal sealed class SolverRoutes
 
     internal static RecipeStep[]? Replay(SearchRequest request, RecipeStep[] steps)
     {
-        var tier = request.Compound!.Goals[0].Tier;
+        var tier = request.Compound?.Goals[0].Tier ?? request.MaxTargetTier;
         var plan = new RecipePlan(request.Snapshot.Sequence, request.Target.Id, steps, "", tier);
         var trace = new List<RecipeStep>(steps.Length);
         var replay = RecipeReplay.Run(request, plan, trace:trace, correctFinalPour:false);
@@ -43,9 +43,9 @@ internal sealed class SolverRoutes
         return trace.ToArray();
     }
 
-    private static Entry[] Load(string map)
+    private static Entry[] Load(string map, string resource = "SolverRoutes")
     {
-        using var stream = typeof(SolverRoutes).Assembly.GetManifestResourceStream("SolverRoutes." + map + ".tsv");
+        using var stream = typeof(SolverRoutes).Assembly.GetManifestResourceStream(resource + "." + map + ".tsv");
         if (stream == null) return Array.Empty<Entry>();
         using var reader = new StreamReader(stream);
         var items = new List<Entry>();
@@ -75,7 +75,10 @@ internal sealed class SolverRoutes
 
     internal IEnumerable<Entry> Entries(SearchRequest request)
     {
-        var rows = BuiltIn(request.Snapshot.BaseId);
+        var map = request.Snapshot.BaseId;
+        IEnumerable<Entry> rows = BuiltIn(map);
+        if (request.Compound?.Goals.Any(g => g.Tier == 3) == true)
+            rows = rows.Concat(StrongEntries(map));
         return _recent.TryGetValue(request.World, out var cached) ? cached.Concat(rows) : rows;
     }
 
@@ -141,9 +144,13 @@ internal sealed class SolverRoutes
                         break;
                     case RecipeAction.Collect:
                         if (!Keep(id, amount)) continue;
-                        var goal = request.Compound!.Find(id);
-                        name = "收取 " + (goal?.Target.Name ?? id.Substring(7)) + " " + PlanSummary.Grade(amount);
+                        var target = request.Compound == null ? request.Target : request.Compound.Find(id)?.Target;
+                        name = "收取 " + (target?.Name ?? id.Substring(7)) + " " + PlanSummary.Grade(amount);
                         hint = "确认等级后拉风箱，待冷却再继续";
+                        break;
+                    case RecipeAction.Teleport:
+                        name = "晶体传送";
+                        hint = "搅拌至传送完成";
                         break;
                     case RecipeAction.Stir:
                         name = "搅拌";

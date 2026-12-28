@@ -256,6 +256,8 @@ internal sealed partial class SolverController : IDisposable
         {
             if (statsNow.LibraryAttempts + statsNow.LibraryDonors > 0)
                 _log($"[Search] route library accepted={statsNow.LibraryAccepted}/{statsNow.LibraryAttempts} donors={statsNow.LibraryDonors} joins={statsNow.LibraryWins}/{statsNow.LibraryJoins}");
+            if (statsNow.TravelTrials > 0)
+                _log($"[Search] travel arrivals={statsNow.TravelArrivals}/{statsNow.TravelTrials}");
             _checkpointNote = $"  ·  上段约 {statsNow.FrontierBytes / 1048576.0:F1} MiB" +
                 (statsNow.MemoryLimited ? "（已限流）" : "");
             _log($"[Search] segment={_segment}, retainedEstimate={statsNow.FrontierBytes}, capped={statsNow.MemoryLimited}, resumedStates={statsNow.CheckpointStates}, workers={statsNow.PeakWorkers}/{statsNow.WorkerBudget}, lanes={statsNow.SearchLanes}, geometry={statsNow.GeometryLanes}, hybrid={statsNow.HybridLanes}");
