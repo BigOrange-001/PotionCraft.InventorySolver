@@ -18,6 +18,9 @@ internal sealed class ReplayPreset
     internal readonly string StartKey;
     private readonly string[][] _rows;
     internal int Count => _rows.Length;
+    internal readonly string Price;
+    internal readonly int IngredientCount;
+    internal readonly string[] Slots;
 
     internal static ReplayPreset[] Catalog()
     {
@@ -48,6 +51,15 @@ internal sealed class ReplayPreset
             lines.Add(row);
         }
         _rows = lines.ToArray();
+        Price = h[5];
+        IngredientCount = _rows.Count(r => r[0] == "Ingredient");
+        Slots = _rows.Where(r => r[0] == "Collect").SelectMany(r =>
+        {
+            var tier = int.Parse(r[10], CultureInfo.InvariantCulture);
+            if (tier < 1 || tier > 3) throw new InvalidDataException("药效等级无效");
+            return Enumerable.Repeat(r[1], tier);
+        }).ToArray();
+        if (Slots.Length > 5) throw new InvalidDataException("药效总等级超过五级");
         Effects = string.Join(" → ", _rows.Where(r => r[0] == "Collect").Select(r => r[15].Replace("收取 ", "")));
         Ingredients = string.Join("、", _rows.Where(r => r[0] is "Ingredient" or "Salt").Select(r => r[15].Split('　')[0]));
     }

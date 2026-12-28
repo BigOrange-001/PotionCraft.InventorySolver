@@ -8,9 +8,6 @@ namespace PotionCraftInventorySolver.Planning;
 
 internal sealed partial class SolverController
 {
-    // Only an explicit replay may use its recorded minerals irrespective of search filters.
-    private SearchRequest? _replayRequest;
-
     private void LoadReplay(ReplayPreset preset)
     {
         var panel = _panel;
@@ -39,8 +36,14 @@ internal sealed partial class SolverController
                 .Select(g => g.First().Name).ToArray();
             if (missing.Length > 0) throw new InvalidOperationException("缺少 " + string.Join("、", missing));
             panel.SetSnapshot(snap);
-            panel.SelectReplayGoals(goals);
-            if (!TryPanelRequest(snap, goals[0].Target, panel, out var request, out var reason, false, replay: true) || request == null)
+            var available = panel.FilterForSearch(snap).Inventory;
+            var blocked = steps.Where(s => s.Action is RecipeAction.Ingredient or RecipeAction.Salt)
+                .Where(s => !available.Any(i => i.Id == s.IngredientId)).Select(s => s.Name).Distinct().ToArray();
+            if (blocked.Length > 0)
+                throw new InvalidOperationException("材料限制已禁用 " + string.Join("、", blocked));
+            if (goals.Length == 0) throw new InvalidOperationException("配方没有收效步骤");
+            // Validate against the current filters before replacing the visible goals or plan.
+            if (!TryPanelRequest(snap, goals[0].Target, panel, out var request, out var reason, false, goals) || request == null)
                 throw new InvalidOperationException(reason);
             var tier = goals[0].Tier;
             var plan = new RecipePlan(snap.Sequence, request.Target.Id, steps, preset.Title, tier, preset.MinimumHealth,
@@ -51,9 +54,11 @@ internal sealed partial class SolverController
             if (!replay.Success || replay.Tier != tier || replay.MinimumHealth < .008f)
                 throw new InvalidOperationException("当前地图回放复核失败 " + replay.Failure);
             var candidate = new SearchCandidate(plan, replay.Position, replay.Angle, 1f);
-            _choices = PlanAlternative.Select(new[] { candidate }, request.SafeOnly);
-            if (_choices.Count == 0) throw new InvalidOperationException("当前设置未通过回放复核");
-            _published = _replayRequest = request;
+            var choices = PlanAlternative.Select(new[] { candidate }, request.SafeOnly);
+            if (choices.Count == 0) throw new InvalidOperationException("当前设置未通过回放复核");
+            panel.SelectReplayGoals(goals);
+            _choices = choices;
+            _published = request;
             _preview = null;
             _publishedTechDetail = preset.Label;
             _bonusNotice = "回放 · " + preset.Title + " · ";

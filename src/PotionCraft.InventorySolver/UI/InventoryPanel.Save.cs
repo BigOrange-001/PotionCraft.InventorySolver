@@ -18,7 +18,6 @@ internal sealed partial class InventoryPanel
     private TMP_InputField _recipeName = null!;
     private RectTransform _nameRow = null!;
     private List<ReplayPreset> _catalog = null!;
-    private Action<int> _previewRecipe = null!;
     private GameSnapshot? _recipeBaseline;
     private ReplayPreset? _renameTarget;
     private string? _pendingRecipe;
@@ -109,12 +108,8 @@ internal sealed partial class InventoryPanel
             }
             else return;
             CloseEditor();
-            _replayDropdown.Hide();
-            _replayDropdown.ClearOptions();
-            _replayDropdown.AddOptions(_catalog.Select(p => p.Label).ToList());
-            _replayDropdown.SetValueWithoutNotify(index);
-            _replayDropdown.RefreshShownValue();
-            _previewRecipe(index);
+            RebuildReplayRows(index);
+            OpenTab(RecipeTab.Replay);
             ShowNotice(rename ? "配方已重命名" : "已保存到「配方回放」");
         }
         catch (Exception e) { ShowNotice("保存失败 · " + e.Message); }

@@ -32,6 +32,8 @@ internal static class RecipeStorageChecks
             var users = ReplayStore.Load(dir,_=>warnings++).Where(p=>p.FilePath!=null).ToArray();
             check(users.Length==2 && warnings==1,"reload and isolate broken file");
             var saved = users.Single(p=>p.Title=="自定义 / 治疗");
+            check(saved.Slots.SequenceEqual(Enumerable.Repeat("effect:Test", 3)) && saved.IngredientCount == 1 &&
+                saved.Price.Contains("12.5"), "saved row repeats icons and counts ingredients only");
             var steps = saved.Resolve(v => v.X==1 && v.Y==2 ? "new" : "wrong");
             check(saved.Label.Contains("12.5") && steps[2].Amount==3,"real single effect tier and cost");
             check(steps[1].IngredientId=="vortex:new","resolve session vortex");

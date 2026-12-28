@@ -10,7 +10,6 @@ internal sealed class PanelLayoutSettings
 {
     private readonly Dictionary<PanelMode, ConfigEntry<float>> _x = new Dictionary<PanelMode, ConfigEntry<float>>();
     private readonly Dictionary<PanelMode, ConfigEntry<float>> _y = new Dictionary<PanelMode, ConfigEntry<float>>();
-    private readonly ConfigEntry<PanelMode> _expanded;
     private readonly ConfigEntry<OptimizationMode> _optimization;
     private readonly ConfigEntry<bool> _pourRay, _collisionEdges, _bottlePeek, _mapMarkers;
     private readonly ConfigEntry<bool> _traderStock, _autoHaggle, _autoHaggleStart;
@@ -55,23 +54,9 @@ internal sealed class PanelLayoutSettings
         _autoHaggle = config.Bind("Trading", "AutoHaggle", true, "Click native haggle targets when the pointer is inside a safe hit area. Pauses with the game or when unfocused.");
         _autoHaggleStart = config.Bind("Trading", "AutoHaggleAutoStart", false, "Also click Start Haggling automatically using the currently selected difficulty tab.");
         _exactGrind = config.Bind("Advanced", "EnableExactGrindAssist", false, "Enable the explicit current-step mortar action. Never reverses progress or acts automatically.");
-        foreach (var mode in new[] { PanelMode.Full, PanelMode.Compact, PanelMode.Bookmark })
-        {
-            var position = PanelDocking.DefaultPosition(mode);
-            _x[mode] = config.Bind("LayoutV2", mode + "X", position.X, "Offset from screen top-center in reference-canvas units. Legacy Panel.Left/Top is not reused.");
-            _y[mode] = config.Bind("LayoutV2", mode + "Y", position.Y, "Negative moves down from top-center; this view has its own saved position.");
-        }
-        var migrated = config.Bind("LayoutV3", "CompactBottomDefaultApplied", false, "Move only the old untouched top HUD default below the cauldron. Custom drag positions are preserved.");
-        if (!migrated.Value)
-        {
-            if (Mathf.Abs(_x[PanelMode.Compact].Value) < 0.01f && Mathf.Abs(_y[PanelMode.Compact].Value + 16) < 0.01f)
-            {
-                var position = PanelDocking.DefaultPosition(PanelMode.Compact);
-                _x[PanelMode.Compact].Value = position.X; _y[PanelMode.Compact].Value = position.Y;
-            }
-            migrated.Value = true;
-        }
-        _expanded = config.Bind("LayoutV2", "ExpandedMode", PanelMode.Compact, "Last expanded view: Full or Compact.");
+        var full = PanelDocking.DefaultPosition(PanelMode.Full);
+        _x[PanelMode.Full] = config.Bind("LayoutV2", "FullX", full.X, "Offset from screen top-center in reference-canvas units.");
+        _y[PanelMode.Full] = config.Bind("LayoutV2", "FullY", full.Y, "Negative moves down from top-center.");
         var fullMigrated = config.Bind("LayoutV4", "HorizontalFullDefaultApplied", false, "Move the old untouched full-panel default below the map. Preserve custom drag coordinates.");
         if (!fullMigrated.Value)
         {
@@ -93,7 +78,6 @@ internal sealed class PanelLayoutSettings
             readableMigrated.Value = true;
         }
     }
-    public PanelMode ExpandedMode => _expanded.Value == PanelMode.Full ? PanelMode.Full : PanelMode.Compact;
     public OptimizationMode Optimization { get => _optimization.Value; set => _optimization.Value = value; }
     public bool PourRay { get => _pourRay.Value; set => _pourRay.Value = value; }
     public bool CollisionEdges { get => _collisionEdges.Value; set => _collisionEdges.Value = value; }
@@ -112,5 +96,5 @@ internal sealed class PanelLayoutSettings
     public bool FastCooling { get => _fastCooling.Value; set => _fastCooling.Value = value; }
     public Vector2 Position(PanelMode mode) => new Vector2(_x[mode].Value, _y[mode].Value);
     public void Save(PanelMode mode, Vector2 position) { _x[mode].Value = position.x; _y[mode].Value = position.y; }
-    public void Remember(PanelMode mode) { if (mode != PanelMode.Bookmark) _expanded.Value = mode; }
+
 }
