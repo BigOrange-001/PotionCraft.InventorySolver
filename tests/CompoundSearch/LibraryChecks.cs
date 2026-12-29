@@ -113,7 +113,34 @@ static class LibraryChecks
         if (SolverRoutes.Strong(sample, order, new SearchOptions(goldLimit:0), new SearchDiagnostics(),
                 default, () => { }, () => false) != null)
             throw new InvalidDataException("Stored single ignored price ceiling.");
+        if (map == "Water") CheckNecromancy(goal("Necromancy:3"));
         Console.WriteLine($"PASS {map} {rows.Length} strong recipes, {keys.Length} tier III goals, full/safe/plain, median {direct.Order().ElementAt(keys.Length / 2):F2} ms (full)");
+    }
+
+    // Computing a minimum from the current resource alone cannot detect a
+    // missing route. Exercise both historical loadouts against independent
+    // price caps, including the no-salt fallback on a fresh water map.
+    private static void CheckNecromancy(SearchRequest source)
+    {
+        var snapshot = source.Snapshot;
+        foreach (var allowSalt in new[] { true, false })
+        {
+            var inventory = snapshot.Inventory.Where(i => i.Category != "Crystal" &&
+                i.Id != SearchPolicy.RainbowCapId && (i.IsIngredient || allowSalt && i.Id == "Sun Salt"));
+            var state = new GameSnapshot(snapshot.Sequence, snapshot.Availability, "", snapshot.BaseId,
+                snapshot.BaseName, null, snapshot.Brew, inventory, snapshot.Targets);
+            var request = new SearchRequest(source.World, state, source.Target, source.ContactRadius,
+                source.RemainingPath, true, false, "water-necromancy", allowRotationSalts:allowSalt,
+                allowVortex:true, maxTargetTier:3, safeOnly:true, rainbowCap:RainbowCapMode.Avoid);
+            var result = SolverRoutes.Strong(request, new OrderConstraints(null, false),
+                new SearchOptions(3, maxIngredients:64, workers:2), new SearchDiagnostics(), default,
+                () => { }, () => false);
+            var cap = allowSalt ? 75.30 : 76.70;
+            if (result == null || !RecipeReplay.Run(request, result.Plan).Success ||
+                result.Plan.PredictedTier != 3 || (!allowSalt && result.Plan.SaltGrains != 0) ||
+                result.Plan.MaterialCost is not { Complete: true } cost || cost.Added > cap + .0001)
+                throw new InvalidDataException($"Water/Necromancy III exceeds {cap:F2} gold, salt={allowSalt}.");
+        }
     }
 
     private static void CheckReuse(SolverRoutes.Entry[] rows, Func<string[], bool, SearchRequest> order)
