@@ -2,10 +2,91 @@ using System.Globalization;
 using System.Text.Json;
 using PotionCraftInventorySolver.Core.Geometry;
 using PotionCraftInventorySolver.Core.Planning;
+using PotionCraftInventorySolver.Core.Simulation;
 using J = System.Text.Json.JsonElement;
 
 internal static class SkirtLibrary
 {
+    // A rotation after the last displacement cannot change earlier commands.
+    // Look for a safer variant without ever replacing the nominal record.
+    public static void Margin(string[] args)
+    {
+        if(args.Length!=4) throw new ArgumentException("--skirt-margin maps tsvDirectory output");
+        string folder=Directory.CreateDirectory(args[3]).FullName;
+        foreach(string map in new[]{"Water","Oil","Wine"})
+        {
+            var effects=JsonSerializer.Deserialize<J>(File.ReadAllBytes(Path.Combine(args[1],map+".json"))).GetProperty("effects");
+            var radius=effects.EnumerateArray().ToDictionary(e=>e.GetProperty("id").GetString()!,e=>e.GetProperty("radius").GetSingle());
+            var raw=WorldData.Load(args[1],map,radius.Keys.First(),3,"full",OptimizationMode.CostFirst,true);
+            var world=raw.World;
+            if(world.Physics.Offset.Length!=0 || world.Salts.MoonDeltaDegrees<=0 ||
+                Math.Abs(world.Salts.MoonDeltaDegrees+world.Salts.SunDeltaDegrees)>1e-6f) continue;
+            var groups=File.ReadLines(Path.Combine(args[2],map+".tsv")).Select(line=>line.Split('\t'))
+                .Where(f=>!f[2].Contains(',') && f[2].EndsWith(":3",StringComparison.Ordinal))
+                .GroupBy(f=>f[0].Substring(0,f[0].LastIndexOf('/'))).ToArray();
+            Parallel.ForEach(groups,new ParallelOptions{MaxDegreeOfParallelism=5},group=>
+            {
+                int Cost(string[] row)=>int.Parse(row[0].Split('/')[2]);
+                int best=group.Where(f=>f[1]=="full").Select(Cost).DefaultIfEmpty(int.MaxValue).Min();
+                int count=int.Parse(group.Key.Split('/')[0]);
+                string effect=group.First()[2].Split(':')[0];
+                if(count>4) return;
+                var goal=raw.Snapshot.Targets.Single(t=>t.EffectId==effect);
+                var req=new SearchRequest(world,raw.Snapshot,goal,radius[effect]+world.Physics.Radius,
+                    Polyline.Empty,true,false,group.Key,allowRotationSalts:true,allowVortex:true,
+                    maxTargetTier:3,safeOnly:true,exactSkirts:count);
+                foreach(var row in group.OrderBy(Cost))
+                {
+                    int current=Cost(row);
+                    if(current+1>=best) break;
+                    var input=new SolverRoutes.Entry(row[0],false,new[]{row[2]},row[3]).Resolve(req);
+                    if(input==null || input.Length<2 || input[^1].Action!=RecipeAction.Collect) continue;
+                    float delta=TierRules.DeltaAngle(input[^1].ExpectedAngle,goal.Rotation);
+                    int cap=Math.Min((int)MathF.Round(Math.Abs(delta)/world.Salts.MoonDeltaDegrees),best-current-1);
+                    if(cap<1) continue;
+                    string id=delta>0 ? world.Salts.MoonId : world.Salts.SunId;
+                    var prefix=input.Take(input.Length-1).ToList();
+                    int prior=0;
+                    if(prefix[^1].Action==RecipeAction.Salt && prefix[^1].IngredientId==id)
+                    {
+                        prior=prefix[^1].Amount;
+                        prefix.RemoveAt(prefix.Count-1);
+                    }
+                    RecipePlan? Test(int n)
+                    {
+                        var steps=prefix.Append(new RecipeStep(id,id,0,"",null,RecipeAction.Salt,amount:n+prior))
+                            .Append(input[^1]).ToArray();
+                        if(!req.AcceptsSkirts(steps) || SolverRoutes.Replay(req,steps) is not {} rebound) return null;
+                        var hp=RecipeReplay.Run(req,new RecipePlan(1,goal.Id,rebound,"",3),correctFinalPour:false);
+                        if(!hp.Success || hp.Tier!=3) return null;
+                        var plan=new RecipePlan(req.Snapshot.Sequence,goal.Id,rebound,"",3,hp.MinimumHealth,
+                            saltGrains:current+n,usesVortex:rebound.Any(s=>s.Action is RecipeAction.VortexArc or RecipeAction.Vortex),
+                            goalTier:3,rankBySalt:true);
+                        return ReachabilitySearch.ToleratesDrift(req,plan,()=>false) ? plan : null;
+                    }
+                    // Bracket with the nearest angle. Bisection proposes a
+                    // smaller margin only. It never certifies an optimum.
+                    var solution=Test(cap);
+                    if(solution==null) continue;
+                    int lo=0,hi=cap;
+                    while(lo+1<hi)
+                    {
+                        int mid=(lo+hi)/2;
+                        if(Test(mid) is {} cheaper) { solution=cheaper; hi=mid; }
+                        else lo=mid;
+                    }
+                    var floor=req.SkirtFloor(3);
+                    int salt=solution.SaltGrains;
+                    var data=new {map,effect,count,salt,lower=floor.Grains,angle=floor.Angle,geometry=floor.Geometry,
+                        optimal=salt==floor.Grains,plan=Stress.Evaluate(req,solution,3,true)};
+                    File.WriteAllBytes(Path.Combine(folder,$"{map}-{effect}-{count}.json"),JsonSerializer.SerializeToUtf8Bytes(data));
+                    Console.WriteLine($"{map} {effect} x{count} {current}+{hi}={salt}");
+                    best=salt;
+                }
+            });
+        }
+    }
+
     // Evaluate independently of the incumbent. Include unreachable and
     // timed out cases and keep different exact quotas as distinct problems.
     public static void Floors(string[] args)

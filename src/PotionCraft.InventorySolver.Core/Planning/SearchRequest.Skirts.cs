@@ -85,6 +85,7 @@ public sealed partial class SearchRequest
         var floor=new ReachabilityFloor(this,new[] { (1d,profile.MaxTravel) },goal==3);
         var angle=AngleGrainFloor(this,Target,goal);
         geometry=Math.Max(geometry,SkirtGeometryFloor.TerminalGrains(this,goal,Math.Max(angle,geometry)));
+        geometry=Math.Max(geometry,SkirtGeometryFloor.SharedTurnGrains(this,goal,Math.Max(angle,geometry)));
         return new SkirtBounds(floor.From(World.BasePosition).Pieces,angle,geometry);
     }
 

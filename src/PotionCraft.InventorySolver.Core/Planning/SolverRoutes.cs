@@ -165,7 +165,11 @@ internal sealed partial class SolverRoutes
                         break;
                     default: return null;
                 }
-                steps.Add(new RecipeStep(id, name, grind, hint, new Point2(F(f[3]), F(f[4])), action,
+                // A distance-driven arc may intentionally omit its marker.
+                // Supplying a made-up stop would change the heat controller.
+                Point2? marker = action == RecipeAction.VortexArc && f[3].Length == 0 && f[4].Length == 0
+                    ? null : new Point2(F(f[3]), F(f[4]));
+                steps.Add(new RecipeStep(id, name, grind, hint, marker, action,
                     F(f[5]), travel, flags.Contains("E"), flags.Contains("M"), flags.Contains("T"), amount,
                     F(f[9]), f[10].Length == 0 ? null : F(f[10]), adaptiveStir:flags.Contains("A"), queueOnly:flags.Contains("Q")));
                 if (action == RecipeAction.Collect && pickups != null && --left == 0) break;
