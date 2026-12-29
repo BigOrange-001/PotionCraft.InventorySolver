@@ -15,6 +15,17 @@ dotnet "$lab/compound/CompoundSearch.dll" "$lab/maps" 12 16 512 paired Dexterity
 - `plans` 为空代表未找到候选。`overrun` 表示超过本题搜索预算。
 - `plans[0].robust` 表示首选通过模拟扰动检查。回放逐次核对药效等级、库存和危险区。实际游戏执行仍需另测。
 
+## 复核单强效库和减少用盐
+
+以下命令使用本地原版地图。第一条检查整库重放、价格、库存和跨路线拼接，另外用单独的价格上限检查水基三级死灵术，防止重新打包时遗漏更便宜的历史路线。第二条从内置单强效 TSV 的第一列指定路线，最多用 3600 次试算调整用盐量、研磨、搅拌、加水和漩涡弧长。
+
+```powershell
+dotnet "$lab/compound/CompoundSearch.dll" "$lab/maps" --check-library
+dotnet "$lab/compound/CompoundSearch.dll" "$lab/maps" --trim-salt Oil all_Oil-Explosion3_0 3600
+```
+
+减盐工具只读取本项目的内置单强效路线，输出 JSON，不修改游戏或路线库。每个候选都从空锅开始，最终要按原材料库存、完整动作和目标等级复核。`evaluated` 统计调参试算次数，另行执行的最终回放和扰动复核不计入上限。找不到更低价的可重放方案时，`plans` 为空。检查 `robust` 和 `errors` 后再决定如何收录，保留原有的稳健路线。
+
 ## 三道外圈题
 
 下列命令只指定药效和等级，收效顺序由搜索器决定。

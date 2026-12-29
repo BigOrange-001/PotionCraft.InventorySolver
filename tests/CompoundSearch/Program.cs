@@ -5,6 +5,11 @@ using PotionCraftInventorySolver.Core.Model;
 using PotionCraftInventorySolver.Core.Planning;
 
 CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
+if (args is [var fixtures, "--trim-salt", var baseId, var routeId, var attempts])
+{
+    SaltRefit.Run(fixtures, baseId, routeId, int.Parse(attempts));
+    return;
+}
 if (args is [var maps, "--build-travel", var output])
 {
     TravelBuilder.Run(maps, output);
