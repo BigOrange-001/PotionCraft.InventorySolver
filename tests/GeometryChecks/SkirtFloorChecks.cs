@@ -61,6 +61,17 @@ internal static class SkirtFloorChecks
             Bound(Ask(line,new Point2(5,0).Rotate(a),a),"continuous cone "+a,Throw(),Salt(a),Stir(5));
         Bound(Ask(line,new Point2(10,0).Rotate(43),43,2),"one turn rotates two prepaid paths",
             Throw(),Throw(),Salt(43),Stir(10));
+        Bound(Ask(line,east.Rotate(55)+east.Rotate(20)+east,55,3),"throws straddling both turns",
+            Throw(),Salt(35),Throw(),Salt(20),Throw(),Stir(18));
+        Bound(Ask(line,east.Rotate(-60)+east.Rotate(-30)+east+east,-60,4),"mirrored queue with four throws",
+            Throw(),Salt(-30),Throw(),Salt(-30),Throw(),Throw(),Stir(24));
+        Bound(Ask(line,east.Rotate(40)+new Point2(3,0).Rotate(-20),-20,2),"signed reversal inside a queue",
+            Throw(),Throw(),Salt(40),Stir(6),Salt(-60),Stir(3));
+        var pull=new RecipeStep("base:Water","",0,"",new Point2(1,0).Rotate(60),RecipeAction.Pour,travelDistance:2);
+        Bound(Ask(line,new Point2(1,0).Rotate(60)+new Point2(8,0).Rotate(20),20,2),
+            "one partial pour turns the entire queue",Throw(),Throw(),Salt(60),Stir(3),pull,Stir(8));
+        check(SkirtGeometryFloor.SharedTurnGrains(Ask(line,new(0,10),n:2),3,0)>60,
+            "a shared turn budget cannot cover a distant lateral target with two upright throws");
         var folded=World(Herb(new Point2[]{default,new(2,0),default,new(2,0),default,new(2,0)}));
         var far=Ask(folded,new(10,0));
         check(Floor(far)>500,"a far target allows little water to help straighten repeated folds");
@@ -76,6 +87,12 @@ internal static class SkirtFloorChecks
         var gates=new[]{new VortexDefinition("one",new(2,0),new(2,0),.2f,new(0,7)),
             new VortexDefinition("two",new(1,7),new(1,7),.2f,new(0,18))};
         var jumps=World(Herb(straight),gates);
+        var arc=new SolverRoutes.Entry("arc",false,Array.Empty<string>(),"VortexArc,0/7,0,,,0,1.5,,1,0,");
+        var resolved=arc.Resolve(Ask(jumps,new(1,18)));
+        check(resolved is [{ Action:RecipeAction.VortexArc, IngredientId:"vortex:one",
+            ExpectedPosition:null, TravelDistance:1.5f }],"distance-only arc keeps its null feedback marker");
+        check(SkirtGeometryFloor.SharedTurnGrains(Ask(jumps,new(0,18),n:2),3,0)==0,
+            "shared turn support must not rule out a portal jump");
         Bound(Ask(jumps,new Point2(1,18)),"two free portals in the same raw edge",
             Throw(),Stir(2),Portal("one"),Stir(1),Portal("two"),Stir(1));
         check(Floor(Ask(World(Herb(straight),gates,new PhysicsSettings(.04f,default,
@@ -83,6 +100,8 @@ internal static class SkirtFloorChecks
         var bog=World(Herb(straight),physics:new PhysicsSettings(.04f,default,swampPathDeletion:.4f,
             coldStirArc:.02f,useTriggerUpdates:true),zones:new[]{ZoneShape.Circle(ZoneKind.Swamp,new(2,0),1)});
         var probe=Ask(bog,default);
+        check(SkirtGeometryFloor.SharedTurnGrains(Ask(bog,new(0,10),n:2),3,0)==0,
+            "shared turn support is disabled for path deletion");
         var mud=new[]{Throw(),Stir(5),collect};
         var end=RecipeReplay.Run(probe,new RecipePlan(1,probe.Target.Id,mud,""));
         check(end.Position.X<5 && end.Position.X>2,"swamp fixture consumes real path");
