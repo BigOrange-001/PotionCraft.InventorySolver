@@ -1,12 +1,37 @@
 using System;
 using System.Collections.Generic;
 using PotionCraftInventorySolver.Core.Model;
+using PotionCraftInventorySolver.Core.Planning;
 using PotionCraftInventorySolver.Core.Simulation;
 
 namespace PotionCraftInventorySolver.Integrations;
 
 internal static class ProbeInput
 {
+    // A pull to the base is stored as an endpoint in some older scripts.
+    // Its command is to use the entire live radius, even after earlier drift.
+    internal static float PourDistance(RecipeStep step, float radius, Point2 origin)
+    {
+        if (step.ExpectedPosition is { } end)
+        {
+            var finalRadius = end.DistanceTo(origin);
+            if (finalRadius < 1e-6f) return radius;
+            if (step.TravelDistance == 0) return Math.Max(0, radius - finalRadius);
+        }
+        return Math.Min(radius, step.TravelDistance);
+    }
+
+    // At the origin the ladle still turns the bottle (and the paid tail).
+    // Do not chase an overshot marker through the opposite half-turn.
+    internal static float PourAtOrigin(float angle, float target, float origin, float degreesPerUnit)
+    {
+        if (!(degreesPerUnit > 0)) return 0;
+        var remaining = TierRules.DeltaAngle(angle, origin);
+        var wanted = TierRules.DeltaAngle(angle, target);
+        return Math.Sign(remaining) == Math.Sign(wanted) && Math.Abs(wanted) <= Math.Abs(remaining) + .001f
+            ? Math.Abs(wanted) / degreesPerUnit : 0;
+    }
+
     internal static int SaltBatch(int tenths, int remaining, ref int credit) =>
         Math.Min(remaining, ReadyTicks(tenths, ref credit));
 

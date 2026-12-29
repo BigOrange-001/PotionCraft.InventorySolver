@@ -308,7 +308,8 @@ internal sealed class RecipeMapExtractor
         out SearchRequest? request, out string reason, OptimizationMode optimization = OptimizationMode.CostFirst,
         IEnumerable<string>? selectedBonuses = null, int maxTargetTier = 3, IReadOnlyList<EffectGoal>? goals = null,
         bool safeOnly = SearchPolicy.SafeOnlyByDefault, bool allowMinerals = SearchPolicy.AllowMineralsByDefault,
-        bool allowSaltedRainbowCap = SearchPolicy.AllowSaltedRainbowCapByDefault, bool plainRainbowFallback = false)
+        bool allowSaltedRainbowCap = SearchPolicy.AllowSaltedRainbowCapByDefault, bool plainRainbowFallback = false,
+        int exactSkirts = 0, RainbowCapMode? recoveryCap = null)
     {
         request = null; reason = Status;
         if (World == null || !snapshot.IsReady || snapshot.Brew == null || !BeamSearch.IsSupportedBase(snapshot.BaseId) || _baseId != snapshot.BaseId)
@@ -408,7 +409,8 @@ internal sealed class RecipeMapExtractor
             CompoundSpec? compound = null;
             var active = respect && snapshot.Order != null ? snapshot.Order.Requirements
                 .Where(r => r.Mandatory || bonuses.Contains(CustomerBonuses.Key(r))).ToArray() : Array.Empty<RequirementSnapshot>();
-            var cap = SearchPolicy.RainbowMode(snapshot, active, allowSaltedRainbowCap, plainRainbowFallback);
+            var cap = exactSkirts > 0 ? RainbowCapMode.Avoid : recoveryCap ??
+                SearchPolicy.RainbowMode(snapshot, active, allowSaltedRainbowCap, plainRainbowFallback);
             revision += "/rainbow/" + cap;
             var extras = active.Where(r => r.Type == "QuestRequirementsAdditionalEffects").ToArray();
             if (goals?.Count > 0 || extras.Length > 0)
@@ -446,7 +448,9 @@ internal sealed class RecipeMapExtractor
                 revision += "/multi/" + string.Join("|", resolved.Select(g => g.Target.Id + ":" + g.Tier)) + (auto ? "/auto" : "");
             }
             request = new SearchRequest(World, snapshot, target, contact, remaining, path.rotateFixedHints, respect, revision,
-                allowRotationSalts, allowVortex, pendingSegments, optimization, bonuses, maxTargetTier, compound, safeOnly, cap);
+                allowRotationSalts, allowVortex, pendingSegments, optimization, bonuses, maxTargetTier, compound, safeOnly, cap, exactSkirts);
+            if (request.SkirtViolation is { } conflict)
+            { request = null; reason = conflict; return false; }
             reason = ""; return true;
         }
         catch (Exception ex) { reason = "求解快照失败：" + ex.GetBaseException().Message; return false; }

@@ -32,7 +32,7 @@ public sealed class SearchBudget
     private double SliceSeconds(int round, SearchRequest? request)
     {
         if (!Segmented) return Seconds;
-        if (AdaptiveStop && round < 2 && request != null && request.Compound == null &&
+        if (AdaptiveStop && round < 2 && request != null && request.ExactSkirts == 0 && request.Compound == null &&
             DistanceToGoal(request) <= 18 &&
             Math.Abs(Simulation.TierRules.DeltaAngle(request.Snapshot.Brew?.Angle ?? request.World.BaseAngle,
                 request.Target.Rotation)) < 1) return 2;
@@ -46,12 +46,12 @@ public sealed class SearchBudget
         memoryMiB: MemoryMiB, checkpoint: Segmented && round > 0, enableHybridAStar: EnableHybridAStar);
 
     public bool ShouldAdvance(double elapsed, SolverStatus status, bool rejected, int deferredEdges = 0,
-        bool geometryTimedOut = false) => Segmented &&
+        bool geometryTimedOut = false, bool optimizeSalt = false) => Segmented &&
         // Let the last workers unwind. Reopening the queue for the
         // final fraction of a second spent the reserve a second time.
         Seconds - elapsed >= 0.32 && (rejected || status == SolverStatus.BudgetExhausted ||
         status == SolverStatus.BudgetExhaustedFallback ||
-        deferredEdges > 0 && status is SolverStatus.Tier3PlanReady or SolverStatus.OrderPlanReady ||
+        (deferredEdges > 0 || optimizeSalt) && status is SolverStatus.Tier3PlanReady or SolverStatus.OrderPlanReady ||
         geometryTimedOut && !EnableHybridAStar && status==SolverStatus.Tier3PlanReady);
 }
 

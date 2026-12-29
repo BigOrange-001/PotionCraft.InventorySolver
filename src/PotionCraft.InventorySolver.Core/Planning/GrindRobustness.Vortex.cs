@@ -91,7 +91,7 @@ public static partial class GrindRobustness
         return new SearchCandidate(new RecipePlan(p.SnapshotSequence, p.TargetId, combined, p.Consumption, p.PredictedTier, p.MinimumHealth,
             p.MeetsOrder, p.SaltGrains, p.UsesVortex, p.GoalTier, p.MandatoryTier,
             new GrindCertificate(c.DistanceMinimum, c.DistanceMaximum, c.AngleMinimum, c.AngleMaximum, width,
-                Math.Min(p.MinimumHealth, c.ConservativeHealth), true), p.MaterialCost, p.Optimization), candidate.Position, candidate.Angle, candidate.Power);
+                Math.Min(p.MinimumHealth, c.ConservativeHealth), true), p.MaterialCost, p.Optimization, p.RankBySalt), candidate.Position, candidate.Angle, candidate.Power);
     }
 
     private static bool SafeEntryReset(SearchRequest request, IngredientPathProfile profile, Point2 start, float angle, RecipeStep vortexStep, float lo, float hi)

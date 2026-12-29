@@ -26,19 +26,21 @@ public sealed class BrewFramePlan
         _low=Enumerable.Repeat(1f,count).ToArray();
     }
 
-    public static BrewFramePlan Analyze(SearchRequest request,RecipePlan plan)
+    public static BrewFramePlan Analyze(SearchRequest request,RecipePlan plan,int completed=0)
     {
         if (request.World.Map.Zones.Count==0) return new BrewFramePlan(plan.Steps.Count);
+        var tail = completed == 0 ? plan : new RecipePlan(request.Snapshot.Sequence, plan.TargetId,
+            plan.Steps.Skip(completed), "", plan.PredictedTier);
         var simulator=new BrewingSimulator(request.World.Map,request.World.Physics,
             allowVortex:request.AllowVortex,useAtlas:false);
         bool Sample(int ambient,int locked,bool[] pins,float[] low)
         {
             var free=simulator.WithSpoonFrames(ambient);
             var fixedStep=locked==ambient ? free : simulator.WithSpoonFrames(locked);
-            var result=RecipeReplay.Run(request,plan,simulator:free,correctFinalPour:false,
-                pulseDelta:(i,_)=>1f/(pins[i] ? locked : ambient),
-                stepSimulator:i=>pins[i] ? fixedStep : free,
-                onDamage:(i,hp)=>low[i]=Math.Min(low[i],Math.Max(0,hp)));
+            var result=RecipeReplay.Run(request,tail,simulator:free,correctFinalPour:false,
+                pulseDelta:(i,_)=>1f/(pins[completed+i] ? locked : ambient),
+                stepSimulator:i=>pins[completed+i] ? fixedStep : free,
+                onDamage:(i,hp)=>low[completed+i]=Math.Min(low[completed+i],Math.Max(0,hp)));
             return result.Success && result.Tier==plan.PredictedTier;
         }
         return Select(plan.Steps.Count,Sample);

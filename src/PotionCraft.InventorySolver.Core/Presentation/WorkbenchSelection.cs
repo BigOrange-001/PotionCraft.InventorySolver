@@ -50,9 +50,12 @@ public sealed class MaterialSelection
     private readonly HashSet<string> _required = new(StringComparer.Ordinal);
     private readonly HashSet<string> _banned = new(StringComparer.Ordinal);
     public bool NoSalts { get; private set; }
+    public bool SkirtsOnly { get; set; }
     public bool Required(string id) => _required.Contains(id);
     public bool Banned(string id, bool salt) => salt && NoSalts || _banned.Contains(id);
-    public bool Enabled(string id, bool salt) => !Banned(id, salt) && (Required(id) || !_excluded.Contains(id));
+    public bool Enabled(string id, bool salt) => !Banned(id, salt) && (SkirtsOnly
+        ? (salt ? id is "Sun Salt" or "Moon Salt" : id == SearchPolicy.PhantomSkirtId)
+        : Required(id) || !_excluded.Contains(id));
     public void Set(string id, bool enabled)
     {
         if (enabled) _excluded.Remove(id);
@@ -80,7 +83,7 @@ public sealed class MaterialSelection
 
     public GameSnapshot Filter(GameSnapshot source)
     {
-        if (_excluded.Count == 0 && _banned.Count == 0 && !NoSalts) return source;
+        if (!SkirtsOnly && _excluded.Count == 0 && _banned.Count == 0 && !NoSalts) return source;
         return new GameSnapshot(source.Sequence, source.Availability, source.Message, source.BaseId, source.BaseName,
             source.Order, source.Brew, source.Inventory.Where(i => Enabled(i.Id, i.Category == "Salt")), source.Targets);
     }

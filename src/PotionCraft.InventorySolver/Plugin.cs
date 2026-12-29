@@ -47,6 +47,8 @@ public sealed class Plugin : BaseUnityPlugin
     private GameSnapshot _snapshot = GameSnapshot.Waiting(0, "等待游戏加载。");
     private bool _guardReady;
     private bool _startCollapsed;
+    private bool _uiHidden;
+    private bool PanelVisible => !_uiHidden && GameUiState.ShowPanelInCurrentRoom;
     private float _nextCapture;
     private float _nextSkinAttempt;
     private float _nextPositionLog;
@@ -60,7 +62,7 @@ public sealed class Plugin : BaseUnityPlugin
     {
         const Key defaultToggle = Key.Insert;
         _shortcut = Config.Bind("Panel", "ToggleKey", defaultToggle,
-            "Fold or restore the panel. None disables the shortcut. F8 is reserved for quick load.");
+            "Fold or restore the panel. Ctrl + this key hides or restores all solver UI. None disables both shortcuts. F8 is reserved for quick load.");
         // BepInEx keeps the old default in existing installations.
         if (_shortcut.Value == Key.F8) _shortcut.Value = defaultToggle;
         CooperativeSearchEngine.PreferredWorkers = Config.Bind("Search", "Workers", 0,
@@ -82,7 +84,7 @@ public sealed class Plugin : BaseUnityPlugin
         _inputGuard ??= new PointerInputGuard(PluginGuid, point =>
             _garden?.HitTest(point) == true || _panel?.HitTest(point) == true);
         _guardReady = _inputGuard.Install(Logger);
-        _traderTooltips ??= new TraderStockTooltips(() => _layout.TraderStock, () => _layout.UseV3, message => Logger.LogWarning(message));
+        _traderTooltips ??= new TraderStockTooltips(() => !_uiHidden, () => _layout.TraderStock, () => _layout.UseV3, message => Logger.LogWarning(message));
         _traderTooltips.Install();
         _autoHaggle ??= new AutoHaggleController(message => Logger.LogWarning(message), message => Logger.LogInfo(message));
         if (_superGarden.Value) SuperGarden.Set(true, message => Logger.LogWarning(message));
@@ -125,14 +127,20 @@ public sealed class Plugin : BaseUnityPlugin
             SuspendRuntime(); return;
         }
         _runtimeActive = true;
-        var panelVisible = GameUiState.ShowPanelInCurrentRoom;
-        _panel?.SetSceneVisible(panelVisible);
         var toggleKey = _shortcut.Value;
-        if (panelVisible && _panel?.EditingRecipe != true && Application.isFocused && toggleKey is not (Key.None or Key.F8) &&
+        if (_panel?.EditingRecipe != true && Application.isFocused && toggleKey is not (Key.None or Key.F8) &&
             Keyboard.current is { } keyboard && keyboard[toggleKey].wasPressedThisFrame)
         {
-            if (_panel != null) _panel.Toggle(); else _startCollapsed = !_startCollapsed;
+            // Keep the plan and the full/bookmark selection alive during recording.
+            if (keyboard.ctrlKey.isPressed && toggleKey is not (Key.LeftCtrl or Key.RightCtrl))
+                _uiHidden = !_uiHidden;
+            else if (PanelVisible)
+            {
+                if (_panel != null) _panel.Toggle(); else _startCollapsed = !_startCollapsed;
+            }
         }
+        var panelVisible = PanelVisible;
+        _panel?.SetSceneVisible(panelVisible);
         if (Time.unscaledTime >= _nextCapture)
         {
             _nextCapture = Time.unscaledTime + 0.25f;
@@ -146,7 +154,7 @@ public sealed class Plugin : BaseUnityPlugin
                 TryCreatePanel();
             }
             if (_snapshot.IsReady) _panel?.SetSnapshot(_snapshot);
-            panelVisible = GameUiState.ShowPanelInCurrentRoom;
+            panelVisible = PanelVisible;
             _panel?.SetSceneVisible(panelVisible);
             LogSnapshot();
         }
@@ -170,6 +178,7 @@ public sealed class Plugin : BaseUnityPlugin
 
     private void UpdateGarden()
     {
+        if (_uiHidden) { _garden?.Hide(); return; }
         if (Time.unscaledTime < _nextGardenAttempt) return;
         try
         {
@@ -206,7 +215,7 @@ public sealed class Plugin : BaseUnityPlugin
         if (VisibilityPolicy.KeepWhileUnfocused(_runtimeActive, Application.isFocused, inputReady))
         { _panel?.SuspendInteraction(); return; }
         if (!_runtimeActive || !inputReady || !GameUiState.InLoadedGame) { _panel?.SetSceneVisible(false); return; }
-        _panel?.SetSceneVisible(GameUiState.ShowPanelInCurrentRoom);
+        _panel?.SetSceneVisible(PanelVisible);
         _panel?.RefreshRendering();
         _autoHaggle?.Tick(_layout.AutoHaggle, _layout.AutoHaggleStart);
     }
@@ -267,7 +276,7 @@ public sealed class Plugin : BaseUnityPlugin
             };
             _solver.Attach(_panel);
             if (_startCollapsed) _panel.Fold();
-            _panel.SetSceneVisible(GameUiState.ShowPanelInCurrentRoom);
+            _panel.SetSceneVisible(PanelVisible);
             Logger.LogInfo("Native UGUI skin: " + skin.Description);
         }
         catch (Exception ex)

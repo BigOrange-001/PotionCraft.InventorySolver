@@ -35,10 +35,15 @@ public sealed class SharedParetoPool
     {
         var k=candidate.Plan.IngredientCount;
         if(k<0||k>=_best.Length||!candidate.Plan.MeetsOrder)return false;
+        bool skirts = request.ExactSkirts > 0;
+        if (skirts && k != request.RemainingSkirts) return false;
         var old=At(k);
-        if(old!=null&&Compare(candidate,old)>=0)return false;
+        if(old!=null&&Compare(candidate,old,skirts)>=0)return false;
         var ledger=Ledgers.GetValue(request.Snapshot,s=>new MaterialCostLedger(s)).Estimate(candidate.Plan.Steps);
         if(candidate.Plan.MaterialCost==null||Math.Abs(ledger.Added-candidate.Plan.MaterialCost.Added)>.000001)return false;
+        // The zero-salt stopping condition reads this field. A stale total
+        // must never terminate a search or lower another worker's bound.
+        if (skirts && ledger.Added - k != candidate.Plan.SaltGrains) return false;
         if(!new OrderConstraints(request.Snapshot.Order,request.RespectOrder).Accepts(request, candidate.Plan.Steps, candidate.Plan.PredictedTier))return false;
         var trace=new System.Collections.Generic.List<RecipeStep>();
         var replay=RecipeReplay.Run(request,candidate.Plan,trace:trace);
@@ -52,7 +57,7 @@ public sealed class SharedParetoPool
         }
         while(true)
         {
-            old=At(k);if(old!=null&&Compare(candidate,old)>=0)return false;
+            old=At(k);if(old!=null&&Compare(candidate,old,skirts)>=0)return false;
             if(ReferenceEquals(Interlocked.CompareExchange(ref _best[k],candidate,old),old))
             {
                 if (candidate.Plan.PredictedTier==3) PublishBound(k,candidate.Plan.MaterialCost.Added);
@@ -61,9 +66,10 @@ public sealed class SharedParetoPool
             }
         }
     }
-    private static int Compare(SearchCandidate a,SearchCandidate b)
+    private static int Compare(SearchCandidate a,SearchCandidate b, bool skirts)
     {
         var grade=b.Plan.PredictedTier.CompareTo(a.Plan.PredictedTier);if(grade!=0)return grade;
+        if (skirts) return a.Plan.SaltGrains.CompareTo(b.Plan.SaltGrains);
         var cost=(a.Plan.MaterialCost?.Added??double.PositiveInfinity).CompareTo(b.Plan.MaterialCost?.Added??double.PositiveInfinity);
         return cost!=0?cost:CandidateVerification.Compare(a,b);
     }

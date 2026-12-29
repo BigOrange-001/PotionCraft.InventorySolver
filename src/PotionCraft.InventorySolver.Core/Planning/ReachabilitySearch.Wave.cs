@@ -175,7 +175,9 @@ internal sealed partial class ReachabilitySearch
             cheapPortfolio=best>0 && _materials.Take(cheapCount).Max(Efficiency)>=best*.8f;
             if (cheapPortfolio) lane=1;
         }
-        var costLane = lane % 3 != 0;
+        var soloCost = _lane.Count==1 && _lane.Shared.LimitedSteering &&
+            _request.Optimization==OptimizationMode.CostFirst && !_order.PrefersCount;
+        var costLane = soloCost || lane % 3 != 0;
         var variant=wave.Variant;
         float? openingSlack=scout && (wave.Generation>0 || _lane.Index%3==2) ?
             .73f + ((wave.Generation*7 + _lane.Index*3)%13)*.062f : null;
@@ -242,16 +244,17 @@ internal sealed partial class ReachabilitySearch
         var controls = _request.AllowVortex && _world.Map.Vortexes.Count > 0 &&
             Math.Abs(TierRules.DeltaAngle(root.Angle,_world.BaseAngle)) < .00001f &&
             (_lane.Count == 1 || lane % 5 != 3);
-        // A count worker may buy an arbitrary heading, even for upright
-        // targets. A second worker still explores the unrotated contours.
-        var steerCount=!costLane && (lane%6==3 || _lane.Count==1);
+        // With few ingredients, a paid turn can save a whole extra ingredient
+        // even for an upright effect. Still price every grain on these lanes.
+        var steerFreely=soloCost || (!costLane && (lane%6==3 || _lane.Count==1)) ||
+            (_lane.Shared.LimitedSteering && costLane && (lane%6==2 || lane%6==4));
         var rotationWeight=costLane ? priceWeight : .001f;
         TurnChoices? turns=null;
         if (_request.AllowRotationSalts && !_order.ForbidsSalts &&
-            (steerCount || costLane && lane%5!=0 &&
+            (steerFreely || costLane && lane%5!=0 &&
             Math.Abs(TierRules.DeltaAngle(root.Angle,_request.Target.Rotation))>3))
         {
-            var choices=new TurnChoices(_request);
+            var choices=new TurnChoices(_request,_goal);
             if (choices.Available) turns=choices;
         }
         var signatures = _order.MaxIngredientTypes.HasValue || _order.RequiredIngredients.Any() ||
@@ -638,12 +641,12 @@ internal sealed partial class ReachabilitySearch
                     if (near && _order.TerminalMaterialsSatisfied(node.Used.Add(m.Id)) &&
                         WorthTrying(node.Depth+1,node.Cost+m.Price,pool)) CloseQueue(node,m,carry);
                 }
-                if (turns!=null && (!scout || node.Depth==0 || turns.Due(node.Angle)>1) && (steerCount || node.Depth==0 || m.Price<shortest*3.4 || m.Path.Definition.IsTeleportation))
+                if (turns!=null && (!scout || node.Depth==0 || turns.Due(node.Angle)>1) && (steerFreely || node.Depth==0 || m.Price<shortest*3.4 || m.Path.Definition.IsTeleportation))
                 {
                     var heading=lane%2==1 ? aim : _target;
                     turns.Suggest(node,m,heading,lane%4!=2,(grind,stop,spin)=>Offer(node,m,grind,stop,spin:spin),
-                        steerCount,node.Depth==0 ? openingSlack : null);
-                    if (steerCount && near && node.Depth>0 && deltaTarget.Length<=m.Path.Full.Length &&
+                        steerFreely,node.Depth==0 ? openingSlack : null);
+                    if (steerFreely && near && node.Depth>0 && deltaTarget.Length<=m.Path.Full.Length &&
                         _order.TerminalMaterialsSatisfied(node.Used.Add(m.Id))) AimStroke(node,m,deltaTarget);
                 }
                 if ((_lane.Count==1 || lane%4==1 || lane%7==0) &&

@@ -300,6 +300,13 @@ public sealed partial class BrewingSimulator
     public int SwampFrames { get; private set; }
     public int StrongIntervals { get; private set; }
 
+    internal void CountRepeatedMotion(int swampFrames,int strongIntervals)
+    {
+        _cancellation.ThrowIfCancellationRequested();
+        SwampFrames+=swampFrames;
+        StrongIntervals+=strongIntervals;
+    }
+
     public StirResult StirFrames(Point2 position, Polyline path, float angle, float health, float arcPerFrame)
     {
         if (_settings.ColdStirArc > 0)

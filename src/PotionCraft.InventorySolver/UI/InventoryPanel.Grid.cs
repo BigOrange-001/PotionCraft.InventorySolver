@@ -138,7 +138,8 @@ internal sealed partial class InventoryPanel
     }
 
     private void UpdateHint() => _tileHint.text = _hover?.Hint ?? (_stockPage.gameObject.activeSelf
-        ? "左键切换    右键单选    暗色禁用    红色禁用锁定    金色必用"
+        ? ExactSkirts > 0 ? $"限定幻影裙 {ExactSkirts} 份和日月盐，可在设置中关闭" :
+            "左键切换    右键单选    暗色禁用    红色禁用锁定    金色必用"
         : "左键加一级     右键减一级     每种最高三级");
 
     private void SwitchPage(bool stock)

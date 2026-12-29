@@ -39,6 +39,15 @@ if (args.Contains("--path-cost"))
     return;
 }
 var passed = 0;
+PhantomSkirtChecks.Run(Check);
+SkirtFloorChecks.Run(Check);
+SkirtCompoundFloorChecks.Run(Check);
+SkirtStraightenerChecks.Run(Check);
+if (args.Contains("--skirt-quota"))
+{
+    Console.WriteLine($"PASS {passed} PhantomSkirt checks.");
+    return;
+}
 {
     var data=new Point2[]{default,new(.24f,0),new(.24f,0),new(1,2),new(-.15f,1),new(-.15f,1)};
     var raw=data.ToArray();
@@ -1515,6 +1524,84 @@ SearchCandidate? Probe(SearchRequest r, int max = 15, double gold = double.Posit
         new RecipeStep("effect:Test","",0,"",end,RecipeAction.Collect,60,amount:3)}).ToArray();
     var replay=RecipeReplay.Run(Setup(end),new RecipePlan(1,"Water/Test",steps,"",saltGrains:90),correctFinalPour:false);
     Check(replay.Success,"one salt rotation and repeated draws turn both queued ingredients: "+replay.Failure);
+}
+
+{
+    // The only water segment crosses a whirlpool, but neither endpoint
+    // touches it. Two units of unused path remain after the last stir.
+    var ribbon=Herb("ribbon",0,-14);
+    var from=new Point2(12,0);
+    var target=new Point2(6,0);
+    void CheckReturn(float offset,bool allowed,bool turnAway)
+    {
+        var center=new Point2(9,offset);
+        var gate=new VortexDefinition("return",center,center,1.9f,new(19,0));
+        var request=Make(new[]{ribbon},target,rotation:turnAway ? 90 : 0,sun:60,salt:120,
+            portals:new[]{gate},allowVortex:allowed,safeOnly:false);
+        var actions=new[]{
+            new RecipeStep("ribbon","",1,"",default(Point2),queueOnly:true),
+            new RecipeStep("Moon","",0,"",default(Point2),RecipeAction.Salt,90,amount:90),
+            new RecipeStep("ribbon","",0,"",from,RecipeAction.Stir,90,12,stirToEnd:false),
+            new RecipeStep("base:Water","",0,"",target,RecipeAction.Pour,60,6),
+            new RecipeStep(turnAway?"Moon":"Sun","",0,"",target,RecipeAction.Salt,
+                request.Target.Rotation,amount:turnAway ? 30 : 60),
+            new RecipeStep("effect:Test","",0,"",target,RecipeAction.Collect,request.Target.Rotation)
+        };
+        var seed=new RecipePlan(1,request.Target.Id,actions,"",saltGrains:turnAway ? 120 : 150,
+            materialCost:new MaterialCostLedger(request.Snapshot).Estimate(actions));
+        var pool=new SharedParetoPool();
+        Check(pool.Publish(request,new SearchCandidate(seed,target,request.Target.Rotation,1)),"paid return fixture");
+        var held=new IngredientUsage(new Dictionary<string,int>(),new[]{ribbon.Id});
+        var input=new ReachabilitySearch.Inputs{Pool=pool,Materials=new[]{
+            new ReachabilitySearch.Material(ribbon,request.Snapshot.Inventory[0],held,new(1,0))}};
+        var stats=new SearchDiagnostics();
+        ReachabilitySearch.RefineReturns(request,new SearchOptions(2,maxIngredients:1),stats,
+            new OrderConstraints(null,false),()=>false,default,new ReachabilitySearch.Frontier(input,0,1));
+        var best=pool.At(1)!.Plan;
+        if (!allowed || turnAway || offset>2)
+            Check(ReferenceEquals(seed,best) && stats.PumpTests==0,"retain a necessary final dose");
+        else
+            Check(best.SaltGrains==90 && best.MaterialCost!.Added<seed.MaterialCost!.Added &&
+                best.Steps.Count(s=>s.Action==RecipeAction.VortexArc)>1 &&
+                best.Steps.Count(s=>s.Action==RecipeAction.Stir)==1 &&
+                best.Steps[^1].ExpectedRemainingPathLength is >1.99f and <2.01f &&
+                RecipeReplay.Run(request,best,correctFinalPour:false).Success,
+                "free terminal rotation preserves the paid turn, stir and unused path");
+    }
+    CheckReturn(.35f,true,false);
+    CheckReturn(.35f,false,false);
+    CheckReturn(.35f,true,true);
+    CheckReturn(3,true,false);
+}
+
+{
+    // Only a suffix is useful. Both tests need a positive turn followed by
+    // a negative turn, even though the requested effect is upright.
+    void CheckCounterTurns(IngredientDefinition item,Point2 goal,int grains,VortexDefinition? jump=null)
+    {
+        var request=Make(new[]{item},goal,sun:grains,salt:grains,safeOnly:false,
+            portals:jump==null ? null : new[]{jump});
+        var pool=new SharedParetoPool();
+        var input=new ReachabilitySearch.Inputs{Pool=pool,LimitedSteering=true};
+        var lane=new ReachabilitySearch.Frontier(input,jump==null ? 0 : 1,2);
+        var timer=System.Diagnostics.Stopwatch.StartNew();
+        ReachabilitySearch.Find(request,new SearchOptions(5,maxIngredients:1,enableHybridAStar:false),
+            new SearchDiagnostics(),3,new OrderConstraints(null,false),
+            ()=>pool.At(1)!=null || timer.Elapsed.TotalSeconds>2,default,lane);
+        var best=pool.At(1)?.Plan;
+        Check(lane.CounterBest.ContainsKey(item.Id) && best!=null && best.IngredientCount==1 &&
+            best.Steps[1].Action==RecipeAction.Pour &&
+            best.Steps.Where(s=>s.Action==RecipeAction.Salt).Select(s=>s.IngredientId).SequenceEqual(new[]{"Moon","Sun"}) &&
+            best.UsesVortex==(jump!=null) && best.MaterialCost!.Added<=1+grains*.2+.00001 &&
+            RecipeReplay.Run(request,best,correctFinalPour:false).Success,
+            "independent opposite turns after a full return, jump="+(jump!=null));
+    }
+    var curve=Herb("fold",2,-5,native:new Point2[]{default,new(0,4),new(-2,-1),new(2,-5)});
+    CheckCounterTurns(curve,new Point2(-2,-4.5f).Rotate(4)+new Point2(2,-2),4);
+    var via=Herb("bent",4,-4,native:new Point2[]{default,new(0,3),new(0,-2),new(2,-4),new(4,-4)});
+    var gateAt=new Point2(0,-4).Rotate(6);
+    CheckCounterTurns(via,new Point2(1,-11.5f),6,
+        new VortexDefinition("small",gateAt,gateAt,.055f,new(0,-10)));
 }
 
 {

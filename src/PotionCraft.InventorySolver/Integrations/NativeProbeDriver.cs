@@ -266,6 +266,8 @@ internal sealed class NativeProbeDriver
                         break;
                     case RecipeAction.Pour:
                         _startRadius = Radius();
+                        _baseStall = 0;
+                        _lastBaseTurn = float.PositiveInfinity;
                         // Phase.Pour already clamps travel to the current radius. A smaller
                         // radius after drift is fine for play, but still fails an exact probe.
                         if (_beforeAction == null && s.TravelDistance > _startRadius + .0001f)
@@ -380,7 +382,7 @@ internal sealed class NativeProbeDriver
                 if (_beforeAction != null) BrewMotionSpeed.Vortex(_map, _speedTenths);
                 if (_coals.Heat < s.TargetHeat - .00001f) Heat(s.TargetHeat, true);
                 break;
-            case Phase.Pour: Pour(Mathf.Min(_startRadius, s.TravelDistance)); break;
+            case Phase.Pour: Pour(s); break;
             case Phase.Arc: ArcTick(s); break;
             case Phase.BellowsInput:
                 _log(FormattableString.Invariant($"[PhysicsHeat] frame={Time.frameCount} expected={_firstHeat:R} actual={_coals.Heat:R} nativeUpdate=true"));
@@ -692,9 +694,35 @@ internal sealed class NativeProbeDriver
         return Vector2.Distance(p, center);
     }
 
-    private void Pour(float travel)
+    internal float MinimumPour()
     {
-        var remaining = travel - (_startRadius - Radius());
+        var settings = Settings<RecipeMapManagerPouringSettings>.Asset;
+        var swamp = ZonePart.GetZonesActivePartsCount(typeof(SwampZonePart)) > 0;
+        var scale = swamp ? Settings<RecipeMapManagerIndicatorSettings>.Asset.indicatorInSwampSpeed : 1f;
+        return settings.standardSpeedByPouring.Evaluate(.00001f) * Time.deltaTime * scale *
+            ProbeInput.MotionRate(_speedTenths, 0, .05f);
+    }
+
+    private float _lastBaseTurn, _baseStall;
+    private void Pour(RecipeStep step)
+    {
+        var travel = ProbeInput.PourDistance(step, _startRadius, _request.World.BasePosition);
+        var radius = Radius();
+        var remaining = travel - (_startRadius - radius);
+        if (radius <= .00002f && step.ExpectedPosition is { } end &&
+            end.DistanceTo(_request.World.BasePosition) < .000001f)
+        {
+            remaining = ProbeInput.PourAtOrigin(_map.indicatorRotation.Value, step.ExpectedAngle,
+                _request.World.BaseAngle, _request.World.PourDegreesPerUnit);
+            _baseStall = remaining >= _lastBaseTurn - .000001f ? _baseStall + Time.deltaTime : 0;
+            _lastBaseTurn = remaining;
+            if (_baseStall > .5f)
+            {
+                _log("[PhysicsPour] no further rotation at origin, checking live tail");
+                Enter(Phase.Settling);
+                return;
+            }
+        }
         float input;
         var rate = ProbeInput.MotionRate(_speedTenths, remaining, .05f);
         if (_beforeAction == null) input = ProbeInput.PourInput(remaining, _map.GetSpeedOfMovingTowardsBase);
@@ -708,7 +736,7 @@ internal sealed class NativeProbeDriver
         }
         if (input == 0)
         {
-            _log(FormattableString.Invariant($"[PhysicsPour] requested={travel:R} actual={travel-remaining:R} residual={remaining:R} minStep={_map.GetSpeedOfMovingTowardsBase(.00001f):R} seconds={Time.unscaledTime-_since:F3}"));
+            _log(FormattableString.Invariant($"[PhysicsPour] requested={travel:R} actual={_startRadius-radius:R} residual={remaining:R} minStep={_map.GetSpeedOfMovingTowardsBase(.00001f):R} seconds={Time.unscaledTime-_since:F3}"));
             Enter(Phase.Settling);
             return;
         }

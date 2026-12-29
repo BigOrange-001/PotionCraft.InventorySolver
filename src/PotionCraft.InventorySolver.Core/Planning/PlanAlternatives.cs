@@ -42,6 +42,12 @@ public sealed class PlanAlternative
         var grade = valid.Max(c => c.Plan.PredictedTier);
         var pool = valid.Where(c => c.Plan.PredictedTier == grade).Select(c => new PlanAlternative(c)).ToArray();
         var cost = pool.OrderBy(x => x.Candidate, CandidateVerification.ByCost);
+        if (pool[0].Plan.RankBySalt)
+        {
+            var ranked = cost.GroupBy(x => x.Signature).Select(g => g.First()).Take(4).ToArray();
+            foreach (var choice in ranked) choice.Label = choice == ranked[0] ? "省盐" : "备选";
+            return ranked;
+        }
         var fewest = pool.OrderBy(x => x.Candidate, CandidateVerification.ByCount).First();
         var steps = pool.OrderBy(x => x.Plan.Steps.Count).ThenBy(x => x.Cost);
         var safe = pool.OrderBy(x => x.Plan.GrindCertificate?.HasNarrowStep == true)

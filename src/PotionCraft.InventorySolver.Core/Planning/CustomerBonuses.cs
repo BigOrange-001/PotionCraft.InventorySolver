@@ -18,7 +18,7 @@ public static class CustomerBonuses
         Array.Empty<string>() : order.Requirements.Where(r => !r.Mandatory && Supported(r)).Select(Key));
     public static SearchRequest Apply(SearchRequest request)
     {
-        var state = request.Snapshot; var order = state.Order;
+        var state = request.PricingSnapshot; var order = state.Order;
         if (!request.RespectOrder || order == null || request.SelectedBonuses.Count == 0) return request;
         var keys = new HashSet<string>(request.SelectedBonuses, StringComparer.Ordinal);
         if (!order.Requirements.Any(r => !r.Mandatory && Supported(r) && keys.Contains(Key(r)))) return request;
@@ -29,6 +29,6 @@ public static class CustomerBonuses
         return new SearchRequest(request.World, snapshot, request.Target, request.ContactRadius, request.RemainingPath,
             request.RotatePathOnPour, request.RespectOrder, request.Revision + "/bonus", request.AllowRotationSalts,
             request.AllowVortex, request.PendingSegments, request.Optimization, maxTargetTier: request.MaxTargetTier, compound: request.Compound,
-            safeOnly: request.SafeOnly, rainbowCap: request.RainbowCap);
+            safeOnly: request.SafeOnly, rainbowCap: request.RainbowCap, exactSkirts: request.ExactSkirts);
     }
 }

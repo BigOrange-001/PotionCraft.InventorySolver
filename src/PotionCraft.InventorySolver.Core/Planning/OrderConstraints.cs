@@ -89,8 +89,17 @@ public sealed class OrderConstraints
         return true;
     }
 
+    internal string? SkirtViolation(int count)
+    {
+        if (Forbidden(SearchPolicy.PhantomSkirtId) || RequiredIngredients.Any(id => id != SearchPolicy.PhantomSkirtId) ||
+            MaxIngredientTypes < 1 || MaxPieces < count || NoRepeats && count > 1)
+            return $"顾客用料要求与使用 {count} 份幻影裙冲突。";
+        return null;
+    }
+
     public bool Accepts(SearchRequest request, IEnumerable<RecipeStep> steps, int tier)
     {
+        if (!request.AcceptsSkirts(steps)) return false;
         if (request.Compound != null && (request.Compound.Goals.Count == 0 ||
             request.Compound.Goals[0].Tier != tier || !request.Compound.Matches(request, steps))) return false;
         if (RequiresExtra && request.Compound == null) return false;

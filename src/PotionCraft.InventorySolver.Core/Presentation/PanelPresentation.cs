@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using PotionCraftInventorySolver.Core.Model;
+using PotionCraftInventorySolver.Core.Planning;
 
 namespace PotionCraftInventorySolver.Core.Presentation;
 
@@ -81,6 +82,17 @@ public readonly struct CanvasOrderBand
 
 public sealed class StepProgress
 {
+    // Navigation is a view only. Completion, replay and material totals
+    // continue to refer to absolute indices in the original plan.
+    public static (int First, int End) VisibleRange(RecipePlan plan, int index)
+    {
+        const int pageSize = 64;
+        int count = plan.Steps.Count;
+        if (!plan.RankBySalt || count <= pageSize) return (0, count);
+        int first = (index < 0 ? count - 1 : Math.Min(index, count - 1)) / pageSize * pageSize;
+        return (first, Math.Min(first + pageSize, count));
+    }
+
     private readonly HashSet<int> _completed = new HashSet<int>();
     public int Count { get; private set; }
     public int ActiveIndex { get; private set; } = -1;

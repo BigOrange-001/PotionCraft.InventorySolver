@@ -17,6 +17,26 @@ internal sealed partial class SolverRoutes
     internal static Entry[] StrongEntries(string map) =>
         StrongMaps.TryGetValue(map, out var rows) ? rows.Value : Array.Empty<Entry>();
 
+    // Keep the exact-count library out of ordinary searches. IDs begin
+    // with the paid count, which also avoids decoding unrelated scripts.
+    private static readonly Dictionary<string,Lazy<Entry[]>> SkirtMaps =
+        new[] { "Water","Oil","Wine" }.ToDictionary(m=>m,m=>new Lazy<Entry[]>(()=>Load(m,"SkirtRoutes")));
+
+    internal static IEnumerable<Entry> SkirtEntries(SearchRequest request,int? seedCount=null)
+    {
+        if (request.ExactSkirts<=0 || !SearchRequest.IsFreshPot(request) ||
+            !SkirtMaps.TryGetValue(request.Snapshot.BaseId,out var rows)) yield break;
+        var tag=(seedCount??request.ExactSkirts).ToString(System.Globalization.CultureInfo.InvariantCulture)+"/";
+        var wanted=request.Compound==null ? new[] {request.Target.EffectId+":3"} :
+            request.Compound.Goals.Select(g=>g.Target.EffectId+":"+g.Tier).ToArray();
+        // When the time slice is short, try the stress-tested variant before
+        // spending the slice proving that the fragile record misses a stop.
+        var matches = rows.Value.Where(row => row.Id.StartsWith(tag,StringComparison.Ordinal) &&
+            row.Effects.Length==wanted.Length && row.Effects.All(e=>wanted.Contains(e)));
+        foreach (var row in request.SafeOnly ? matches.OrderByDescending(r=>r.Safe) : matches)
+            yield return row;
+    }
+
     internal static SearchCandidate? Strong(SearchRequest request, OrderConstraints rules, SearchOptions options,
         SearchDiagnostics stats, CancellationToken token, Action checkpoint, Func<bool> expired)
     {
@@ -25,7 +45,8 @@ internal sealed partial class SolverRoutes
         var ledger = new MaterialCostLedger(request.Snapshot);
         var mode = rules.PrefersCount ? OptimizationMode.CountFirst : request.Optimization;
         var candidates = new List<(RecipeStep[] Steps, int Count, MaterialCost Cost, bool Safe)>();
-        foreach (var row in StrongEntries(request.Snapshot.BaseId))
+        var library=request.ExactSkirts>0 ? SkirtEntries(request) : StrongEntries(request.Snapshot.BaseId);
+        foreach (var row in library)
         {
             if (row.Effects.Length != 1 || row.Effects[0] != key) continue;
             checkpoint();

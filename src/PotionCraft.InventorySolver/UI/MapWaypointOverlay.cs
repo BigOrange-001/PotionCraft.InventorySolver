@@ -21,6 +21,7 @@ internal sealed class MapWaypointOverlay : IDisposable
     private sealed class StepMarker
     {
         public int StepIndex;
+        public float BadgeWidth;
         public RecipeAction Action;
         public Point2 Position;
         public GameObject Root = null!;
@@ -73,6 +74,7 @@ internal sealed class MapWaypointOverlay : IDisposable
     private Sprite? _discSprite;
     private Material? _lineMaterial;
     private RecipePlan? _builtPlan;
+    private int _builtFirst;
     private string _builtBaseId = "";
     private int _builtTargetLayer = -1;
     private int _builtSortingLayerId;
@@ -87,7 +89,7 @@ internal sealed class MapWaypointOverlay : IDisposable
     }
     public void Hide() => SetVisible(false);
 
-    public void Sync(GameSnapshot snapshot, RecipePlan? plan, StepProgress progress, bool enabled)
+    public void Sync(GameSnapshot snapshot, RecipePlan? plan, StepProgress progress, bool enabled, int focus)
     {
         try
         {
@@ -112,10 +114,11 @@ internal sealed class MapWaypointOverlay : IDisposable
             var targetLayer = binding.ObjectLayer;
             var sortingLayerId = binding.Sort.Layer;
             var baseOrder = MapOverlayPolicy.Order(binding.Sort.Order, 20);
+            var (first, end) = StepProgress.VisibleRange(plan, focus);
 
             var needsRebuild = _root == null ||
                 _parentContainer != container ||
-                !ReferenceEquals(_builtPlan, plan) ||
+                !ReferenceEquals(_builtPlan, plan) || _builtFirst != first ||
                 _builtBaseId != snapshot.BaseId ||
                 _builtTargetLayer != targetLayer ||
                 _builtSortingLayerId != sortingLayerId ||
@@ -123,7 +126,7 @@ internal sealed class MapWaypointOverlay : IDisposable
 
             if (needsRebuild)
             {
-                Rebuild(container, snapshot.BaseId, plan, targetLayer, sortingLayerId, baseOrder);
+                Rebuild(container, snapshot.BaseId, plan, targetLayer, sortingLayerId, baseOrder, first, end);
                 _log?.Invoke("Map waypoints bound: " + _markers.Count + " stops; " + binding.Diagnostic);
             }
 
@@ -175,20 +178,21 @@ internal sealed class MapWaypointOverlay : IDisposable
         }
     }
 
-    private void Rebuild(Transform container, string baseId, RecipePlan plan, int layer, int sortingLayerId, int baseOrder)
+    private void Rebuild(Transform container, string baseId, RecipePlan plan, int layer, int sortingLayerId, int baseOrder, int first, int end)
     {
         ClearMarkers();
         EnsureProceduralAssets();
         EnsureRoot(container, layer);
 
         _builtPlan = plan;
+        _builtFirst = first;
         _builtBaseId = baseId;
         _builtTargetLayer = layer;
         _builtSortingLayerId = sortingLayerId;
         _builtBaseOrder = baseOrder;
         _lastZoomScale = -1f;
 
-        for (var i = 0; i < plan.Steps.Count; i++)
+        for (var i = first; i < end; i++)
         {
             var step = plan.Steps[i];
             if (!step.ExpectedPosition.HasValue) continue;
@@ -256,6 +260,7 @@ internal sealed class MapWaypointOverlay : IDisposable
             _markers.Add(new StepMarker
             {
                 StepIndex = i,
+                BadgeWidth = i < 99 ? 1 : (i + 1).ToString().Length * .5f,
                 Action = step.Action,
                 Position = pos,
                 Root = go,
@@ -375,7 +380,7 @@ internal sealed class MapWaypointOverlay : IDisposable
             m.BadgeDigits.enabled = true;
             m.BadgeBg.color = new Color32(246, 229, 188, 245);
             m.BadgeBg.transform.localPosition = new Vector3(19 * zoomScale, 18 * zoomScale, 0);
-            m.BadgeBg.transform.localScale = Vector3.one * (25 * zoomScale);
+            m.BadgeBg.transform.localScale = new Vector3(m.BadgeWidth, 1, 1) * (25 * zoomScale);
             m.BadgeBg.sortingOrder = _builtBaseOrder - 2;
             m.BadgeDigits.color = new Color32(152, 34, 22, 255);
             m.BadgeDigits.sortingOrder = _builtBaseOrder - 1;
@@ -401,7 +406,7 @@ internal sealed class MapWaypointOverlay : IDisposable
             m.BadgeDigits.enabled = true;
             m.BadgeBg.color = new Color32(232, 211, 166, 225);
             m.BadgeBg.transform.localPosition = new Vector3(16 * zoomScale, 15 * zoomScale, 0);
-            m.BadgeBg.transform.localScale = Vector3.one * (22 * zoomScale);
+            m.BadgeBg.transform.localScale = new Vector3(m.BadgeWidth, 1, 1) * (22 * zoomScale);
             m.BadgeBg.sortingOrder = _builtBaseOrder - 5;
             m.BadgeDigits.color = new Color32(58, 36, 22, 235);
             m.BadgeDigits.sortingOrder = _builtBaseOrder - 4;
@@ -433,7 +438,18 @@ internal sealed class MapWaypointOverlay : IDisposable
     private void ClearMarkers()
     {
         for (var i = 0; i < _markers.Count; i++)
+        {
             if (_markers[i].Root != null) Object.Destroy(_markers[i].Root);
+            // Retain the usual two-digit cache. Larger labels are local to
+            // the current page, even after following a very long route.
+            int number = _markers[i].StepIndex + 1;
+            if (number > 99 && _digitSprites.TryGetValue(number, out var entry))
+            {
+                Object.Destroy(entry.Sprite);
+                Object.Destroy(entry.Tex);
+                _digitSprites.Remove(number);
+            }
+        }
         _markers.Clear();
         if (_root != null)
         {
@@ -447,13 +463,12 @@ internal sealed class MapWaypointOverlay : IDisposable
 
     private Sprite GetOrCreateDigitSprite(int number)
     {
-        var clamped = Mathf.Clamp(number, 1, 99);
-        if (_digitSprites.TryGetValue(clamped, out var cached))
+        if (_digitSprites.TryGetValue(number, out var cached))
             return cached.Sprite;
 
-        var tex = CreateNumberTexture(64, clamped);
+        var tex = CreateNumberTexture(64, number);
         var sprite = Sprite.Create(tex, new Rect(0, 0, 64, 64), new Vector2(0.5f, 0.5f), 64f);
-        _digitSprites[clamped] = (tex, sprite);
+        _digitSprites[number] = (tex, sprite);
         return sprite;
     }
 
@@ -466,10 +481,17 @@ internal sealed class MapWaypointOverlay : IDisposable
         {
             DrawDigit(buffer, size, number, 18f, 12f, 28f, 40f, 3.3f);
         }
-        else
+        else if (number < 100)
         {
             DrawDigit(buffer, size, number / 10, 10f, 15f, 20f, 34f, 2.8f);
             DrawDigit(buffer, size, number % 10, 34f, 15f, 20f, 34f, 2.8f);
+        }
+        else
+        {
+            var digits = number.ToString();
+            var cell = 46f / digits.Length;
+            for (int i = 0; i < digits.Length; i++)
+                DrawDigit(buffer, size, digits[i] - '0', 9f + cell * i, 15f, cell * .9f, 34f, cell * .12f);
         }
 
         tex.SetPixels(buffer);

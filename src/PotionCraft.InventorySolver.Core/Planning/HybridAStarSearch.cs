@@ -112,7 +112,7 @@ public sealed partial class HybridAStarSearch
         SearchRevision? revision = null, long expectedRevision = 0)
     {
         request = CustomerBonuses.Apply(request);
-        _request = request; _options = options ?? new SearchOptions(); _constraints = new OrderConstraints(request.Snapshot.Order, request.RespectOrder);
+        _request = request; _options = (options ?? new SearchOptions()).ForSkirts(request); _constraints = new OrderConstraints(request.Snapshot.Order, request.RespectOrder);
         _planOptimization = _optimization = _constraints.PrefersCount ? OptimizationMode.CountFirst : request.Optimization;
         _prices = new MaterialCostLedger(request.Snapshot);
         _cancellation = cancellation; _revision = revision; _expectedRevision = expectedRevision; _expanded = 0; _depth = 0;
@@ -130,11 +130,11 @@ public sealed partial class HybridAStarSearch
             return Outcome(SolverStatus.Unsupported, "当前基底暂不支持求解：" + request.Snapshot.BaseName + "。仅支持水、油、酒基底。");
         if (_constraints.RequiresExtra && request.Compound == null) return Outcome(SolverStatus.Unavailable, "缺少兼容副效快照。");
         if (_constraints.UnsupportedReason != null) return Outcome(SolverStatus.Unsupported, "必须条件尚未支持：" + _constraints.UnsupportedReason);
-        var violation = _constraints.InitialViolation(request.Snapshot, request.Target, request.RespectOrder);
+        var violation = request.SkirtViolation ?? _constraints.InitialViolation(request.Snapshot, request.Target, request.RespectOrder);
         if (violation != null) return Outcome(SolverStatus.KnownImpossible, violation);
         if (_constraints.RequiredTier < 1 || _constraints.RequiredTier > 3) return Outcome(SolverStatus.Unsupported, "订单要求的等级无法识别。");
         if (brew.CollectedEffects.Count(e => e == request.Target.EffectId) >= 3 && _constraints.RequiredTier == 3)
-            return _constraints.TerminalMaterialsSatisfied(brew.UsedComponents.Where(i => i.IsIngredient).ToDictionary(i => i.Id, i => i.Count)) ?
+            return request.RemainingSkirts == 0 && _constraints.TerminalMaterialsSatisfied(brew.UsedComponents.Where(i => i.IsIngredient).ToDictionary(i => i.Id, i => i.Count)) ?
                 Outcome(SolverStatus.Tier3Reached, "本锅已经收集该三级药效，且用料必须条件已满足。") :
                 Outcome(SolverStatus.Unsupported, "药效已三级，但必选用料尚未满足；暂不为已收集目标规划补料。");
         if (request.Target.Discovery == EffectDiscovery.Collected) return Outcome(SolverStatus.KnownImpossible, "本锅已收集此药效，无法在同一地图点补升等级；请换一锅。");
@@ -281,7 +281,7 @@ public sealed partial class HybridAStarSearch
         if (_root == null) throw new InvalidOperationException("No retained search context.");
         _diagnostics.ResumedSlices++;
         _light.FamilyProbed = false; _heavy.FamilyProbed = false;
-        _options = options ?? _options; _cancellation = cancellation; _revision = revision; _expectedRevision = expectedRevision;
+        _options = (options ?? _options).ForSkirts(_request); _cancellation = cancellation; _revision = revision; _expectedRevision = expectedRevision;
         _timedOut = false; _sliceStart = _watch.Elapsed.TotalSeconds; _watch.Start(); Check();
         var end = _sliceStart + _options.BudgetSeconds; _sliceEnd = end;
         PrepareContinuation();
@@ -826,7 +826,8 @@ public sealed partial class HybridAStarSearch
         Array.Sort(published, CandidateVerification.Compare);
         return new SearchOutcome(status,
         detail + (_nativeCacheCorrections > 0 ? " " + _nativeCacheCorrections + " 条材料路径使用已捕获的原版等距缓存校准。" : ""),
-        published, _expanded, _depth, _watch.Elapsed.TotalSeconds - _sliceStart, _diagnostics);
+        _options.SharedPool == null ? _request.ForDisplay(published) : published,
+        _expanded, _depth, _watch.Elapsed.TotalSeconds - _sliceStart, _diagnostics);
     }
     private sealed class BudgetEndedException : Exception { }
 }

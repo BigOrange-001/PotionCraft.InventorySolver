@@ -26,7 +26,7 @@ public static class GrindExecution
         if (!replay.Success) throw new InvalidOperationException("Certified grinding representative failed forward replay.");
         return new SearchCandidate(new RecipePlan(plan.SnapshotSequence, plan.TargetId, trace, plan.Consumption,
             plan.PredictedTier, Math.Min(plan.MinimumHealth, replay.MinimumHealth), plan.MeetsOrder, plan.SaltGrains,
-            plan.UsesVortex, plan.GoalTier, plan.MandatoryTier, plan.GrindCertificate, plan.MaterialCost, plan.Optimization),
+            plan.UsesVortex, plan.GoalTier, plan.MandatoryTier, plan.GrindCertificate, plan.MaterialCost, plan.Optimization, plan.RankBySalt),
             replay.Position, replay.Angle, candidate.Power);
     }
 }

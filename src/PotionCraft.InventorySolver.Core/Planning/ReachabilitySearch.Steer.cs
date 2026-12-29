@@ -9,6 +9,11 @@ namespace PotionCraftInventorySolver.Core.Planning;
 
 internal sealed partial class ReachabilitySearch
 {
+    // A lower tier may be reached on the near side of the contact disk.
+    // This is a bound for generating moves only. Finish checks the exact tier.
+    private float SteeringSlack(float strongLimit) =>
+        _goal < 3 ? _request.ContactRadius + _world.Physics.Offset.Length : strongLimit;
+
     // Follow the local tangent of the remaining path along a low-risk walk.
     // A stir only ends for an actual salt correction, a material boundary
     // or the target. Adding another item starts a fresh, unrotated path.
@@ -115,7 +120,7 @@ internal sealed partial class ReachabilitySearch
         var path = m.Path.Full;
         if (_options.MaxIngredients < 1 || m.Path.Definition.IsTeleportation ||
             !CanAdd(root.Used,m,root.Cost) || !_order.TerminalMaterialsSatisfied(root.Used.Add(m.Id)) ||
-            !WorthTrying(1,m.Price,pool) || path.Length < _target.DistanceTo(root.Position)-.05f) return;
+            !WorthTrying(1,m.Price,pool) || path.Length < _target.DistanceTo(root.Position)-SteeringSlack(.05f)) return;
         var salts = _world.Salts;
         var sun = _request.Snapshot.Inventory.FirstOrDefault(i => i.Id == salts.SunId && i.Count > 0);
         var moon = _request.Snapshot.Inventory.FirstOrDefault(i => i.Id == salts.MoonId && i.Count > 0);
@@ -125,7 +130,8 @@ internal sealed partial class ReachabilitySearch
         var middle = root.Position + towards*.5f;
         var excess = path.Length - towards.Length;
         var lateral = Math.Min(6f,MathF.Sqrt(Math.Max(0,path.Length*path.Length-towards.Length*towards.Length))*.4f);
-        bool adaptive = _request.Optimization == OptimizationMode.CountFirst || _order.PrefersCount;
+        bool adaptive = _request.Optimization == OptimizationMode.CountFirst || _order.PrefersCount ||
+            _lane.Shared.LimitedSteering && excess < path.Length*.25f;
         if (adaptive)
         {
             // Preserve reach on tight curves; avoid spending turns on long
@@ -149,12 +155,13 @@ internal sealed partial class ReachabilitySearch
             var p = root.Position;
             var spin = 0f;
             var cost = m.Price;
+            int leftSun = sun?.Count ?? 0, leftMoon = moon?.Count ?? 0;
             var steps = new List<RecipeStep> { new(m.Id,m.Path.Definition.Name,1,"投料后先不搅拌",p,
                 expectedAngle:root.Angle,queueOnly:true) };
             while (cursor < path.Length - .005f)
             {
                 Check();
-                if (path.Length - cursor < _target.DistanceTo(p)-.05f) return;
+                if (path.Length - cursor < _target.DistanceTo(p)-SteeringSlack(.05f)) return;
                 if (corner && p.DistanceTo(via) < size*.65f) corner = false;
                 var goal = corner ? via : _target;
                 if (guided && _target.DistanceTo(p) > size * 1.3f)
@@ -195,7 +202,8 @@ internal sealed partial class ReachabilitySearch
                 var grains = (int)Math.Round(correction / unit);
                 if (grains > 0)
                 {
-                    if (salt == null || salt.Count < grains) return;
+                    if (salt == null || grains > (useSun ? leftSun : leftMoon)) return;
+                    if (useSun) leftSun-=grains; else leftMoon-=grains;
                     cost += salt.BasePrice * grains;
                     if (!WorthTrying(1, cost, pool)) return;
                     spin += unit * grains;
@@ -206,9 +214,9 @@ internal sealed partial class ReachabilitySearch
                 steps.Add(new RecipeStep(m.Id,m.Path.Definition.Name,0,"搅至转折点",p,RecipeAction.Stir,
                     root.Angle+spin,arc-cursor,stirToEnd:arc >= path.Length-.0001f));
                 cursor = arc;
-                if (!last && p.DistanceTo(_target) > .04f) continue;
-                if (Finish(steps.ToArray(),p,root.Angle+spin)) Publish();
-                return;
+                if (!last && p.DistanceTo(_target) > SteeringSlack(.04f)) continue;
+                if (Finish(steps.ToArray(),p,root.Angle+spin)) { Publish(); return; }
+                if (last || _goal==3) return;
             }
         }
     }

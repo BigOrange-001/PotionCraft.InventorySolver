@@ -32,7 +32,7 @@ public static partial class GrindRobustness
                     s.IsTeleportation, s.Amount, s.TargetHeat, s.ExpectedRemainingPathLength, s.GrindInterval,
                     Math.Max(s.PositionTolerance, tolerances[i]), s.AdaptiveStir, s.QueueOnly));
                 return new SearchCandidate(new RecipePlan(p.SnapshotSequence, p.TargetId, adjusted, p.Consumption, p.PredictedTier,
-                    p.MinimumHealth, p.MeetsOrder, p.SaltGrains, p.UsesVortex, p.GoalTier, p.MandatoryTier, proof, p.MaterialCost, p.Optimization),
+                    p.MinimumHealth, p.MeetsOrder, p.SaltGrains, p.UsesVortex, p.GoalTier, p.MandatoryTier, proof, p.MaterialCost, p.Optimization, p.RankBySalt),
                     normalized.Position, normalized.Angle, normalized.Power);
             }
         }
@@ -63,7 +63,7 @@ public static partial class GrindRobustness
         var a = Math.Abs(TierRules.DeltaAngle(primary?.ExpectedAngle ?? candidate.Angle, request.Target.Rotation));
         return new SearchCandidate(new RecipePlan(plan.SnapshotSequence, plan.TargetId, steps, plan.Consumption, plan.PredictedTier, plan.MinimumHealth,
             plan.MeetsOrder, plan.SaltGrains, plan.UsesVortex, plan.GoalTier, plan.MandatoryTier,
-            new GrindCertificate(d, d, a, a, hasIngredients ? 0 : 1, plan.MinimumHealth, true), plan.MaterialCost, plan.Optimization), candidate.Position, candidate.Angle, candidate.Power);
+            new GrindCertificate(d, d, a, a, hasIngredients ? 0 : 1, plan.MinimumHealth, true), plan.MaterialCost, plan.Optimization, plan.RankBySalt), candidate.Position, candidate.Angle, candidate.Power);
     }
 
     public static bool VerifyNativeEnvelope(SearchCandidate candidate, SearchRequest request, Func<float, float> distanceCurve,
@@ -227,7 +227,7 @@ public static partial class GrindRobustness
         }
         var plan = candidate.Plan;
         return new SearchCandidate(new RecipePlan(plan.SnapshotSequence, plan.TargetId, result, plan.Consumption, plan.PredictedTier,
-            plan.MinimumHealth, plan.MeetsOrder, plan.SaltGrains, plan.UsesVortex, plan.GoalTier, plan.MandatoryTier, certificate, plan.MaterialCost, plan.Optimization),
+            plan.MinimumHealth, plan.MeetsOrder, plan.SaltGrains, plan.UsesVortex, plan.GoalTier, plan.MandatoryTier, certificate, plan.MaterialCost, plan.Optimization, plan.RankBySalt),
             candidate.Position, candidate.Angle, candidate.Power);
     }
 

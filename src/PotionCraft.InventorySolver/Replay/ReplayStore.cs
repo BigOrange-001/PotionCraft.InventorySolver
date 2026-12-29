@@ -17,10 +17,18 @@ internal static class ReplayStore
         snapshot.Targets.FirstOrDefault(t => "effect:" + t.EffectId == s.IngredientId)?.Name ?? s.IngredientId.Substring(7);
     private static string Grade(int tier) => tier == 3 ? "Ⅲ" : tier == 2 ? "Ⅱ" : "Ⅰ";
 
+    // A resumed multi-effect plan may only have one secondary pickup left.
+    // PredictedTier still describes the primary, which is already in the pot.
+    private static int PickupTier(RecipePlan plan, RecipeStep step, int count)
+    {
+        var primary = plan.TargetId.Substring(plan.TargetId.LastIndexOf('/') + 1);
+        return count == 1 && step.IngredientId == "effect:" + primary ? plan.PredictedTier : step.Amount;
+    }
+
     internal static string Suggest(GameSnapshot snapshot, RecipePlan plan)
     {
         var goals = plan.Steps.Where(s => s.Action == RecipeAction.Collect).ToArray();
-        return goals.Length == 1 ? Effect(snapshot, goals[0]) + " " + Grade(plan.PredictedTier) + " 药剂"
+        return goals.Length == 1 ? Effect(snapshot, goals[0]) + " " + Grade(PickupTier(plan, goals[0], 1)) + " 药剂"
             : goals.Length + "效 · " + string.Join("、", goals.Select(s => Effect(snapshot, s)));
     }
 
@@ -38,7 +46,7 @@ internal static class ReplayStore
     {
         var goals = plan.Steps.Where(s => s.Action == RecipeAction.Collect).ToArray();
         if (goals.Length == 0) throw new InvalidDataException("当前方案没有收效步骤");
-        int Tier(RecipeStep s) => goals.Length == 1 ? plan.PredictedTier : s.Amount;
+        int Tier(RecipeStep s) => PickupTier(plan, s, goals.Length);
         var grade = string.Join("+", goals.Select(s => Grade(Tier(s))));
         // TSV column 6 is always gold, including when the active plan was ranked in V3 points.
         var gold = RecipePricing.ForSearch(snap, false);
