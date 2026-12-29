@@ -66,13 +66,14 @@ internal sealed partial class ReachabilitySearch
         if (sun == null && moon == null) return;
         var pool = _lane.Shared.Pool!;
         var range = root.Position.DistanceTo(_target);
+        var singleReach = _goal==3 ? range+.1f : Math.Max(0,range-SteeringSlack(0));
         bool portals=_request.AllowVortex && _world.Map.Vortexes.Count>0;
         var vitality=Recovery();
         bool retrySingle=retry>0 && (_lane.Index/6+retry)%3!=0 &&
-            _materials.Any(m=>!m.Path.Definition.IsTeleportation && m.Path.Full.Length>range+.1f);
+            _materials.Any(m=>!m.Path.Definition.IsTeleportation && m.Path.Full.Length>singleReach);
         bool pair=!discount && !replacing && _options.MaxIngredients>=2 && _lane.Count>2 && !retrySingle && (_lane.Index%5==2 || retry>0) && range>=12;
         var available = _materials.Where(m => !m.Path.Definition.IsTeleportation &&
-            (m.Path.Full.Length > range+.1f || portals && m.Path.Full.Length > range*.65f || pair)
+            (m.Path.Full.Length > singleReach || portals && m.Path.Full.Length > range*.65f || pair || _request.RemainingSkirts>1)
             && CanAdd(root.Used,m,root.Cost) &&
             _order.TerminalMaterialsSatisfied(root.Used.Add(m.Id)) && WorthTrying(root.Depth+1,root.Cost+m.Price,pool))
             .OrderByDescending(m => m.Path.Full.Length).ToArray();
@@ -103,7 +104,7 @@ internal sealed partial class ReachabilitySearch
                 var used=root.Used.Add(first.Id);
                 var choices=available.Where(m=>CanAdd(used,m,first.Price) &&
                     _order.TerminalMaterialsSatisfied(used.Add(m.Id)) &&
-                    m.Path.Full.Length+first.Path.Full.Length>range).ToArray();
+                    m.Path.Full.Length+first.Path.Full.Length>range-SteeringSlack(0)).ToArray();
                 if (choices.Length>0)
                     second=choices[retry==0 ? (k/2)%choices.Length : retry%3==1 ? 0 : k%Math.Min(4,choices.Length)];
                 if (second!=null && retry>0 && range>=30 && (_lane.Index+retry)%3==0 &&
@@ -117,14 +118,19 @@ internal sealed partial class ReachabilitySearch
             var chain=new List<Material>{first};
             if (second!=null) chain.Add(second);
             if (third!=null) chain.Add(third);
+            if (_request.ExactSkirts>0)
+            {
+                int required=_request.RemainingSkirts-root.Depth;
+                if (required<1 || required>_options.MaxIngredients-root.Depth) return;
+                chain=Enumerable.Repeat(first,required).ToList();
+            }
             Crawl(chain,seconds*(attempt+1)/work);
         }
 
         void Crawl(List<Material> chain,double until)
         {
             int count=root.Depth+chain.Count;
-            var path=chain[0].Path.Full;
-            for (int i=1;i<chain.Count;i++) path=path.Append(chain[i].Path.Full);
+            var path=chain.Count==1 ? chain[0].Path.Full : Polyline.JoinQueued(chain.Select(m=>m.Path.Full).ToArray());
             var cost=root.Cost+chain.Sum(m=>m.Price);
             if (!WorthTrying(count,cost,pool)) return;
             var queue = new MinPriorityQueue<Stroke>();
@@ -181,6 +187,9 @@ internal sealed partial class ReachabilitySearch
                 return new StirResult(minimum>reserve,movement.EndPosition,remaining,minimum);
             }
             bool byCount=_request.Optimization==OptimizationMode.CountFirst || _order.PrefersCount;
+            // Preserve the fast direct jump on broad lanes. Price searches
+            // also need a lane that can spend water instead of rotation salt.
+            bool priceDraw=!byCount && (discount || _lane.Count==1 || _lane.Index%6==2);
             // An already-paid contour has a fixed amount of arc left. Even
             // unlimited rotation cannot exceed that length between free moves.
             var reach=byCount && chain.Count==1 && !replacing && !relay && _reattach==null &&
@@ -220,7 +229,7 @@ internal sealed partial class ReachabilitySearch
             {
                 var remaining = path.Length - from.Cursor;
                 var straight = _target - from.P;
-                if (straight.Length > remaining+.04f && !portals) return;
+                if (straight.Length > remaining+SteeringSlack(.04f) && !portals) return;
                 if (reach!=null && straight.Length>remaining+_request.ContactRadius &&
                     reach.From(from.P,remaining).Pieces>0)
                 {
@@ -232,8 +241,8 @@ internal sealed partial class ReachabilitySearch
                     var parent=new Prefix(from.P,from.Steps,usage,from.Cost,from.Health,root.Angle+from.Spin,count);
                     // A pre-rotated queue can turn back repeatedly in the
                     // same gate. Every stir still starts at the paid cursor.
-                    if (_request.RotatePathOnPour && remaining>.3f && Math.Abs(from.Spin)>.5f &&
-                        byCount)
+                    if ((byCount || priceDraw) && _request.RotatePathOnPour &&
+                        remaining>.3f && Math.Abs(from.Spin)>.5f)
                     {
                         var at = path.AtDistance(from.Cursor);
                         var tangent = (path.AtDistance(TangentCut(path,from.Cursor,straight.Length))-at).Rotate(from.Spin);
@@ -311,7 +320,7 @@ internal sealed partial class ReachabilitySearch
                     var spin = from.Spin + unit * grains;
                     var end = from.P + chord.Rotate(spin);
                     var gap = end.DistanceTo(_target);
-                    if (!portals && gap > path.Length - arc + .045f || gap < .001f && !terminal) return;
+                    if (!portals && gap > path.Length - arc + SteeringSlack(.045f) || gap < .001f && !terminal) return;
                     var stroke = new Stroke(from,end,arc,spin,salt,grains);
                     if (!WorthTrying(count,stroke.Cost,pool)) return;
                     var risk=guided ? (index%3==0 ? 1f : .085f) : .32f;
@@ -344,6 +353,17 @@ internal sealed partial class ReachabilitySearch
                 }
                 if (last > from.Cursor+.003f)
                     Suggest(path.AtDistance(last)-start,last,straight,true);
+                if (_goal<3 && straight.Length>.05f)
+                {
+                    // A shorter stroke can hit the requested tier before the
+                    // centre, saving a turn around the next bend of the path.
+                    var inset = _request.ContactRadius * (_goal==1 ? .8f : .15f);
+                    if (straight.Length > inset)
+                    {
+                        var near=CircleCrossing(path,from.Cursor,start,straight.Length-inset);
+                        if (near>from.Cursor+.003f) Suggest(path.AtDistance(near)-start,near,straight,true);
+                    }
+                }
                 var extension=Point2.Dot(from.P-_target,_axis);
                 if (extension>.02f)
                 {
@@ -510,7 +530,7 @@ internal sealed partial class ReachabilitySearch
                 var gap=RayGap(pos);
                 if (!replacing && count==1) _stats.OneGap=Math.Min(_stats.OneGap ?? float.MaxValue,gap);
                 else if (!replacing) _stats.PairGap=Math.Min(_stats.PairGap ?? float.MaxValue,gap);
-                if (gap < .055f)
+                if (gap < SteeringSlack(.055f))
                 {
                     _stats.ChordFinishes++;
                     if (discount) _stats.PriceStops++;

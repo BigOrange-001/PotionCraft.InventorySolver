@@ -18,14 +18,14 @@ internal sealed class TraderStockTooltips : IDisposable
     private Harmony? _harmony;
     private bool _installed, _attempted;
     private static TraderStockTooltips? _current;
-    private readonly Func<bool> _enabled, _useV3;
+    private readonly Func<bool> _visible, _enabled, _useV3;
     private readonly Action<string> _warning;
     private PropertyInfo? _item, _panel;
     private FieldInfo[] _fields = Array.Empty<FieldInfo>();
     private string _lastWarning = "";
-    public TraderStockTooltips(Func<bool> enabled, Func<bool> useV3, Action<string> warning)
+    public TraderStockTooltips(Func<bool> visible, Func<bool> enabled, Func<bool> useV3, Action<string> warning)
     {
-        _enabled = enabled; _useV3 = useV3; _warning = warning;
+        _visible = visible; _enabled = enabled; _useV3 = useV3; _warning = warning;
     }
     public bool Install()
     {
@@ -61,7 +61,7 @@ internal sealed class TraderStockTooltips : IDisposable
         var current = _current; if (current == null) return;
         try
         {
-            if (__instance == null || __result == null || !GameUiState.InLoadedGame) return;
+            if (!current._visible() || __instance == null || __result == null || !GameUiState.InLoadedGame) return;
             var components = __instance.GetUsedComponents()?.GetSummaryComponents();
             if (components == null) return;
             var entries = components.Where(c => c.Amount > 0 && c.Component is InventoryItem)
@@ -84,7 +84,7 @@ internal sealed class TraderStockTooltips : IDisposable
         var current = _current; if (current == null) return;
         try
         {
-            if (!current._enabled() || __result == null || __instance == null || !GameUiState.InLoadedGame ||
+            if (!current._visible() || !current._enabled() || __result == null || __instance == null || !GameUiState.InLoadedGame ||
                 Managers.Player == null || Managers.Player.Inventory == null || Managers.Trade == null) return;
             var panel = current._panel!.GetValue(__instance);
             if (panel == null) return;

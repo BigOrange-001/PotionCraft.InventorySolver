@@ -28,6 +28,7 @@ public sealed class SearchSession : IDisposable
     private BonusAwareSearch? _engine;
     private SearchRequest? _retained;
     private bool _queuedContinue;
+    private bool _retryWithoutLibrary;
     private bool _engineUsesHybrid;
     private CompletedSearch? _preview;
     private long _deadlineTicks;
@@ -50,14 +51,28 @@ public sealed class SearchSession : IDisposable
             _cancellation?.IsCancellationRequested == false ? first : null;
     }
 
+    // A library hit can set a bound in either the single-effect pool or the
+    // compound frontier before the main thread sees the native curves. If all
+    // candidates failed there, keep the request and deadline, never the bound.
+    public bool RejectSkirtLibrary(CompletedSearch completed)
+    {
+        if (IsRunning || _engine?.Routes == null || completed.Request != _retained ||
+            completed.Request.ExactSkirts == 0 || completed.Outcome.Candidates.Count == 0 ||
+            completed.Outcome.Diagnostics is not { LibraryAccepted: > 0 }) return false;
+        _engine = null;
+        _retryWithoutLibrary = true;
+        return true;
+    }
+
     public bool TryContinue(SearchRequest request, SearchOptions options)
     {
         if (_disposed) throw new ObjectDisposedException(nameof(SearchSession));
         if (IsRunning || _retained?.Revision != request.Revision || _retained.SafeOnly != request.SafeOnly ||
             _retained.AllowVortex != request.AllowVortex || _retained.RainbowCap != request.RainbowCap ||
-            _engine?.RetainedRevision != request.Revision ||
+            _retained.ExactSkirts != request.ExactSkirts ||
+            (!_retryWithoutLibrary && _engine?.RetainedRevision != request.Revision) ||
             _engineUsesHybrid != options.EnableHybridAStar) return false;
-        _queued = _retained; _options = options; _queuedContinue = true; StartQueued(); return true;
+        _queued = _retained; _options = options; _queuedContinue = !_retryWithoutLibrary; StartQueued(); return true;
     }
 
     public void Start(SearchRequest request, SearchOptions options)
@@ -66,7 +81,7 @@ public sealed class SearchSession : IDisposable
         Cancel(); _queued = request; _options = options; StartQueued();
     }
     public void Cancel()
-    { _revision.Advance(); _queued = null; _options = null; _queuedContinue = false; _retained = null; _engine = null; _cancellation?.Cancel(); }
+    { _revision.Advance(); _queued = null; _options = null; _queuedContinue = _retryWithoutLibrary = false; _retained = null; _engine = null; _cancellation?.Cancel(); }
     public void Stop()
     {
         if (_disposed) return;
@@ -90,7 +105,9 @@ public sealed class SearchSession : IDisposable
     {
         if (_task != null || _queued == null || _disposed) return;
         var request = _queued; var options = _options!; var expected = _revision.Current;
-        var continuing = _queuedContinue; var engine = continuing ? _engine! : new BonusAwareSearch { Routes = _routes };
+        var continuing = _queuedContinue;
+        var engine = continuing ? _engine! : new BonusAwareSearch { Routes = _retryWithoutLibrary ? null : _routes };
+        _retryWithoutLibrary = false;
         _engine = engine; _engineUsesHybrid = options.EnableHybridAStar; _queuedContinue = false;
         _queued = null; _running = request; _cancellation = new CancellationTokenSource();
         if (_deadlineTicks > 0)

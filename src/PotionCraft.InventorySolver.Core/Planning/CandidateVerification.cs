@@ -29,7 +29,8 @@ public static class CandidateVerification
 
     internal static bool Covers(RecipePlan a, RecipePlan b) => a.PredictedTier == b.PredictedTier &&
         (a.MeetsOrder || !b.MeetsOrder) && a.IngredientCount <= b.IngredientCount &&
-        a.MaterialCost?.Complete == true && b.MaterialCost?.Complete == true && a.MaterialCost.Added <= b.MaterialCost.Added;
+        (a.RankBySalt && b.RankBySalt ? a.SaltGrains <= b.SaltGrains :
+            a.MaterialCost?.Complete == true && b.MaterialCost?.Complete == true && a.MaterialCost.Added <= b.MaterialCost.Added);
 
     internal static readonly IComparer<SearchCandidate> ByCount =
         Comparer<SearchCandidate>.Create((a, b) => CompareForMode(a, b, OptimizationMode.CountFirst));
@@ -46,6 +47,7 @@ public static class CandidateVerification
         if (order != 0) return order;
         order = b.Plan.PredictedTier.CompareTo(a.Plan.PredictedTier);
         if (order != 0) return order;
+        if (a.Plan.RankBySalt && b.Plan.RankBySalt) return a.Plan.SaltGrains.CompareTo(b.Plan.SaltGrains);
         // Use the same ordering before native verification and when selecting
         // alternatives. Incomplete prices cannot win on a partial sum.
         var count = a.Plan.IngredientCount.CompareTo(b.Plan.IngredientCount);
@@ -70,7 +72,8 @@ public static class CandidateVerification
         var healthB = b.Plan.GrindCertificate?.ConservativeHealth ?? b.Plan.MinimumHealth;
         return healthB.CompareTo(healthA);
     }
-    public static double PrimaryCost(RecipePlan plan) => plan.Optimization == OptimizationMode.CostFirst && plan.MaterialCost != null ?
+    public static double PrimaryCost(RecipePlan plan) => plan.RankBySalt ? plan.SaltGrains :
+        plan.Optimization == OptimizationMode.CostFirst && plan.MaterialCost != null ?
         plan.MaterialCost.Added : plan.IngredientCount;
 }
 

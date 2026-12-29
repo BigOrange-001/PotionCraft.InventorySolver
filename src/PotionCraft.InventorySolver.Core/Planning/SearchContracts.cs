@@ -113,7 +113,7 @@ public sealed class WorldSnapshot
     public AuxiliarySaltSettings? ExtraSalts { get; }
 }
 
-public sealed class SearchRequest
+public sealed partial class SearchRequest
 {
     public static bool IsFreshPot(SearchRequest request)
     {
@@ -128,12 +128,22 @@ public sealed class SearchRequest
         bool rotatePathOnPour, bool respectOrder, string revision, bool allowRotationSalts = true, bool allowVortex = SearchPolicy.AllowVortexByDefault,
         IEnumerable<PendingSegment>? pendingSegments = null, OptimizationMode optimization = OptimizationMode.CostFirst,
         IEnumerable<string>? selectedBonuses = null, int maxTargetTier = 3, CompoundSpec? compound = null,
-        bool safeOnly = SearchPolicy.SafeOnlyByDefault, RainbowCapMode rainbowCap = RainbowCapMode.Avoid)
+        bool safeOnly = SearchPolicy.SafeOnlyByDefault, RainbowCapMode rainbowCap = RainbowCapMode.Avoid, int exactSkirts = 0)
     {
-        World = world; Snapshot = SearchPolicy.ForRainbowMode(snapshot, rainbowCap); Target = target; ContactRadius = contactRadius; RemainingPath = remainingPath;
+        if (exactSkirts < 0) throw new ArgumentOutOfRangeException(nameof(exactSkirts));
+        ExactSkirts = exactSkirts;
+        if (exactSkirts > 0) { rainbowCap = RainbowCapMode.Avoid; optimization = OptimizationMode.CostFirst; }
+        World = world; Target = target; ContactRadius = contactRadius; RemainingPath = remainingPath;
         RotatePathOnPour = rotatePathOnPour; RespectOrder = respectOrder; Revision = revision;
         RainbowCap = rainbowCap;
         AllowRotationSalts = allowRotationSalts && rainbowCap != RainbowCapMode.Plain; AllowVortex = allowVortex;
+        PricingSnapshot = SearchPolicy.ForRainbowMode(snapshot, rainbowCap);
+        if (exactSkirts == 0) Snapshot = PricingSnapshot;
+        else
+        {
+            (Snapshot, RemainingSkirts, SkirtViolation) = PrepareSkirts(PricingSnapshot);
+            Revision += "/skirts/" + exactSkirts;
+        }
         SafeOnly = safeOnly;
         Optimization = optimization;
         SelectedBonuses = Frozen.Copy(selectedBonuses ?? Array.Empty<string>());
@@ -153,7 +163,7 @@ public sealed class SearchRequest
     public bool AllowRotationSalts { get; }
     public RainbowCapMode RainbowCap { get; }
     public bool MatchesSaltSettings(bool allowRotationSalts, bool allowSaltedRainbowCap) =>
-        allowSaltedRainbowCap == (RainbowCap == RainbowCapMode.Salted) &&
+        (ExactSkirts > 0 || allowSaltedRainbowCap == (RainbowCap == RainbowCapMode.Salted)) &&
         AllowRotationSalts == (allowRotationSalts && RainbowCap != RainbowCapMode.Plain);
     public bool AllowVortex { get; }
     public bool SafeOnly { get; }
@@ -198,6 +208,10 @@ public sealed class SearchOptions
     public double BudgetSeconds { get; }
     public int BeamWidth { get; }
     public int MaxIngredients { get; }
+    internal SearchOptions ForSkirts(SearchRequest request) => request.ExactSkirts == 0 || MaxIngredients >= request.RemainingSkirts ? this :
+        new SearchOptions(BudgetSeconds, BeamWidth, request.RemainingSkirts, EnableEnhancedActions, Lane, SharedPool,
+            Capture, Guidance, IngredientFamily, GoldLimit, MemoryMiB, Checkpoint, EnableReachability, Workers, EnableHybridAStar)
+        { OpeningIndex = OpeningIndex, OpeningGroups = OpeningGroups };
     public bool EnableEnhancedActions { get; }
     // BeamWidth is retained as an API-compatible effort setting; there is no beam truncation.
     public int BucketCapacity => Math.Max(4, Math.Min(8, BeamWidth / 32));

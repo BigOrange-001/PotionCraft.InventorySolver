@@ -236,6 +236,7 @@ internal sealed partial class ReachabilitySearch
         actions.Add(new RecipeStep("effect:" + _request.Target.EffectId, "收集 " + PlanSummary.Grade(_goal),
             0, "确认等级后拉风箱收集", stop, RecipeAction.Collect, turn?.ExpectedAngle ?? angle));
         var cost = _prices.Estimate(actions);
+        if (_skirtGrainLimit is int grainsLimit && cost.Added>_request.RemainingSkirts+grainsLimit+.00001) return false;
         if (_lane.Work?.Scout==true && _lane.Shared.Pool is {} shared &&
             cost.Added>shared.GoalGold(_goal)+.00001) return false;
         if (cost.Added > _options.GoldLimit || !_order.Accepts(_request, actions, _goal)) return false;

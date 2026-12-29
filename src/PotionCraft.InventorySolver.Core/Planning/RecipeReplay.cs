@@ -31,8 +31,37 @@ public readonly struct RecipeReplayResult
 
 // Full forward execution with caller-chosen grinding. It is also used by joint boundary
 // checks, so inventory, real leftover paths and special actions cannot disappear in a proof.
-public static class RecipeReplay
+public static partial class RecipeReplay
 {
+    // A measured stroke or pour can differ by a few ulps. Feeding that
+    // distance back into a long queued path can miss the next vortex.
+    public static RecipeStep[] BindCommands(IReadOnlyList<RecipeStep> steps, IReadOnlyList<RecipeStep> trace)
+    {
+        if (trace.Count != steps.Count) throw new ArgumentException("Incomplete replay trace");
+        var commands = new RecipeStep[steps.Count];
+        for (int i = 0; i < steps.Count; ++i)
+        {
+            var s = steps[i];
+            var live = trace[i];
+            var marker = s.AdaptiveStir || s.Action == RecipeAction.VortexArc ? s.ExpectedPosition : live.ExpectedPosition;
+            commands[i] = new RecipeStep(s.IngredientId, s.Name, s.GrindFraction, s.Instruction, marker, s.Action,
+                live.ExpectedAngle, s.TravelDistance, s.StirToEnd, s.MinimumGrind, s.IsTeleportation, s.Amount,
+                s.TargetHeat, live.ExpectedRemainingPathLength, positionTolerance:s.PositionTolerance,
+                adaptiveStir:s.AdaptiveStir, queueOnly:s.QueueOnly);
+        }
+        return commands;
+    }
+
+    // Saved recipes may have been recorded with the safety filter off.
+    // Run the same screen as a search, against today's map before spending.
+    public static bool SafeToReplay(SearchRequest request, RecipePlan plan, Action checkpoint)
+    {
+        var replay = Run(request, plan, checkpoint: checkpoint, correctFinalPour: false);
+        return replay.Success && replay.Tier == plan.PredictedTier && replay.MinimumHealth > 0 &&
+            (!request.SafeOnly || replay.MinimumHealth > ReachabilitySearch.HealthReserve(request.World.Physics) &&
+                ReachabilitySearch.ToleratesDrift(request, plan, () => false, checkpoint: checkpoint));
+    }
+
     public static RecipeReplayResult Run(SearchRequest request, RecipePlan plan, IReadOnlyList<float>? grinds = null,
         IReadOnlyDictionary<string, IngredientPathProfile>? capturedProfiles = null, BrewingSimulator? simulator = null,
         IList<RecipeStep>? trace = null, Action? checkpoint = null, Point2? nominalStart = null,
@@ -51,8 +80,11 @@ public static class RecipeReplay
         Action<float, PendingSegment[]>? onCollect = null, bool correctFinalPour = true,bool followArcMarkers=true,
         Func<int,BrewingSimulator>? stepSimulator=null,Action<int,float>? onDamage=null,
         Action<int,Point2,float,float,Polyline>? observeTail=null,
-        Action<int,Point2,float,Polyline>? observeStroke=null)
+        Action<int,Point2,float,Polyline>? observeStroke=null, ReplayCache? cache=null,int unchanged=-1)
     {
+        var motions=unchanged>0 && cache?.Checkpoint==checkpoint && pulseDelta==null && stepSimulator==null &&
+            observeStroke==null && observeTail==null && observe==null && onCollect==null && onDamage==null && trace==null
+            ? cache : null;
         var profiles = capturedProfiles ?? MakeProfiles(request);
         request = CustomerBonuses.Apply(request);
         var brew = request.Snapshot.Brew!; var position = brew.Position; var angle = brew.Angle; var health = brew.Health; var minimum = health;
@@ -73,6 +105,10 @@ public static class RecipeReplay
         var target = request.Target;
         var radius = request.ContactRadius;
         var nextCollect = -1;
+        // The final throw must contribute actual stirring distance. Its
+        // vertex count identifies the suffix even after rotations and
+        // partial stirs change the length of the path ahead of it.
+        int unstartedSkirtPoints = 0;
         List<Polyline>? queued = null;
         Point2 queueEnd=default;
         float queueArc=0;
@@ -100,7 +136,8 @@ public static class RecipeReplay
                     !profiles.TryGetValue(s.IngredientId, out var profile) || profile.Definition.IsTeleportation != s.IsTeleportation) return Fail();
                 stock[s.IngredientId] = count - 1; used.TryGetValue(s.IngredientId, out count); used[s.IngredientId] = count + 1;
                 var grind = grinds == null ? s.GrindFraction : grinds[index];
-                var path = profile.AtGrind(grind);
+                var path = cache?.Grind(index,profile,grind) ?? profile.AtGrind(grind);
+                if (request.ExactSkirts > 0) unstartedSkirtPoints = path.Points.Count;
                 if (s.QueueOnly)
                 {
                     // Defer geometry until the last contiguous ordinary throw.
@@ -121,7 +158,7 @@ public static class RecipeReplay
                     else if (queued is { Count: > 0 })
                     {
                         queued.Add(path);
-                        pending.Add(new PendingSegment(Polyline.JoinQueued(queued), false));
+                        pending.Add(new PendingSegment(cache?.Join(index,queued) ?? Polyline.JoinQueued(queued), false));
                         queued.Clear();
                         queueArc=0;
                     }
@@ -167,16 +204,23 @@ public static class RecipeReplay
                         distance = Math.Max(0, Point2.Dot(s.ExpectedPosition!.Value - position, direction));
                     }
                     if (distance > segment.Path.Length + 0.0001f) return Fail();
-                    var prefix = s.StirToEnd ? segment.Path : segment.Path.Prefix(distance);
+                    var prefix = s.StirToEnd ? new Polyline.StrokeView(segment.Path) :
+                        new Polyline.StrokeView(segment.Path, distance);
                     travel = prefix.Length;
-                    observeStroke?.Invoke(index,position,angle,prefix);
-                    var moved = Stir(request.World.Physics, simulator, position, prefix, angle, health, checkpoint);
+                    if (unstartedSkirtPoints > 0 && pending.Count == 0 &&
+                        travel > segment.Path.ArcAt(Math.Max(0, segment.Path.Points.Count - unstartedSkirtPoints)) + .0001f)
+                        unstartedSkirtPoints = 0;
+                    observeStroke?.Invoke(index,position,angle,s.StirToEnd ? segment.Path : segment.Path.Prefix(distance));
+                    var moved = motions==null ? Stir(request.World.Physics, simulator, position, prefix, angle, health, checkpoint) :
+                        motions.Stroke(index,unchanged,simulator,request.World.Physics,position,angle,health,segment.Path,
+                            prefix,s.StirToEnd ? float.PositiveInfinity : distance,checkpoint);
                     if (onDamage!=null && moved.Minimum<health) onDamage(index,moved.Minimum);
                     minimum = Math.Min(minimum, moved.Minimum);
                     position = moved.EndPosition;
                     health = moved.Health;
                     if (!moved.Success) return new RecipeReplayResult(position,angle,minimum,moved.Reason,index+1);
-                    var tail = s.StirToEnd ? Polyline.Empty : segment.Path.TailRelative(distance);
+                    var tail = s.StirToEnd ? Polyline.Empty :
+                        cache?.Tail(index,segment.Path,distance) ?? segment.Path.TailRelative(distance);
                     if (tail.Length > 0.0001f) pending.Insert(0, new PendingSegment(tail, false));
                 }
             }
@@ -211,7 +255,7 @@ public static class RecipeReplay
                 var moved = simulator.Pour(position, end, basePosition, angle, request.World.BaseAngle, speed, health, out var finalAngle, extra);
                 if (onDamage!=null && moved.Minimum<health) onDamage(index,moved.Minimum);
                 if (!moved.Success) return Fail(moved.Reason); health = moved.Health; minimum = Math.Min(minimum, moved.Minimum); position = end; angle = finalAngle;
-                if (request.RotatePathOnPour) for (var i = 0; i < pending.Count; i++) pending[i] = new PendingSegment(pending[i].Path.Rotate(rotation), pending[i].IsTeleportation);
+                if (request.RotatePathOnPour) RotatePending(rotation);
             }
             else if (s.Action == RecipeAction.Salt)
             {
@@ -244,14 +288,15 @@ public static class RecipeReplay
                 var moved = simulator.RotateInPlace(position, angle, delta, health);
                 if (onDamage!=null && moved.Minimum<health) onDamage(index,moved.Minimum);
                 if (!moved.Success) return Fail(moved.Reason); health = moved.Health; minimum = Math.Min(minimum, moved.Minimum); angle += delta;
-                for (var i = 0; i < pending.Count; i++) pending[i] = new PendingSegment(pending[i].Path.Rotate(delta), pending[i].IsTeleportation);
+                RotatePending(delta);
             }
             else if (s.Action == RecipeAction.Vortex)
             {
                 var vortex = simulator.TouchingVortex(position, angle, extraClearance: 0);
                 if (!request.AllowVortex || vortex == null || "vortex:" + vortex.Id != s.IngredientId) return Fail();
-                var moved = simulator.SimulateVortex(vortex, position, angle, health, s.TargetHeat, out _,
-                    pulseDelta==null ? null : frame=>pulseDelta(index,frame),checkpoint);
+                var moved = motions==null ? simulator.SimulateVortex(vortex, position, angle, health, s.TargetHeat, out _,
+                    pulseDelta==null ? null : frame=>pulseDelta(index,frame),checkpoint) :
+                    motions.Vortex(index,unchanged,simulator,position,angle,health,vortex,s.TargetHeat,checkpoint);
                 if (onDamage!=null && moved.Minimum<health) onDamage(index,moved.Minimum);
                 if (!moved.Success) return Fail(moved.Reason); health = moved.Health; minimum = Math.Min(minimum, moved.Minimum); position = vortex.ExitCenter;
             }
@@ -285,6 +330,8 @@ public static class RecipeReplay
                 if (tier != (compound == null ? plan.PredictedTier : s.Amount) ||
                     !simulator.Move(position, position, angle, health).Success || simulator.TouchingVortex(position, angle) != null)
                     return Fail("Collect");
+                if (index == plan.Steps.Count - 1 && (unstartedSkirtPoints > 0 || !request.AcceptsSkirts(plan.Steps)))
+                    return Fail("PhantomSkirt quota");
                 onCollect?.Invoke(health, pending.ToArray());
                 if (index == plan.Steps.Count - 1)
                     return new RecipeReplayResult(constraints.TerminalMaterialsSatisfied(used), position, angle, minimum, plan.PredictedTier);
@@ -297,6 +344,15 @@ public static class RecipeReplay
             // An unbound search prefix has no saved stop to scale from. Its
             // actual endpoint anchors the following radial pull.
             nominalPosition = s.ExpectedPosition ?? position;
+            void RotatePending(float degrees)
+            {
+                for (var i=0;i<pending.Count;i++)
+                {
+                    var part=pending[i];
+                    var path=cache?.Rotate(index,part.Path,degrees) ?? part.Path.Rotate(degrees);
+                    pending[i]=new PendingSegment(path,part.IsTeleportation);
+                }
+            }
             void Record()
             {
                 if (trace == null && observe == null && observeTail==null) return;

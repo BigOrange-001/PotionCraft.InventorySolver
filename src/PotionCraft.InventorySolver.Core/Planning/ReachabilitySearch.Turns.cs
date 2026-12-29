@@ -27,14 +27,16 @@ internal sealed partial class ReachabilitySearch
         private readonly List<(InventoryEntry salt,float step)> _stock=new();
         private float _unit=float.PositiveInfinity;
         internal bool Available => _stock.Count>0;
-        internal TurnChoices(SearchRequest request)
+        internal TurnChoices(SearchRequest request,int tier=3)
         {
             _goal=request.Target.Rotation;
-            float lo=0,hi=180;
-            for (int i=0;i<18;i++)
+            // An off-centre tier I contact need not spend salt on facing.
+            float lo=tier==1 ? 180 : 0,hi=180;
+            float threshold=tier==2 ? request.World.Tiers.Middle : 1;
+            for (int i=0;tier>1 && i<18;i++)
             {
                 var mid=(lo+hi)*.5f;
-                if (request.World.Tiers.RawPower(0,mid)>=1) lo=mid; else hi=mid;
+                if (request.World.Tiers.RawPower(0,mid)>=threshold) lo=mid; else hi=mid;
             }
             _slack=lo;
             var settings=request.World.Salts;
@@ -142,7 +144,7 @@ internal sealed partial class ReachabilitySearch
             var tangent=curve.AtDistance(Math.Min(t+.008f,curve.Length))-curve.AtDistance(t-.008f);
             var stop=Math.Clamp(t+Point2.Dot(tangent,diff)/Math.Max(tangent.Length,1e-6f),.01f,curve.Length);
             var end=node.Position+curve.AtDistance(stop).Rotate(unit*grains);
-            if (RayGap(end)>.056f) continue;
+            if (RayGap(end)>SteeringSlack(.056f)) continue;
             var name=m.Path.Definition.Name;
             var full=teleport || stop>curve.Length-.005f;
             var steps=Append(node.Steps,

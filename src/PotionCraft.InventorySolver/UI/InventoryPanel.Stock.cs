@@ -30,6 +30,7 @@ internal sealed partial class InventoryPanel
     private readonly Dictionary<string, int> _counts = new(StringComparer.Ordinal);
     private readonly Dictionary<Group, (TMP_Text Count, Button Toggle)> _groups = new();
     private RectTransform _stockGrid = null!;
+    private CanvasGroup _stockCommands = null!;
     private (int, int, int) _catalogSize;
     private static readonly string[] PreferredOrder = (
         "Waterbloom|Firebell|Terraria|Windbloom|Lifeleaf|Goodberry|StinkMushroom|MadMushroom|WitchMushroom|Tangleweed|" +
@@ -44,6 +45,7 @@ internal sealed partial class InventoryPanel
     private void BuildStockPage()
     {
         var actions = UguiControls.Row(_stockPage, "InventoryCommands", 32, 6);
+        _stockCommands = actions.gameObject.AddComponent<CanvasGroup>();
         _ui.Button(actions, "ReadStock", "读取库存", () => SetGroup(Bulk.Inventory), primary: true);
         _ui.Button(actions, "Allow", "全部允许", () => SetGroup(Bulk.All));
         _ui.Button(actions, "Exclude", "全部禁用", () => SetGroup(Bulk.None));
@@ -122,7 +124,7 @@ internal sealed partial class InventoryPanel
 
     private bool Enabled(string id) => _selectionMaterials.Enabled(id, _items[id].Kind == Group.Salt);
     private int Stock(string id) => _counts.TryGetValue(id, out var count) ? count : 0;
-    private bool Editable(string id) => Stock(id) > 0 && !_selectionMaterials.Required(id) &&
+    private bool Editable(string id) => ExactSkirts == 0 && Stock(id) > 0 && !_selectionMaterials.Required(id) &&
         !_selectionMaterials.Banned(id, _items[id].Kind == Group.Salt);
     private bool AllOn(Group group) => _items.Keys.Where(k => _items[k].Kind == group && Editable(k)).All(Enabled);
 
@@ -141,7 +143,7 @@ internal sealed partial class InventoryPanel
 
     private void SetGroup(Bulk mode, Group? group = null)
     {
-        if (!EditingAllowed) return;
+        if (!EditingAllowed || ExactSkirts > 0) return;
         foreach (var key in _items.Keys)
         {
             if (group != null && _items[key].Kind != group) continue;
@@ -162,6 +164,7 @@ internal sealed partial class InventoryPanel
     private void PaintStock()
     {
         if (!_stockPage.gameObject.activeSelf) return;
+        _stockCommands.interactable = ExactSkirts == 0;
         foreach (var pair in _items)
         {
             var id = pair.Key;
@@ -169,7 +172,8 @@ internal sealed partial class InventoryPanel
             var amount = Stock(id);
             var banned = _selectionMaterials.Banned(id, item.Kind == Group.Salt);
             var required = _selectionMaterials.Required(id);
-            var status = banned ? "顾客禁用" : required ? "顾客指定" : amount == 0 ? "缺货" : Enabled(id) ? "允许使用" : "已禁用";
+            var status = banned ? "顾客禁用" : ExactSkirts > 0 && !Enabled(id) ? "幻影裙模式禁用" :
+                required ? "顾客指定" : amount == 0 ? "缺货" : Enabled(id) ? "允许使用" : "已禁用";
             item.Tile.Hint = $"{item.Name} · 库存 {amount} · {status}";
             if (item.Kind == Group.Salt && id != "Sun Salt" && id != "Moon Salt")
                 item.Tile.Hint += " · 当前求解仅支持旋转盐";

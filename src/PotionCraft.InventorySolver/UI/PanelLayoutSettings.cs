@@ -19,6 +19,8 @@ internal sealed class PanelLayoutSettings
     private readonly ConfigEntry<bool> _adaptiveStop, _allowMinerals, _allowSaltedRainbowCap, _useV3;
     private readonly ConfigEntry<int> _transparency, _brewSpeed;
     private readonly ConfigEntry<int> _gapPercent;
+    private readonly ConfigEntry<bool> _skirtMode;
+    private readonly ConfigEntry<int> _skirtCount;
 
     public SearchBudget Budget => new SearchBudget(_seconds.Value, _segmented.Value, _memoryMiB.Value, _hybrid.Value,
         _adaptiveStop.Value, _gapPercent.Value);
@@ -40,7 +42,9 @@ internal sealed class PanelLayoutSettings
         _safeOnly = config.Bind("Search", "SafeOnly", SearchPolicy.SafeOnlyByDefault, "只选保留生命余量且通过操作误差检查的路线。");
         _allowVortex = config.Bind("Search", "AllowVortex", SearchPolicy.AllowVortexByDefault, "允许利用漩涡。");
         _allowMinerals = config.Bind("Search", "AllowMinerals", SearchPolicy.AllowMineralsByDefault, "允许新加入矿物（晶体），不影响盐和漩涡。");
-        _useV3 = config.Bind("Search", "UseV3Points", false, "使用炼金术士宝典 V3 积分比较路线，关闭时使用游戏基础价。");
+        _skirtMode = config.Bind("Search", "PhantomSkirtsOnly", false, "限定幻影裙份数，只允许日盐和月盐，按总粒数选路。");
+        _skirtCount = config.Bind("Search", "ExactSkirts", 1, $"整锅幻影裙总份数（1 到 {SearchPolicy.MaxSkirts}），包括已经投进锅里的份数。");
+        _useV3 = config.Bind("Search", "UseV3Points", false, "使用炼金术士宝典 V3 积分计价，关闭时使用游戏基础价。幻影裙模式下只影响显示。");
         _allowSaltedRainbowCap = config.Bind("Search", "AllowSaltedRainbowCap", SearchPolicy.AllowSaltedRainbowCapByDefault,
             "允许使用彩虹盖和连续加盐转向。关闭时优先不用彩虹盖，必要时仅尝试不加盐的备选。");
         _transparency = config.Bind("Solver", "PanelTransparency", 0, "求解器面板透明度（0 到 80%）。");
@@ -88,6 +92,8 @@ internal sealed class PanelLayoutSettings
     public bool AllowVortex { get => _allowVortex.Value; set => _allowVortex.Value = value; }
     public bool AllowMinerals { get => _allowMinerals.Value; set => _allowMinerals.Value = value; }
     public bool UseV3 { get => _useV3.Value; set => _useV3.Value = value; }
+    public bool SkirtMode { get => _skirtMode.Value; set => _skirtMode.Value = value; }
+    public int SkirtCount { get => Mathf.Clamp(_skirtCount.Value, 1, SearchPolicy.MaxSkirts); set => _skirtCount.Value = value; }
     public bool AllowSaltedRainbowCap { get => _allowSaltedRainbowCap.Value; set => _allowSaltedRainbowCap.Value = value; }
     public int Transparency { get => Mathf.Clamp(_transparency.Value, 0, 80); set => _transparency.Value = Mathf.Clamp(value, 0, 80); }
     public bool TraderStock { get => _traderStock.Value; set => _traderStock.Value = value; }

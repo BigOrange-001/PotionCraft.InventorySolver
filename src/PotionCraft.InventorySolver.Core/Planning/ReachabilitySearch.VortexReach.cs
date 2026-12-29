@@ -145,7 +145,8 @@ internal sealed partial class ReachabilitySearch
     // A draw toward the near rim buys rotation. Spiral onto the far side
     // to replenish the draw distance, keeping the paid tail in the queue.
     // No action-count limit: each cycle must reduce angular error.
-    internal Prefix? DrawInGate(Prefix start, VortexDefinition gate, float turn)
+    internal Prefix? DrawInGate(Prefix start, VortexDefinition gate, float turn,
+        Func<Prefix,bool>? stopAfterDraw = null)
     {
         var node=start;
         var origin=_world.BasePosition;
@@ -185,7 +186,7 @@ internal sealed partial class ReachabilitySearch
                 if (gained<=.001f) break;
                 node=drawn;
                 remaining-=gained;
-                if (remaining<=.08f) break;
+                if (stopAfterDraw?.Invoke(node)==true || remaining<=.08f) break;
             }
             var radial=node.Position-gate.EntryCenter;
             var theta=MathF.Atan2(Point2.Cross(outward,radial),Point2.Dot(outward,radial));

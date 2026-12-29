@@ -41,6 +41,14 @@ internal sealed partial class ReachabilitySearch
         return true;
     }
 
+    private ShapeBvh HazardTree()
+    {
+        var shared=_lane.Shared;
+        lock (shared.ContactGate)
+            return shared.Hazards ??= new ShapeBvh(_world.Map.Zones.Where(z=>
+                z.Kind is ZoneKind.Strong or ZoneKind.Excluded or ZoneKind.ForcefieldEdge).ToArray());
+    }
+
     private bool Avoid(RecipeReplayResult failure,RecipeStep rejected,int attempt,
         out Point2 normal,out float distance)
     {
@@ -60,11 +68,7 @@ internal sealed partial class ReachabilitySearch
             return true;
         }
         if (rejected.Action is not (RecipeAction.Stir or RecipeAction.Ingredient or RecipeAction.Pour)) return false;
-        var shared=_lane.Shared;
-        ShapeBvh tree;
-        lock (shared.ContactGate)
-            tree=shared.Hazards ??= new ShapeBvh(_world.Map.Zones.Where(z=>
-                z.Kind is ZoneKind.Strong or ZoneKind.Excluded or ZoneKind.ForcefieldEdge).ToArray());
+        var tree=HazardTree();
         p+=_world.Physics.Offset.Rotate(failure.Angle);
         float Clearance(Point2 x) => tree.SignedDistance(x,out _)-_world.Physics.Radius;
         var c=Clearance(p);

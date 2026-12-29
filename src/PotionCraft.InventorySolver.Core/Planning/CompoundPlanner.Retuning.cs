@@ -173,13 +173,15 @@ public static partial class CompoundPlanner
             {
                 internal readonly StrokeProgram Program;
                 internal readonly int Index, Remove, Salt, Omit;
+                internal readonly int OtherSalt, OtherAmount;
                 internal readonly Material? Second;
                 internal readonly float SecondGrind;
                 internal readonly Material? Substitute;
                 internal readonly float Grind;
                 internal readonly double Cost, Merit;
                 internal Edit(StrokeProgram program,int index,Material? herb,float grind,double price,
-                    double merit,int remove=0,int salt=0,Material? second=null,float secondGrind=0,int omit=0)
+                    double merit,int remove=0,int salt=0,Material? second=null,float secondGrind=0,int omit=0,
+                    int otherSalt=0,int otherAmount=0)
                 {
                     Program=program;
                     Index=index;
@@ -192,6 +194,8 @@ public static partial class CompoundPlanner
                     SecondGrind=secondGrind;
                     Omit=omit;
                     Salt=salt;
+                    OtherSalt=otherSalt;
+                    OtherAmount=otherAmount;
                 }
             }
 
@@ -592,7 +596,7 @@ public static partial class CompoundPlanner
                     else if (s.Action==RecipeAction.Pour) Pour(_x[4*i+2],s);
                     else if (s.Action==RecipeAction.Salt)
                     {
-                        int count=i==_edit.Index ? _edit.Salt : s.Amount;
+                        int count=i==_edit.Index ? _edit.Salt : i==_edit.OtherSalt ? _edit.OtherAmount : s.Amount;
                         if (count==0) continue;
                         float delta=count*(s.IngredientId==_world.Salts.SunId ?
                             _world.Salts.SunDeltaDegrees : _world.Salts.MoonDeltaDegrees);

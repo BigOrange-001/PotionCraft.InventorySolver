@@ -5,6 +5,31 @@ using PotionCraftInventorySolver.Core.Planning;
 using PotionCraftInventorySolver.Core.Simulation;
 
 CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
+if (args.FirstOrDefault()=="--skirt-lines")
+{
+    SkirtLineChecks.Run(args);
+    return;
+}
+if (args.FirstOrDefault()=="--skirt-floors")
+{
+    SkirtLibrary.Floors(args);
+    return;
+}
+if (args.FirstOrDefault()=="--audit-skirts")
+{
+    SkirtLibrary.Audit(args);
+    return;
+}
+if (args.FirstOrDefault()=="--pack-skirts")
+{
+    SkirtLibrary.Pack(args);
+    return;
+}
+if (args.FirstOrDefault()=="--skirts")
+{
+    SkirtBatch.Run(args);
+    return;
+}
 if (args is ["--atlas", var inputs, var output])
 {
     MotionMap.Export(inputs,output);

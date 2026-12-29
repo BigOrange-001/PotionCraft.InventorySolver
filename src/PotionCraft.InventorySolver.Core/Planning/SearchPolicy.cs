@@ -14,6 +14,8 @@ public static class SearchPolicy
     public const bool AllowMineralsByDefault = false;
     public const bool AllowSaltedRainbowCapByDefault = false;
     public const string RainbowCapId = "RainbowCap";
+    public const string PhantomSkirtId = "PhantomSkirt";
+    public const int MaxSkirts = SharedParetoPool.MaxCount;
 
     public static RainbowCapMode RainbowMode(GameSnapshot state, IEnumerable<RequirementSnapshot> active,
         bool allowSalted, bool fallback)

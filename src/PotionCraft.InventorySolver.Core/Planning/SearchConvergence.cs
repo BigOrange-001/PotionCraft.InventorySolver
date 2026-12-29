@@ -31,6 +31,14 @@ public sealed class SearchConvergence
     public bool Observe(SearchBudget budget, SearchRequest request, RecipePlan? plan, double elapsedSeconds)
     {
         Reason = "";
+        if (request.ExactSkirts > 0)
+        {
+            if (plan is not { IsFallback: false, MeetsOrder: true, PredictedTier: > 0 } ||
+                !request.AcceptsSkirts(plan.Steps)) return false;
+            if (plan.SaltGrains!=request.SkirtFloor(plan.PredictedTier).Grains) return false;
+            Reason = plan.SaltGrains==0 ? "已找到无需新增盐的方案" : "已达到路径与瓶身转角所需的盐量下界";
+            return true;
+        }
         if (!budget.AdaptiveStop || !budget.Segmented || plan == null || plan.IsFallback ||
             !plan.MeetsOrder || plan.PredictedTier <= 0 || plan.MaterialCost?.Complete != true)
         {

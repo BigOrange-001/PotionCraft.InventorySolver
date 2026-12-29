@@ -176,7 +176,7 @@ internal sealed partial class SolverController : IDisposable
         _log("Search started: target=" + target.Id + ", base=" + snapshot.BaseId + ", map=" + request!.World.Map.Version +
             ", budget=" + _budget.Seconds + "s, segmented=" + _budget.Segmented + ", memoryMiB=" + _budget.MemoryMiB + ", respectOrder=" + panel.RespectOrder +
             ", minerals=" + panel.AllowMinerals + ", rainbow=" + request.RainbowCap + ", salts=" + request.AllowRotationSalts + ", vortex=" + panel.AllowVortex + ", safeOnly=" + panel.SafeOnly + ", maxTier=" + panel.MaxTargetTier +
-            ", hybrid=" + _budget.EnableHybridAStar);
+            ", hybrid=" + _budget.EnableHybridAStar + ", exactSkirts=" + request.ExactSkirts);
     }
 
     private bool TryPanelRequest(GameSnapshot snapshot, EffectTarget target, InventoryPanel panel,
@@ -185,7 +185,7 @@ internal sealed partial class SolverController : IDisposable
             out request, out reason, panel.Optimization, panel.SelectedBonuses,
             replayGoals == null ? panel.MaxTargetTier : replayGoals[0].Tier,
             replayGoals == null ? panel.CompoundGoals : replayGoals.Length > 1 ? replayGoals : Array.Empty<EffectGoal>(),
-            panel.SafeOnly, true, panel.AllowSaltedRainbowCap, plainRainbowFallback);
+            panel.SafeOnly, true, panel.AllowSaltedRainbowCap, plainRainbowFallback, panel.ExactSkirts);
 
     private bool Matches(GameSnapshot snapshot, SearchRequest request)
     {
@@ -270,14 +270,16 @@ internal sealed partial class SolverController : IDisposable
                 _log(FormattableString.Invariant($"[Search] approved tier={verified.Plan.PredictedTier} cost={(verified.Plan.MaterialCost == null ? "?" : RecipePricing.Number(verified.Plan.MaterialCost.Added, panel.UseV3))} unit={(panel.UseV3 ? "V3" : "gold")} ingredients={verified.Plan.IngredientCount} minimumHealth={verified.Plan.MinimumHealth:F4}"));
         }
         var rejected = verified == null && result.Candidates.Count > 0;
+        var retryWithoutLibrary = rejected && !final && _session.RejectSkirtLibrary(completed);
         var status = verified != null ? PlanSummary.Status(verified.Plan) : result.Status;
         // An exhausted state space can answer in less than one frame. Do not
         // relaunch identical searches for the full five minutes in that case.
         _stalledSegments = result.Seconds < .15 && result.Expanded == _lastExpanded ? _stalledSegments + 1 : 0;
         _lastExpanded = result.Expanded;
-        var advance = !final && _stalledSegments < 3 && !_session.DeadlineReached &&
-            _budget.ShouldAdvance(_elapsed.Elapsed.TotalSeconds, status, rejected, statsNow?.DeferredEdges ?? 0,
-                statsNow?.GeometryTimedOut==true);
+        var advance = !final && !_session.DeadlineReached && (retryWithoutLibrary
+            ? _budget.Seconds - _elapsed.Elapsed.TotalSeconds >= .32
+            : _stalledSegments < 3 && _budget.ShouldAdvance(_elapsed.Elapsed.TotalSeconds, status, rejected, statsNow?.DeferredEdges ?? 0,
+                statsNow?.GeometryTimedOut==true, validation.ExactSkirts > 0 && verified?.Plan.SaltGrains > 0));
         if (advance && _convergence.Observe(_budget, validation, verified?.Plan, _elapsed.Elapsed.TotalSeconds))
         {
             _checkpointNote += "  ·  " + _convergence.Reason;
@@ -286,7 +288,8 @@ internal sealed partial class SolverController : IDisposable
         }
         // Only spend the last slice on unsalted caps when no verified route exists.
         // Start a separate frontier without changing the original click deadline.
-        if (!final && verified == null && _fallback == null && completed.Request.RainbowCap == RainbowCapMode.Avoid &&
+        if (!final && verified == null && _fallback == null && completed.Request.ExactSkirts == 0 &&
+            completed.Request.RainbowCap == RainbowCapMode.Avoid &&
             SearchPolicy.TryPlainCapInRemainingTime(_budget, _elapsed.Elapsed.TotalSeconds, advance) &&
             fresh.Inventory.Any(i => i.Id == SearchPolicy.RainbowCapId && i.Count > 0) &&
             panel.SelectedTarget is { } target &&
@@ -300,9 +303,15 @@ internal sealed partial class SolverController : IDisposable
         }
         if (advance)
         {
-            var next = Math.Min(_round + 1, 3);
+            var next = retryWithoutLibrary ? 0 : Math.Min(_round + 1, 3);
             if (_session.TryContinue(completed.Request, _budget.Options(next, _elapsed.Elapsed.TotalSeconds, completed.Request)))
             {
+                if (retryWithoutLibrary)
+                {
+                    _lastExpanded = -1; _stalledSegments = 0;
+                    _checkpointNote = "  ·  库中方案未通过原版复核，正在重新搜索";
+                    _log("[Search] Native verification rejected all skirt library candidates. Restarting without the library or its bound.");
+                }
                 if (verified != null)
                 {
                     _fallback = completed;
@@ -315,6 +324,7 @@ internal sealed partial class SolverController : IDisposable
                         _preview = new CompletedSearch(completed.Request, new SearchOutcome(status, result.Detail,
                             new[] { verified.Candidate }, result.Expanded, result.Depth, result.Seconds,
                             validationRequest: validation));
+                        if (completed.Request.ExactSkirts > 0) _fallback = _preview;
                         _publishedTechDetail = $"第 {_segment} 段已复核 · {_elapsed.Elapsed.TotalSeconds:F2} 秒";
                         ShowChoice(panel, completed.Request, 0);
                     }
@@ -386,16 +396,23 @@ internal sealed partial class SolverController : IDisposable
         ShowChoice(panel, request, index);
     }
 
-    private void ShowChoice(InventoryPanel panel, SearchRequest request, int index, int completed = 0)
+    private void ShowChoice(InventoryPanel panel, SearchRequest request, int index, int completed = 0,
+        BrewFramePlan? recoveryFrames = null)
     {
         _choice = index;
         var plan = _choices[index].Plan;
-        var frames = BrewFramePlan.Analyze(request, plan);
-        panel.SetPlan(plan, request.Snapshot, completed, frames);
+        var frames = recoveryFrames ?? BrewFramePlan.Analyze(request, plan);
+        panel.SetPlan(plan, request.PricingSnapshot, completed, frames);
         panel.SetAlternatives(_choices, index);
         _publishedStatus = PlanSummary.Status(plan);
         _stockWarning = false;
         var salt = plan.SaltGrains > 0 ? $" · 盐 {plan.SaltGrains} 粒" : " · 无盐";
+        if (request.ExactSkirts > 0)
+        {
+            var previousSalt = request.Snapshot.Brew!.UsedComponents.Where(i => i.Category == "Salt").Sum(i => i.Count);
+            salt = $" · 整锅幻影裙 {request.ExactSkirts} 份，盐共 {previousSalt + plan.SaltGrains} 粒";
+            if (recoveryFrames == null && request.AtKnownSaltFloor(plan)) salt += "（该份数理论最低）";
+        }
         var vortex = _choices[index].Vortex ? " · 含漩涡" : "";
         _publishedDetail = (request.SafeOnly ? "" : "允许冒险，未检查操作误差。") + _bonusNotice + PlanSummary.Describe(plan) +
             (plan.IsFallback ? "，可继续搜索。" : "。") +
@@ -420,7 +437,7 @@ internal sealed partial class SolverController : IDisposable
         reason = "计划上下文已变化，请重新求解。";
         if (plan == null || !current.IsReady || current.Brew == null || current.BaseId != initial.Snapshot.BaseId ||
             _panel?.SelectedTarget?.Id != initial.Target.Id || _map.World?.Map.Version != initial.World.Map.Version ||
-            _panel.RespectOrder != initial.RespectOrder ||
+            _panel.RespectOrder != initial.RespectOrder || _panel.ExactSkirts != initial.ExactSkirts ||
             !initial.MatchesSaltSettings(_panel.AllowRotationSalts, _panel.AllowSaltedRainbowCap) ||
             _panel.AllowVortex != initial.AllowVortex || _panel.SafeOnly != initial.SafeOnly ||
             _panel.MaxTargetTier != initial.MaxTargetTier) return false;

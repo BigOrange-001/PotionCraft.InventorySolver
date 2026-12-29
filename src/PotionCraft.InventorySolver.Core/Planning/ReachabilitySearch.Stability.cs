@@ -237,6 +237,12 @@ internal sealed partial class ReachabilitySearch
             return false;
         }
         var steps = plan.Steps;
+        var cache=request.ExactSkirts>0 && steps.Count>=8
+            ? new RecipeReplay.ReplayCache(Math.Min(steps.Count,2048),checkpoint) : null;
+        RecipeReplayResult Probe(RecipePlan sample,BrewingSimulator? worker,IReadOnlyList<float>? grinds=null,
+            Func<int,int,float>? pulseDelta=null,PulseTiming pulseTiming=PulseTiming.WithCooling,int unchanged=-1) =>
+            RecipeReplay.RunObserved(request,sample,grinds,simulator:worker,checkpoint:checkpoint,
+                correctFinalPour:false,pulseDelta:pulseDelta,pulseTiming:pulseTiming,cache:cache,unchanged:unchanged);
         // A compound recipe can collect its primary effect first. The
         // terminal margin then belongs to a different target and grade.
         var lastGoal = request.Compound != null && steps.Count > 0
@@ -253,8 +259,7 @@ internal sealed partial class ReachabilitySearch
             {
                 var (hz, phase, spoon) = Cadences[index];
                 var probe = spoon ? simulator.WithSpoonFrames(hz, phase) : simulator.WithRenderCadence(hz, phase);
-                var result = RecipeReplay.Run(request, plan, simulator: probe, checkpoint: checkpoint,
-                    pulseDelta: (_, _) => 1f / hz, correctFinalPour: false);
+                var result = Probe(plan,probe,pulseDelta:(_,_)=>1f/hz);
                 return (result, probe.SwampFrames > 0);
             }
             var workers = checkpoint == null && steps.Count > 4 ? parallel : null;
@@ -311,9 +316,8 @@ internal sealed partial class ReachabilitySearch
                 int hz=(i/5) switch { 0=>30,1=>60,2=>144,_=>240 };
                 int phase=i%5;
                 var probe=worker!.WithBoneMargin(hz,(phase+.25f)/5,margin);
-                return RecipeReplay.Run(request,plan,simulator:probe,checkpoint:checkpoint,
-                    pulseDelta:(_,_)=>1f/hz,pulseTiming:phase%2==0 ? PulseTiming.AfterCooling : PulseTiming.WithCooling,
-                    correctFinalPour:false);
+                return Probe(plan,probe,pulseDelta:(_,_)=>1f/hz,
+                    pulseTiming:phase%2==0 ? PulseTiming.AfterCooling : PulseTiming.WithCooling);
             })) return false;
         }
         var g = new float[steps.Count];
@@ -325,15 +329,14 @@ internal sealed partial class ReachabilitySearch
                 g[i] = Math.Clamp(steps[i].GrindFraction + (((mask ^ trial) & 1) == 0 ? .0001f : -.0001f), 0, 1);
             }
             if (expired()) return false;
-            var result = RecipeReplay.Run(request, plan, g, simulator:simulator, checkpoint:checkpoint, correctFinalPour:false);
+            var result = Probe(plan,simulator,g);
             if (!Safe(result)) return false;
         }
         var bends = steps.Any(s => s.Action is RecipeAction.VortexArc or RecipeAction.Vortex);
         if (bends)
         {
             var corners=new List<RecipePlan>(lanes);
-            bool CheckCorners() => CheckGroup(corners.Count,(i,worker)=>
-                RecipeReplay.Run(request,corners[i],simulator:worker,checkpoint:checkpoint,correctFinalPour:false));
+            bool CheckCorners() => CheckGroup(corners.Count,(i,worker)=>Probe(corners[i],worker));
             foreach (var corner in EntryCorners(request,plan))
             {
                 corners.Add(corner);
@@ -347,8 +350,7 @@ internal sealed partial class ReachabilitySearch
             {
                 int fps=rates[i/2];
                 var timing=i%2==0 ? PulseTiming.WithCooling : PulseTiming.AfterCooling;
-                return RecipeReplay.Run(request,plan,simulator:worker,checkpoint:checkpoint,
-                    pulseDelta:(_,_)=>1f/fps,pulseTiming:timing,correctFinalPour:false);
+                return Probe(plan,worker,pulseDelta:(_,_)=>1f/fps,pulseTiming:timing);
             })) return false;
         }
         // A high refresh rate can change the very last cooling tick
@@ -385,8 +387,7 @@ internal sealed partial class ReachabilitySearch
                 ShortQueueCorner(steps,altered,g);
                 if (expired()) return false;
                 var shortQueue=new RecipePlan(plan.SnapshotSequence,plan.TargetId,altered,plan.Consumption,plan.PredictedTier);
-                if (!Safe(RecipeReplay.Run(request,shortQueue,g,simulator:simulator,
-                    checkpoint:checkpoint,correctFinalPour:false))) return false;
+                if (!Safe(Probe(shortQueue,simulator,g))) return false;
             }
             var rand = new Random(152401);
             int ordinary=bends || plan.SaltGrains>0 ? 32 : 8;
@@ -435,8 +436,7 @@ internal sealed partial class ReachabilitySearch
                     int seed=offset+j;
                     var probe=seed<ordinary ? worker : worker!.WithSpoonFrames(hz,(seed*.618034f)%1);
                     var clock=jitter && seed>=ordinary+frames/2 ? new Random(152401+seed) : null;
-                    return RecipeReplay.Run(request,sample,grinds,simulator:probe,checkpoint:checkpoint,
-                        pulseTiming:MixedTiming(seed,ordinary,cycle),correctFinalPour:false,
+                    return Probe(sample,probe,grinds,pulseTiming:MixedTiming(seed,ordinary,cycle),
                         pulseDelta:!bends ? null : (step,frame) =>
                             (1+.16f*(clock==null ? MathF.Sin(step*3.31f+frame*1.61f+seed) : (float)(2*clock.NextDouble()-1)))/hz);
                 })) return false;
@@ -462,7 +462,7 @@ internal sealed partial class ReachabilitySearch
                     int i=controls[j/2];
                     changed[i]=Shift(steps[i],j%2==0 ? -.0005f : .0005f);
                     var input=new RecipePlan(plan.SnapshotSequence,plan.TargetId,changed,plan.Consumption,plan.PredictedTier);
-                    return RecipeReplay.Run(request,input,simulator:worker,checkpoint:checkpoint,correctFinalPour:false);
+                    return Probe(input,worker,unchanged:i);
                 })) return false;
             }
         }
@@ -481,9 +481,9 @@ internal sealed partial class ReachabilitySearch
             var altered=steps.ToArray();
             var variant=new RecipePlan(plan.SnapshotSequence,plan.TargetId,altered,plan.Consumption,plan.PredictedTier);
             for (int i=0;i<steps.Count;i++) g[i]=steps[i].GrindFraction;
-            RecipeReplayResult Run(bool modify) => RecipeReplay.Run(request,modify ?
+            RecipeReplayResult Run(bool modify) => Probe(modify ?
                     new RecipePlan(plan.SnapshotSequence,plan.TargetId,altered,plan.Consumption,plan.PredictedTier) : variant,
-                    g,simulator:simulator,checkpoint:checkpoint,correctFinalPour:false);
+                    simulator,g,unchanged:steps.Count);
             var nominal=Run(false);
             if (!Safe(nominal)) return false;
             int start=request.Compound==null ? DriftStart(plan) : 0;

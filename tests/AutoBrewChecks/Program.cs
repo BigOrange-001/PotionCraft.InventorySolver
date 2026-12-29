@@ -487,6 +487,95 @@ Check(undershoot.Steps.Count == 3 && undershoot.Steps[1].Action == RecipeAction.
 var unavailable = new RecipePlan(1, east.Id, new[] { exitStep, flower, Collect("East") }, "");
 Check(VortexRecovery.Recover(fromExit, unavailable, 1, 1f/60, default) == null, "respect stock on the unspent suffix");
 
+// Reconstruct the three missed water collections from their logged, rounded
+// poses. Isolate end-angle correction by making the unused curve unavailable.
+{
+    CurveModel Line(float intercept, float slope, float max) => new(new[] {
+        new CurveKey(0, intercept, slope, slope), new CurveKey(max, intercept + max * slope, slope, slope) });
+    var tiers = new TierRules(Line(1.02f, -.36f, 1), Line(0, -1f/600f, 180), .6f);
+    var field = new MapGeometry(78, new Bounds2(-45, -45, 45, 45), Array.Empty<ZoneShape>());
+    var salty = new WorldSnapshot(field, world.Physics, tiers, world.Ingredients, default, 0, 1,
+        new RotationSaltSettings("Sun","Sun",-.36f,"Moon","Moon",.36f));
+    InventoryEntry SaltEntry(string id, int n) => new(id, id, "Salt", n, false, .1, 1, true);
+    foreach (var (id, gx, gy, x, y, angle) in new[] {
+        ("Slowness", 8.41f, -29.56f, 8.4096f, -29.5585f, 11.93f),
+        ("StoneSkin", -.72f, -23f, -.7191f, -23.0004f, 11.91f),
+        ("Strength", .74f, -16.28f, .7414f, -16.2799f, 11.93f) })
+    {
+        var effect = new EffectTarget("Water/" + id, id, id, new Point2(gx, gy), 0, EffectDiscovery.Known);
+        var measured = Pot(x:x, y:y, angle:angle, touching:id, tier:2);
+        var step = new RecipeStep("", "", 0, "", effect.Position, RecipeAction.Pour, angle, .1f);
+        var intended = new RecipePlan(1, effect.Id, new[] { step, Collect(id) }, "");
+        SearchRequest At(BrewSnapshot b, int stock = 1, bool allow = true, Polyline? rest = null) =>
+            new(salty, new GameSnapshot(1, SnapshotAvailability.Ready, "", "Water", "", null, b,
+                new[] { SaltEntry("Sun",stock), SaltEntry("Moon",stock) }, new[] { effect }), effect, .5f,
+                rest ?? Polyline.Empty, true, false, "stop", allowRotationSalts:allow);
+        var start = At(Pot());
+        var missGuard = new AutoBrewGuard(intended, Pot(), 0);
+        Check(missGuard.NeedsCollectionRecovery(measured, 1) && !missGuard.NeedsVortexRecovery(measured, 1) &&
+            tiers.Tier(measured.Position.DistanceTo(effect.Position), angle, .5f) == 2, "actual II " + id);
+        SearchCandidate? Fix(SearchRequest r, bool one = true, bool free = true) =>
+            VortexRecovery.Recover(r, intended, 1, 1f/60, default, start, one, free);
+        var repaired = Fix(At(measured))?.Plan;
+        Check(repaired != null && repaired.SaltGrains == 1 && repaired.Steps.Count == 3 &&
+            repaired.Steps[1].IngredientId == "Sun" && repaired.Steps[1].Amount == 1 &&
+            repaired.Steps[2].Action == RecipeAction.Collect && Math.Abs(repaired.MaterialCost!.Added - .1) < .00001,
+            "one Sun grain and updated ledger " + id);
+        Check(Fix(At(measured), false) == null && Fix(At(measured,0)) == null && Fix(At(measured,1,false)) == null,
+            "spent budget, empty stock and disabled salt " + id);
+        Check(Fix(At(Pot(x:x,y:y,angle:-angle,touching:id,tier:2)))?.Plan.Steps[1].IngredientId == "Moon" &&
+            Fix(At(Pot(x:x,y:y,angle:13,touching:id,tier:2),99)) == null, "opposite sign and no multi-grain rescue " + id);
+        var path = new Polyline(new[] { default(Point2), effect.Position - measured.Position });
+        var freePlan = Fix(At(measured,rest:path))?.Plan;
+        Check(freePlan is { SaltGrains: 0 } && freePlan.Steps[1].Action == RecipeAction.Stir, "free tail first " + id);
+        var candidates = VortexRecovery.Choices(At(measured,rest:path),intended,1,1f/60,default,start,true,true);
+        Check(candidates.Length > 1 && candidates[0].Plan.SaltGrains == 0 &&
+            candidates.All(c=>c.Plan.SaltGrains == 0 || c.Plan.Steps[1].Action == RecipeAction.Salt) &&
+            candidates.Any(c=>c.Plan.SaltGrains == 1), "native verification has a fallback without charging twice " + id);
+        var resume = new RecipePlan(1, effect.Id, new[] { Collect(id) }, "");
+        var firstFix = VortexRecovery.Choices(At(measured),resume,0,1f/60,default,At(measured),true,true);
+        Check(firstFix.Length > 0 && firstFix[0].Plan.Steps[0].Action == RecipeAction.Salt &&
+            firstFix[0].Plan.Steps.Count == 2, "resumed cauldron can correct its first action " + id);
+        // Both effects lie at this stop. Spending the last available grain on
+        // the first must never change the tier or exhaust stock for the second.
+        SearchCandidate? Pair(float rotation, bool laterSalt)
+        {
+            var other = new EffectTarget("Water/Next","Next","Next",effect.Position,rotation,EffectDiscovery.Known);
+            var spec = new CompoundSpec(new[] { new EffectGoal(effect,3,.5f), new EffectGoal(other,2,.5f) });
+            SearchRequest Two(BrewSnapshot b) => new(salty,At(b).Snapshot,effect,.5f,Polyline.Empty,
+                true,false,"pair",allowRotationSalts:true,compound:spec);
+            var pair = new List<RecipeStep> { step, Collect(id,3) };
+            if (laterSalt) pair.Add(new RecipeStep("Sun","Sun",0,"",effect.Position,RecipeAction.Salt,amount:1));
+            pair.Add(Collect("Next",2));
+            return VortexRecovery.Recover(Two(measured),new RecipePlan(1,effect.Id,pair,"",3,saltGrains:laterSalt?1:0),
+                1,1f/60,default,Two(Pot()),true,false);
+        }
+        Check(Pair(-10,false)?.Plan.SaltGrains == 1 && Pair(0,false)==null && Pair(-10,true)==null,
+            "revalidate later tiers and reserved grains before turning " + id);
+        var paid = new BrewSnapshot(measured.Position, angle-.36f, 1, 0, 0, id, 3, "", 0,
+            new[] { SaltEntry("Sun",1) }, Array.Empty<string>(), new BrewMotion(0));
+        var fixedStop = new AutoBrewGuard(repaired!, Pot(), 0);
+        fixedStop.Check(measured, 1, true);
+        fixedStop.Check(paid, 2, true);
+        Reject(() => fixedStop.Check(measured, 2, true), "undelivered grain cannot trigger collection " + id);
+        Check(AutoBrewGuard.Grains(paid) == 1 && !fixedStop.NeedsCollectionRecovery(paid, 2), "read actual grains " + id);
+    }
+    Check(AutoBrewGuard.SaltSummary(603,604,true).Contains("604") &&
+        AutoBrewGuard.SaltSummary(603,604,true).Contains("603"), "distinguish measured and planned grains");
+    Check(driftGuard.NeedsMotionRecovery(Pot(1,x:.15f),1) &&
+        !driftGuard.NeedsMotionRecovery(Pot(1,x:.001f),1), "only significant non-vortex drift needs rebinding");
+    Check(ProbeInput.PourAtOrigin(330,350,0,20)==1 && ProbeInput.PourAtOrigin(30,10,0,20)==1 &&
+        ProbeInput.PourAtOrigin(5,10,0,20)==0 && ProbeInput.PourAtOrigin(5,355,0,20)==0 &&
+        ProbeInput.PourAtOrigin(5,0,0,0)==0, "origin correction follows the turn towards base without overshooting");
+    var toOrigin = new RecipeStep("base:Oil", "", 0, "", default(Point2), RecipeAction.Pour);
+    var radialStop = new RecipeStep("base:Oil", "", 0, "", new Point2(.25f,0), RecipeAction.Pour);
+    var fixedTravel = new RecipeStep("base:Oil", "", 0, "", new Point2(.25f,0), RecipeAction.Pour, travelDistance:.4f);
+    Check(ProbeInput.PourDistance(toOrigin,.97088f,default)==.97088f &&
+        ProbeInput.PourDistance(radialStop,1,default)==.75f &&
+        ProbeInput.PourDistance(fixedTravel,1,default)==.4f && ProbeInput.PourDistance(fixedTravel,.2f,default)==.2f,
+        "replay Oil and Wine marker-only pours without scaling an explicit partial pull");
+}
+
 // Two successive finite heats with a partial stir in between. The second
 // heat is deliberately off by .005 and must be corrected at the actual fps.
 var swirl = new VortexDefinition("spin", default, default, 1.3f, new Point2(-5,0));
@@ -500,11 +589,15 @@ foreach (var frame in new[] { 1f/60, 1f/240 })
     var secondStart = fromSpin.Position + new Point2(.5f,0);
     var secondEnd = spinSim.SimulateHeatPulse(secondStart,0,1,.215f,frame).Position;
     var goal = new EffectTarget("Water/Spin","Spin","Spin",secondEnd + new Point2(2,0),0,EffectDiscovery.Known);
-    var repeat = new SearchRequest(spinWorld,State(fromSpin,0,0),goal,.0002f,spinPath,true,false,"twice",allowVortex:true);
+    // This synthetic 0.0002-radius target is intentionally frame-specific.
+    var repeat = new SearchRequest(spinWorld,State(fromSpin,0,0),goal,.0002f,spinPath,true,false,"twice",allowVortex:true,safeOnly:false);
     var nextHeat = new RecipeStep("pulse","",0,"",secondEnd,RecipeAction.VortexPulse,targetHeat:.21f);
     var finish = new RecipeStep("","",0,"",goal.Position,RecipeAction.Stir,travelDistance:2);
     var twice = new RecipePlan(1,goal.Id,new[] { flower,pulse,shortStir,nextHeat,finish,Collect("Spin") },"",usesVortex:true);
     var adjusted = VortexRecovery.Recover(repeat,twice,2,frame,default)?.Plan;
+    var guardedSpin = new SearchRequest(spinWorld,State(fromSpin,0,0),goal,.0002f,spinPath,true,false,"safe",allowVortex:true,safeOnly:true);
+    Check(VortexRecovery.Recover(guardedSpin,twice,2,frame,default)==null,
+        "safety screen rejects the cadence-specific second pulse");
     Check(adjusted != null && adjusted.Steps.Count == 6 && Math.Abs(adjusted.Steps[3].TargetHeat - .215f) < .00001f &&
         adjusted.Steps[3].ExpectedPosition!.Value.DistanceTo(secondEnd) < .0002f &&
         Math.Abs(adjusted.Steps[3].ExpectedRemainingPathLength!.Value - 2) < .0001f, "second pulse corrected at dt=" + frame);

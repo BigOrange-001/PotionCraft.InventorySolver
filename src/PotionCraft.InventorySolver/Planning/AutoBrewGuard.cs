@@ -16,6 +16,13 @@ internal sealed class AutoBrewGuard
     private readonly bool _isCompound;
     private readonly int[] _pendingCrystals;
 
+    internal static int Grains(BrewSnapshot brew) =>
+        brew.UsedComponents.Where(i => i.Category == "Salt").Sum(i => i.Count);
+
+    internal static string SaltSummary(int planned, int measured, bool confirmed) =>
+        (confirmed ? "整锅实际用盐" : "上次确认用盐") + $" {measured} 粒" +
+        (planned == measured ? "" : measured == planned + 1 ? $"（原计划 {planned} 粒，补 1 粒）" : $"（原计划 {planned} 粒）");
+
     internal AutoBrewGuard(RecipePlan plan, BrewSnapshot initial, int pendingCrystals, bool isCompound = false)
     {
         _plan = plan;
@@ -59,8 +66,25 @@ internal sealed class AutoBrewGuard
         step.ExpectedRemainingPathLength is { } tail &&
         !(Math.Abs(brew.Motion!.RemainingPathLength - tail) <= AutomaticStepProgress.PathTolerance);
 
-    // Only a settled native vortex action can move the reference point.
-    // The replacement plan must still pass Check before any new input.
+    internal bool NeedsCollectionRecovery(BrewSnapshot brew, int completed)
+    {
+        if (completed < 0 || completed >= _plan.Steps.Count || brew.Motion == null || !(brew.Health > 0)) return false;
+        var next = _plan.Steps[completed];
+        return next.Action == RecipeAction.Collect &&
+            (brew.Motion.InVortex || next.IngredientId != "effect:" + brew.TouchingEffectId || brew.LiveTier != Tier(next));
+    }
+
+    // Rebind after a significant displacement (including a swamp crossing).
+    // A marker mismatch alone is never a reason to cancel a brew.
+    internal bool NeedsMotionRecovery(BrewSnapshot brew, int completed)
+    {
+        if (completed <= 0 || completed >= _plan.Steps.Count || brew.Motion == null || !(brew.Health > 0)) return false;
+        var last = _plan.Steps[completed - 1];
+        if (last.Action is not (RecipeAction.Stir or RecipeAction.Pour or RecipeAction.Ingredient or RecipeAction.Teleport)) return false;
+        if (_plan.Steps[completed].Action == RecipeAction.Collect) return false;
+        return OffTarget(last, brew) || TailChanged(last, brew);
+    }
+
     internal bool NeedsVortexRecovery(BrewSnapshot brew, int completed)
     {
         if (completed <= 0 || completed >= _plan.Steps.Count || brew.Motion == null || !(brew.Health > 0)) return false;
@@ -68,7 +92,7 @@ internal sealed class AutoBrewGuard
         if (last.Action != RecipeAction.Vortex && last.Action != RecipeAction.VortexPulse && last.Action != RecipeAction.VortexArc) return false;
         var next = _plan.Steps[completed];
         if (next.Action == RecipeAction.Collect)
-            return brew.Motion.InVortex || next.IngredientId != "effect:" + brew.TouchingEffectId || brew.LiveTier != Tier(next);
+            return NeedsCollectionRecovery(brew, completed);
         return OffTarget(last, brew) || TailChanged(last, brew);
     }
 

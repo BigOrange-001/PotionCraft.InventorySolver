@@ -85,6 +85,8 @@ public static partial class CompoundPlanner
         internal long FirstMs = -1;
         internal EffectTour.Cache? Tour;
         internal readonly List<SearchCandidate> Results = new List<SearchCandidate>();
+        internal readonly List<int> SkirtBudgets = new();
+        internal RecipeStep[]? SkirtHint { get; set; }
         internal readonly Dictionary<string, Branch> Branches = new Dictionary<string, Branch>();
     }
 
@@ -116,6 +118,7 @@ public static partial class CompoundPlanner
     {
         long started = Stopwatch.GetTimestamp();
         var clock = Stopwatch.StartNew();
+        options = options.ForSkirts(request);
         var spec = request.Compound!;
         var state = request.Snapshot;
         var initial = state.Brew!;
@@ -149,10 +152,11 @@ public static partial class CompoundPlanner
             stats.MemoryLimited |= memory.Full;
             var routes = frontier.Tour?.Race != null ? frontier.Tour.Choices : null;
             stats.VerifiedShapes = routes?.Count ?? 0;
-            return new SearchOutcome(status, detail, routes?.WithAlternatives(results) ?? results, expanded, spec.Goals.Count,
+            return new SearchOutcome(status, detail, request.ForDisplay(routes?.WithAlternatives(results) ?? results), expanded, spec.Goals.Count,
                 clock.Elapsed.TotalSeconds, stats, request);
         }
         if (initial == null) return Finish(SolverStatus.Unavailable, "缺少药瓶快照。");
+        if (request.SkirtViolation != null) return Finish(SolverStatus.KnownImpossible, request.SkirtViolation);
         if (initial.Heat > 0.001f || initial.MortarIngredientId.Length > 0)
             return Finish(SolverStatus.Unsupported, "请先冷却并清空研钵。");
         if (spec.Goals.Count == 0 || spec.Goals[0].Target.EffectId != request.Target.EffectId ||
@@ -168,7 +172,10 @@ public static partial class CompoundPlanner
         bool needExtra = spec.Auto && !spec.Compatible.Any(g => existing.Contains(g.Target.EffectId));
         if (existing.Count + fixedGoals.Sum(g => g.Tier) + (needExtra ? 1 : 0) > 5)
             return Finish(SolverStatus.KnownImpossible, "本锅与目标合计超过五级。");
-        if (fixedGoals.Length == 0 && !needExtra) return Finish(SolverStatus.OrderPlanReady, "本锅已收齐目标药效。");
+        if (fixedGoals.Length == 0 && !needExtra)
+            return request.RemainingSkirts > 0
+                ? Finish(SolverStatus.KnownImpossible, "本锅已收齐目标药效，尚未用满指定的幻影裙份数。")
+                : Finish(SolverStatus.OrderPlanReady, "本锅已收齐目标药效。");
         var paths = new List<EffectGoal[]>();
         void Permute(EffectGoal[] goals, int start)
         {
@@ -222,6 +229,7 @@ public static partial class CompoundPlanner
         // inventory, replay and safety gate. Only the caller publishes plans.
         bool Submit(RecipeStep[] all)
         {
+            if (!request.AcceptsSkirts(all)) return false;
             bool Review(string result, bool success=false)
             {
                 if (Array.Exists(all,s=>s.QueueOnly))
@@ -264,10 +272,12 @@ public static partial class CompoundPlanner
                 return Review("FailedStroke");
             }
             var full = RecipeReplay.Run(request, provisional, simulator: simulator);
-            if (!full.Success) return Review("Replay");
+            if (!full.Success) return Review(request.ExactSkirts>0 ? "Replay/"+full.Failure : "Replay");
             var recipe = Plan(full.MinimumHealth);
+            string drift="Drift";
             void ObserveFailure(RecipeReplayResult failed)
             {
+                if (request.ExactSkirts>0) drift="Drift/"+failed.Failure;
                 if (frontier.Tour is not { Race: not null } tour || failed.FailedAt<=0) return;
                 tour.Weak.Note(all,failed.FailedAt);
             }
@@ -283,7 +293,7 @@ public static partial class CompoundPlanner
                 stats.RejectedIntervals++;
                 if (!Expired() && failures!=null && failures.Count<1536 && all.Length<=256)
                     failures.Add(all);
-                return Review(Expired() ? "BudgetAtCheck" : "Drift");
+                return Review(Expired() ? "BudgetAtCheck" : drift);
             }
             var verified = GrindRobustness.Exact(new SearchCandidate(recipe, full.Position, full.Angle, 0), request);
             results.RemoveAll(c => CandidateVerification.Covers(verified.Plan, c.Plan) &&
@@ -308,9 +318,78 @@ public static partial class CompoundPlanner
             {
                 frontier.FirstMs = firstMs = clock.ElapsedMilliseconds;
                 stats.FirstGoalSeconds = clock.Elapsed.TotalSeconds;
-                firstSolution?.Invoke(request, verified);
+                firstSolution?.Invoke(request, request.ForDisplay(verified));
             }
             return Review("Accepted",true);
+        }
+
+        if (request.ExactSkirts>0 && !spec.Auto && options.EnableReachability &&
+            root.Pending.Length<=1 && !root.Pending.Any(p=>p.IsTeleportation) &&
+            state.Inventory.FirstOrDefault(i=>i.IsIngredient && i.Id==SearchPolicy.PhantomSkirtId) is {} skirt &&
+            world.Ingredients.FirstOrDefault(i=>i.Id==skirt.Id && !i.IsTeleportation) is {} definition)
+        {
+            frontier.Tour ??= new EffectTour.Cache();
+            if (request.SafeOnly) frontier.Tour.Strikes ??= new EffectTour.StrokeFailures();
+            int Limit() => results.Count==0 ? int.MaxValue : results.Min(c=>c.Plan.SaltGrains);
+            int trialCap=int.MaxValue;
+            int rescue=0;
+            bool mud=request.SafeOnly && world.Map.Zones.Any(z=>z.Kind==ZoneKind.Swamp);
+            bool OfferSkirt(RecipeStep[] steps)
+            {
+                if (Submit(steps)) return true;
+                if (!request.SafeOnly || results.Count>0 || rescue++>=9 || Expired()) return false;
+                foreach (var adjusted in FinishOffsets(request,steps))
+                    if (!Expired() && adjusted.Where(s=>s.Action==RecipeAction.Salt).Sum(s=>s.Amount)<=trialCap &&
+                        Submit(adjusted)) return true;
+                return false;
+            }
+            RecipePlan? marginSeed=null;
+            bool CheckHint(RecipeStep[] script)
+            {
+                if (!request.AcceptsSkirts(script) || SolverRoutes.Replay(request,script) is not {} rebound) return false;
+                if (OfferSkirt(rebound)) return true;
+                if (!request.SafeOnly) return false;
+                int grains=rebound.Where(s=>s.Action==RecipeAction.Salt).Sum(s=>s.Amount);
+                if (marginSeed==null || marginSeed.SaltGrains>grains)
+                    marginSeed=new RecipePlan(state.Sequence, request.Target.Id, rebound,"",tier,saltGrains:grains);
+                return false;
+            }
+            if (round==0 && frontier.SkirtHint is {} hint) CheckHint(hint);
+            if (round==0 && frontier.Library!=null)
+            {
+                foreach (var row in SolverRoutes.SkirtEntries(request))
+                {
+                    if (Expired()) break;
+                    stats.LibraryAttempts++;
+                    if (row.Resolve(request) is {} script && CheckHint(script))
+                    {
+                        stats.LibraryAccepted++;
+                        break;
+                    }
+                }
+            }
+            var length=SkirtCompoundFloor.For(request);
+            var profile=IngredientPathProfile.For(definition,skirt.Count);
+            if (results.Count==0 && length.InsufficientArc)
+                return Finish(SolverStatus.KnownImpossible,
+                    $"即使忽略碰撞并允许自由转向，也至少要走 {length.RequiredArc:F2}，现有路径至多 {profile.Full.Length*request.RemainingSkirts:F2}。");
+            int lower=request.SkirtFloor(request.MaxTargetTier).Grains;
+            var special=new SkirtTour(request,profile,skirt,token,Expired,OfferSkirt,Limit,round,
+                options,rules,()=>results.OrderBy(c=>c.Plan.SaltGrains).FirstOrDefault()?.Plan,mud);
+            if (marginSeed!=null && marginSeed.SaltGrains<Limit()) special.WidenMargin(marginSeed,lower);
+            special.Run(paths,round,lower,Left,cap=>
+            {
+                trialCap=cap;
+                if (round==0 && cap!=int.MaxValue) frontier.SkirtBudgets.Add(cap);
+            });
+            stats.TourDepths=special.Reached;
+            stats.GeometryLanes=1;
+            stats.GeometryPrefixes=special.Trials;
+            expanded+=special.Trials;
+            stats.DeferredEdges=Limit()<=lower ? 0 : 1;
+            results.Sort(CandidateVerification.Compare);
+            return results.Count == 0 ? Finish(SolverStatus.BudgetExhausted,"未找到满足份数的完整多效方案，可继续扩大搜索。") :
+                Finish(SolverStatus.OrderPlanReady,$"多效首解 {firstMs} ms，幻影裙 {request.ExactSkirts} 份，新增日月盐共 {Limit()} 粒。");
         }
 
         bool mixed = fixedGoals.Any(g => g.Tier != 1);
@@ -320,7 +399,7 @@ public static partial class CompoundPlanner
             state.Inventory.Any(i => i.IsIngredient && i.Count > 0 && i.PriceKnown && i.BasePrice > 0) &&
             Math.Abs(TierRules.DeltaAngle(initial.Angle, world.BaseAngle)) < .0001f &&
             request.Optimization == OptimizationMode.CostFirst;
-        bool reuse = frontier.Library != null && options.EnableReachability &&
+        bool reuse = request.ExactSkirts == 0 && frontier.Library != null && options.EnableReachability &&
             (spec.Auto || fixedGoals.Length >= 2) && SearchRequest.IsFreshPot(request);
         if (reuse && options.BudgetSeconds >= .2 && round < 3)
         {

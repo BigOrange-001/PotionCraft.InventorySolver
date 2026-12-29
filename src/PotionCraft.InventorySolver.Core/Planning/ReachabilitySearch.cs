@@ -35,6 +35,7 @@ internal sealed partial class ReachabilitySearch
     internal sealed class Inputs
     {
         internal bool UseTravel;
+        internal bool LimitedSteering;
         internal SharedParetoPool? Pool;
         internal Approaches? Samples;
         internal readonly Prefix?[] Transfers=new Prefix?[32];
@@ -65,15 +66,17 @@ internal sealed partial class ReachabilitySearch
         internal readonly int Index, Count;
         internal Wave? Work;
         internal RecipePlan? FocusedOn;
+        internal readonly Dictionary<int,RecipePlan> CheckedReturns=new();
+        internal readonly Dictionary<string,(int first,int second,float pivot,float extra,VortexDefinition? gate)> CounterBest=new();
         internal int FocusIndex;
-        internal bool Spare;
+        internal bool Spare, StraightPassComplete;
         internal List<Prefix>? Nodes;
         internal int Depth, Single, Pair;
         internal float BestGap = float.PositiveInfinity, BestWalk = float.PositiveInfinity;
         internal int Stagnant;
         internal bool TangentsChecked, PortalsChecked, ControlsChecked, PairsRotated, Joined;
-        internal int Steering, GuidedSteering, Round, SteeringPass, Combinations;
-        internal int NextBatch, BatchBackoff;
+        internal int Steering, GuidedSteering, Round, SteeringPass, CounterPass, Combinations;
+        internal int NextBatch, BatchBackoff, SkirtPass;
         internal int BridgeShare;
         internal RecipePlan? Unrotated;
         internal int OpeningPass, WaterPairs, MixPass, Discount, DrawRound, FanPass, TransitPass;
@@ -291,7 +294,7 @@ internal sealed partial class ReachabilitySearch
         // and can join a reverse arrival without first finding a short plan.
         bool broadOpening=_lane.Index is 0 or 2 or 6 or 7;
         if (inputs.Pool!=null && _goal==3 && _lane.Count>=6 && _options.BudgetSeconds>=1 &&
-            !broadOpening && _request.Optimization==OptimizationMode.CostFirst &&
+            !inputs.LimitedSteering && !broadOpening && _request.Optimization==OptimizationMode.CostFirst &&
             !_order.PrefersCount && !_lane.Spare && _request.Compound==null &&
             _target.DistanceTo(root.Position)>=28 && _options.MaxIngredients>3)
         {
@@ -340,6 +343,11 @@ internal sealed partial class ReachabilitySearch
                     return true;
                 }, hitLimit: 1, maxDepth: 12, canTurnAtEnd: _request.AllowRotationSalts && !_order.ForbidsSalts);
         }
+        // A useful tail may start behind the bottle and initially point
+        // away from the effect. Explore it before resuming the ordinary wave.
+        if (inputs.LimitedSteering && inputs.Pool!=null && _options.MaxIngredients>0 &&
+            _lane.Index<2 && (_lane.CounterPass==0 || _options.Checkpoint))
+            CounterTurns(root,_lane.CounterPass++);
         if (_lane.Spare)
         {
             _field=inputs.Field;
@@ -392,7 +400,7 @@ internal sealed partial class ReachabilitySearch
             }
             _lane.ControlsChecked = true;
         }
-        if (_request.AllowRotationSalts && !_order.ForbidsSalts && _goal == 3 && inputs.Pool != null)
+        if (_request.AllowRotationSalts && !_order.ForbidsSalts && (_goal == 3 || inputs.LimitedSteering) && inputs.Pool != null)
         {
             if (_request.RainbowCap == RainbowCapMode.Salted && !_lane.TangentsChecked && _lane.Index==0 && _options.BudgetSeconds>=1 &&
                 (_request.Optimization==OptimizationMode.CountFirst || _order.PrefersCount))
@@ -400,8 +408,9 @@ internal sealed partial class ReachabilitySearch
                 _lane.TangentsChecked=true;
                 FollowTangents(root);
             }
-            for (; _lane.Steering < _openings.Length; _lane.Steering++)
-                SteerSingle(root, _openings[_lane.Steering]);
+            if (!inputs.LimitedSteering || _lane.Index < _materials.Length)
+                for (; _lane.Steering < _openings.Length; _lane.Steering++)
+                    SteerSingle(root, _openings[_lane.Steering]);
         }
         // A lane checking a one- or two-material finish need not wait for
         // another lane to finish building the obstacle field.
@@ -418,7 +427,8 @@ internal sealed partial class ReachabilitySearch
             bool economy = _goal < 3 && _lane.Count >= 4 && _lane.Index % 6 == 1 &&
                 _request.Optimization == OptimizationMode.CostFirst && !_order.PrefersCount &&
                 _options.BudgetSeconds >= 1 && _target.DistanceTo(root.Position) >= 28;
-            var refine = depth == 0 && inputs.Pool != null && (_goal == 3 || economy) && (cap > 2 || _request.AllowVortex && _world.Map.Vortexes.Count > 0) &&
+            var refine = depth == 0 && inputs.Pool != null &&
+                (inputs.LimitedSteering || (_goal == 3 || economy) && (cap > 2 || _request.AllowVortex && _world.Map.Vortexes.Count > 0)) &&
                 (_lane.Count == 1 || _lane.Index % 6 != 5);
             _stats.GeometryDepth = depth;
             _stats.FrontierBytes = Math.Max(_stats.FrontierBytes, frontier.Count * (1024L + depth * 512L));
@@ -487,7 +497,11 @@ internal sealed partial class ReachabilitySearch
                         _target.DistanceTo(root.Position) >= 28;
                     if (!economy && !prioritizeCost && _field != null && _request.AllowRotationSalts && !_order.ForbidsSalts)
                     {
-                        SearchChords(root);
+                        // A second copy can cost less than rotating every bend of the first one.
+                        // Keep the unrotated wave and compare both alternatives in the same pool.
+                        var priceTurns = inputs.LimitedSteering && _request.Optimization==OptimizationMode.CostFirst &&
+                            !_order.PrefersCount && _lane.Index%6==4;
+                        SearchChords(root,discount:priceTurns);
                         for (; _lane.GuidedSteering < _openings.Length; _lane.GuidedSteering++)
                             SteerSingle(root, _openings[_lane.GuidedSteering], true);
                     }
@@ -642,7 +656,28 @@ internal sealed partial class ReachabilitySearch
         _stats.GeometryReplays++;
         _trace.Clear();
         var plan = new RecipePlan(_request.Snapshot.Sequence, _request.Target.Id, steps, "", _goal);
-        return RecipeReplay.Run(_request, plan, simulator: _sim, trace: _trace, checkpoint: Check, followArcMarkers:false);
+        var result=RecipeReplay.Run(_request, plan, simulator: _sim, trace: _trace, checkpoint: Check, followArcMarkers:false);
+        if (_request.ExactSkirts>0) KeepSkirtCommands(steps,_trace);
+        return result;
+    }
+
+    internal static void KeepSkirtCommands(IReadOnlyList<RecipeStep> steps,List<RecipeStep> trace)
+    {
+        // Keep the commanded arc, not the measured length of a clipped
+        // polyline. Repeatedly feeding that length back can shift a
+        // later stir across a vortex or tier boundary.
+        for (int i=0;i<trace.Count;i++)
+        {
+            var live=trace[i];
+            var cmd=steps[i];
+            if (live.Action is not (RecipeAction.Stir or RecipeAction.Pour) ||
+                cmd.TravelDistance<=0 || cmd.TravelDistance==live.TravelDistance ||
+                live.Action==RecipeAction.Stir && (cmd.StirToEnd || cmd.AdaptiveStir)) continue;
+            trace[i]=new RecipeStep(live.IngredientId,live.Name,live.GrindFraction,live.Instruction,
+                live.ExpectedPosition,live.Action,live.ExpectedAngle,cmd.TravelDistance,live.StirToEnd,
+                live.MinimumGrind,live.IsTeleportation,live.Amount,live.TargetHeat,live.ExpectedRemainingPathLength,
+                live.GrindInterval,live.PositionTolerance,live.AdaptiveStir,live.QueueOnly);
+        }
     }
 
     // Distance from the target to the *segment* available by pouring back.

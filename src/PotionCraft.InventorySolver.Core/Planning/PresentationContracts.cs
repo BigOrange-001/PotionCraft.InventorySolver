@@ -54,11 +54,11 @@ public sealed class RecipePlan
     public RecipePlan(long snapshotSequence, string targetId, IEnumerable<RecipeStep> steps, string consumption, int predictedTier = 3,
         float minimumHealth = 1, bool meetsOrder = true, int saltGrains = 0, bool usesVortex = false,
         int goalTier = 3, int? mandatoryTier = null, GrindCertificate? grindCertificate = null,
-        MaterialCost? materialCost = null, OptimizationMode optimization = OptimizationMode.CostFirst)
+        MaterialCost? materialCost = null, OptimizationMode optimization = OptimizationMode.CostFirst, bool rankBySalt = false)
     {
         SnapshotSequence = snapshotSequence; TargetId = targetId; Steps = Frozen.Copy(steps); Consumption = consumption;
         PredictedTier = predictedTier; MinimumHealth = minimumHealth; MeetsOrder = meetsOrder;
-        SaltGrains = saltGrains; UsesVortex = usesVortex;
+        SaltGrains = saltGrains; UsesVortex = usesVortex; RankBySalt = rankBySalt;
         GoalTier = goalTier; MandatoryTier = mandatoryTier;
         GrindCertificate = grindCertificate?.ForSteps(Steps); MaterialCost = materialCost; Optimization = optimization;
         foreach (var step in Steps) { if (step.Action == RecipeAction.Ingredient) IngredientCount++; TravelDistance += step.TravelDistance; }
@@ -71,6 +71,7 @@ public sealed class RecipePlan
     public float MinimumHealth { get; }
     public bool MeetsOrder { get; }
     public int SaltGrains { get; }
+    public bool RankBySalt { get; }
     public bool UsesVortex { get; }
     public int GoalTier { get; }
     public int? MandatoryTier { get; }
@@ -91,7 +92,7 @@ public sealed class RecipePlan
             return _ingredientKinds = kinds.Count;
         }
     }
-    internal double RankedCost => MaterialCost?.Complete == true ? MaterialCost.Added : double.PositiveInfinity;
+    internal double RankedCost => RankBySalt ? SaltGrains : MaterialCost?.Complete == true ? MaterialCost.Added : double.PositiveInfinity;
     public float TravelDistance { get; }
     public GrindCertificate? GrindCertificate { get; }
     public MaterialCost? MaterialCost { get; }

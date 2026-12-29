@@ -17,6 +17,7 @@ public sealed partial class HybridAStarSearch
 {
     private void Evaluate(Node node)
     {
+        if (_request.ExactSkirts > 0 && node.Cost != _request.RemainingSkirts) return;
         if (!_constraints.TerminalMaterialsSatisfied(node.Used)) return;
         AddCandidate(node);
         TryRotationSalts(node);
@@ -223,6 +224,7 @@ public sealed partial class HybridAStarSearch
         var usesVortex = steps.Any(s => s.Action == RecipeAction.Vortex || s.Action == RecipeAction.VortexPulse);
         var plan = new RecipePlan(_request.Snapshot.Sequence, _request.Target.Id, steps, consumption, tier, node.Minimum, meets, node.SaltGrains, usesVortex,
             _goalTier, _constraints.MandatoryTier, materialCost: _prices.Estimate(steps), optimization: _planOptimization);
+        if (_request.ExactSkirts > 0 && !RecipeReplay.Run(_request, plan, checkpoint: Check).Success) return;
         var candidate = new SearchCandidate(plan, node.Position, node.Angle, power);
         if (_candidates.Any(c => c.Plan.PredictedTier == tier && c.Plan.Steps.Count == plan.Steps.Count && c.Position.DistanceTo(node.Position) < 0.0001f &&
             c.Plan.Consumption == consumption && Math.Abs(TierRules.DeltaAngle(c.Angle, node.Angle)) < 0.01f && SameGrinding(c.Plan.Steps, steps))) return;

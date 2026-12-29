@@ -27,20 +27,7 @@ internal sealed partial class SolverRoutes
         var trace = new List<RecipeStep>(steps.Length);
         var replay = RecipeReplay.Run(request, plan, trace:trace, correctFinalPour:false);
         if (!replay.Success || replay.Tier != tier || trace.Count != steps.Length) return null;
-        // A measured stroke or pour can differ from the command by a few
-        // ulps. Feeding that back into a long queued path can miss a vortex.
-        // Rebind observations, while retaining the actual control inputs.
-        for (int i = 0; i < steps.Length; ++i)
-        {
-            var s = steps[i];
-            var live = trace[i];
-            var marker = s.AdaptiveStir || s.Action == RecipeAction.VortexArc ? s.ExpectedPosition : live.ExpectedPosition;
-            trace[i] = new RecipeStep(s.IngredientId, s.Name, s.GrindFraction, s.Instruction, marker, s.Action,
-                live.ExpectedAngle, s.TravelDistance, s.StirToEnd, s.MinimumGrind, s.IsTeleportation, s.Amount,
-                s.TargetHeat, live.ExpectedRemainingPathLength, positionTolerance:s.PositionTolerance,
-                adaptiveStir:s.AdaptiveStir, queueOnly:s.QueueOnly);
-        }
-        return trace.ToArray();
+        return RecipeReplay.BindCommands(steps, trace);
     }
 
     private static Entry[] Load(string map, string resource = "SolverRoutes")
