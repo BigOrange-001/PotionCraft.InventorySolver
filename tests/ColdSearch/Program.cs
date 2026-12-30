@@ -5,6 +5,31 @@ using PotionCraftInventorySolver.Core.Planning;
 using PotionCraftInventorySolver.Core.Simulation;
 
 CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
+if (args.FirstOrDefault()=="--skirt-choices")
+{
+    SkirtLibrary.Choices(args);
+    return;
+}
+if (args.FirstOrDefault()=="--skirt-archive")
+{
+    SkirtArchive.Run(args);
+    return;
+}
+if (args.FirstOrDefault()=="--skirt-lift")
+{
+    SkirtBuffer.Lift(args);
+    return;
+}
+if (args.FirstOrDefault()=="--skirt-buffer")
+{
+    SkirtBuffer.Run(args);
+    return;
+}
+if (args.FirstOrDefault()=="--skirt-circuits")
+{
+    SkirtCircuits.Run(args);
+    return;
+}
 if (args.FirstOrDefault()=="--skirt-margin")
 {
     SkirtLibrary.Margin(args);

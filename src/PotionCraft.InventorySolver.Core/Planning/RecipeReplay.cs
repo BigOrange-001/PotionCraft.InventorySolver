@@ -47,7 +47,7 @@ public static partial class RecipeReplay
             commands[i] = new RecipeStep(s.IngredientId, s.Name, s.GrindFraction, s.Instruction, marker, s.Action,
                 live.ExpectedAngle, s.TravelDistance, s.StirToEnd, s.MinimumGrind, s.IsTeleportation, s.Amount,
                 s.TargetHeat, live.ExpectedRemainingPathLength, positionTolerance:s.PositionTolerance,
-                adaptiveStir:s.AdaptiveStir, queueOnly:s.QueueOnly);
+                adaptiveStir:s.AdaptiveStir, queueOnly:s.QueueOnly).WithArcLanding(live.ExpectedPosition);
         }
         return commands;
     }

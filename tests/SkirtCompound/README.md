@@ -108,6 +108,57 @@ dotnet "$dll" "$maps" "$out\manifest.json" "$out\screened" --audit 5 '2,3,4,5,6,
 - `SKIRT_ROUND` 改变伪随机顺序和修复余量。多轮时，将上轮审计后的目录作为下一轮输入。每一轮保留原始基线，以免一个修改失败后丢失旧配方。
 - 独立审计会按完整成品盐耗从低到高复测。同一次 `--audit` 可同时包含不同轮次的候选。稳健模式要求通过求解器的漂移测试和两种各 64 组的组合扰动。名义模式只要求原操作完整执行成功。有限扰动无法涵盖实际操作的所有误差。
 
+## 定量幻影裙的跨路线搜索
+
+下面的批次共用上面的地图和炼金机清单。只输入本项目自己求出的动作。每次运行用新的输出目录，保留未改动的旧库用于逐份对比。
+
+```powershell
+dotnet build tests/ColdSearch -c Release -o "$out\worker" -p:DeployToGame=false
+$worker = "$out\worker\ColdSearch.dll"
+$library = "src\PotionCraft.InventorySolver.Core\RouteLibrary\Skirts"
+$manifest = "$out\manifest.json"
+$counts = (1..64) -join ','
+dotnet $worker --skirt-floors $maps $manifest "$out\floor-all.json" $counts
+dotnet $worker --skirt-front $maps "$out\front" Water '8,10,12,14,16' '0,218,b-318' 0.42 12 0.08 --legs --fine --pad
+dotnet $worker --skirt-circuits $maps $manifest "$out\mix" "--library=$library" "$out\front" --stitch=120,48,3 --case=PhilosophersStone-05-Water
+dotnet $worker --skirt-buffer $maps $library "$out\trim" 12 3 1 stable trim
+dotnet $worker --skirt-buffer $maps $library "$out\adjust" 12 3 2 unsafe joint
+dotnet $worker --pack-skirts $maps "$out\batch" "$out\front" "$out\mix" "$out\trim" "$out\adjust"
+dotnet $worker --skirt-archive $maps "$out\candidate" $library "$out\batch"
+```
+
+- `--skirt-front` 同时搜索一张地图的多个目标。份数列表之后是转向方案、位置网格宽度、沿弧采样间隔和搜索时的生命预留。转向方案中正负号区分方向，`b` 表示投料前转瓶，后续可用 `+` 分隔多次转向。可在生命预留之后提供四列制表符文件，按基底、药效、份数和盐量上限限制搜索。省略的组合没有上限。用 `--legs` 另存一级到达方案，`--anchors=Fear,Curse` 只保存接近目标的中途状态。中途状态不计完成。
+- `--skirt-circuits` 的 `--stitch` 依次指定每题秒数、完整检查上限、每组保留的候选数。多效药中连续收效的一段当作整体。只有回到基底、瓶身回正且余路清空才可与另一条从空锅出发的路线连接。加上 `--retier` 可用同地图的强效路线尝试提前停下、撤掉末次对角用盐或稍微回拉，得到低一级或两级的收效点。新路线独立验证，拼完按完整动作从头回放，逐次检查药效、血量和余量。
+- 也可将上一步的自算 JSON 目录作为输入，用 `--flex --chains=2600,6,7,5` 继续五个一级药效间的路程。四个数依次控制单段扩展次数、每组宽度、轮次和连续收效深度。`--steady` 优先用通过扰动检查的路段。`--approach` 从已有前缀接近目标，`--returns` 单独优化返程。返程验证用的附加药效不作为成品导入。
+- `--skirt-buffer` 的三个数字是每题搜索秒数、并行题数和轮次。`stable trim` 从稳健版逐次削减单次或一对反向用盐，`unsafe joint` 对缺少安全性的低盐方案联动修正研磨、搅拌和回拉，`unsafe shield` 优先调整扰动后首次失效的动作。最终校验另计时间。
+- `stable dual` 同时从已通过小样本检查的候选和原操作最低点续搜，保留各自结果。可以加 `fine` 缩小局部步长，也可用 `shield extended` 寻找能再通过 256 组扰动的版本。小样本只用于挑选方向，不能作为稳健标签。
+- `--skirt-archive` 先读原库，再合并各批次。保留原库的确切份数、所有通过稳健检验的份数和一至四份已解出的组合。对剩下的长路线，如果更少份数已能匹配或改善盐耗和余量，就不再额外收录。`edges` 单列缺少收效或血量余量的组合，`fragile` 单列稳健方案尚需多花两粒以上盐或暂无稳健方案的组合。
+
+加严检查发现问题时，将对应原始行按基底原样写入一个单独目录下的三个 TSV，在归档时追加 `--demote=目录`。只有操作序列和标签完全相同的行才会降级，同价的修正路线可独立复核。
+
+核对生成的三个 TSV 后，将它们放入库目录并重编。重新加载嵌入的全部操作，再从全新回放结果生成索引。
+
+```powershell
+dotnet build tests/ColdSearch -c Release -o "$out\verified-worker" -p:DeployToGame=false
+dotnet "$out\verified-worker\ColdSearch.dll" --audit-skirts $maps $library "$out\verified"
+dotnet "$out\verified-worker\ColdSearch.dll" --skirt-choices $maps $library 1
+python tests/SkirtCompound/index_library.py $library $manifest "$out\verified" "$out\index" --floors "$out\floor-all.json"
+```
+
+`--audit-skirts` 逐行核对输入与程序集内嵌的操作，支持将三个文件按行分批。最后可附加联合扰动的样本数，默认 64，最少 64。加大样本时应使用单独的结果目录，避免混合不同测试强度的报告。
+
+`--skirt-choices` 逐组调用求解器和面板的方案排序逻辑。仅查同份数首选比最低盐耗更贵的组合，最后一项为每题搜索秒数。检查有没有遗漏原始最低记录、留余量标签是否匹配以及返回的操作能否回放。运行期间新找到的更低盐耗解同样需要通过回放。
+
+每个槽的下界取允许基底和 1 至 64 份中所有未排除组合的下界最小值。未命中、超时和库存限制都不能用来排除一个份数。达到该下界只证明在此范围内的旋转盐总量最少。固定份数达界、全槽达界和稳健复刻分别统计。
+
+## 整批幻影裙限量
+
+```powershell
+python tests/SkirtCompound/allocate_skirts.py "$out\index\Alchemy.csv" "$out\index" 399 407 600 800 1000 1400
+```
+
+按药水槽各做一锅，把可用的幻影裙总数作为整批上限。脚本在已复核的库内逐槽分配整数份数，同时选择基底。先比较总盐耗，相同盐量优先常规稳健槽数更多、幻影裙份数更少、操作步数更少的组合。每锅仍须照所选配方设定精确份数。`Budget.csv` 给出各档汇总，`Budget-Choices.csv` 给出逐槽选择。这里允许跨槽调配材料，不能与每个槽固定份数的改善率混算。常规稳健列采用完整入库检查，额外加严的抽检结果单列。
+
 ## 路程与盐量下界
 
 以下命令在同一套地图上另算下界，并用原库和新旧回放检查是否错误排除了已知可行解。份数列表应覆盖全部待复核的旧库与新结果。此步骤无需启动游戏。

@@ -87,6 +87,7 @@ public static partial class CompoundPlanner
         internal readonly List<SearchCandidate> Results = new List<SearchCandidate>();
         internal readonly List<int> SkirtBudgets = new();
         internal RecipeStep[]? SkirtHint { get; set; }
+        internal SearchCandidate? BufferedSkirt { get; set; }
         internal readonly Dictionary<string, Branch> Branches = new Dictionary<string, Branch>();
     }
 
@@ -152,6 +153,13 @@ public static partial class CompoundPlanner
             stats.MemoryLimited |= memory.Full;
             var routes = frontier.Tour?.Race != null ? frontier.Tour.Choices : null;
             stats.VerifiedShapes = routes?.Count ?? 0;
+            if(results.Count>0 && SkirtClearance.Prefer(request,frontier.BufferedSkirt,results[0]))
+            {
+                var chosen=frontier.BufferedSkirt!;
+                var shortlist=(routes?.WithAlternatives(results) ?? results).Concat(new[]{chosen}).Distinct();
+                return new SearchOutcome(status,PlanSummary.Describe(chosen.Plan),request.ForDisplay(shortlist),expanded,
+                    spec.Goals.Count,clock.Elapsed.TotalSeconds,stats,request);
+            }
             return new SearchOutcome(status, detail, request.ForDisplay(routes?.WithAlternatives(results) ?? results), expanded, spec.Goals.Count,
                 clock.Elapsed.TotalSeconds, stats, request);
         }
@@ -360,11 +368,17 @@ public static partial class CompoundPlanner
                 foreach (var row in SolverRoutes.SkirtEntries(request))
                 {
                     if (Expired()) break;
+                    // Keep the padded preview while loading a cheaper
+                    // witness for pruning and the minimum-salt alternative.
+                    if (frontier.BufferedSkirt!=null &&
+                        int.TryParse(row.Id.Substring(row.Id.LastIndexOf('/')+1),out var cost) && cost>=Limit()) continue;
                     stats.LibraryAttempts++;
                     if (row.Resolve(request) is {} script && CheckHint(script))
                     {
                         stats.LibraryAccepted++;
-                        break;
+                        if(request.SafeOnly || results.Count==0) break;
+                        frontier.BufferedSkirt ??= results[0];
+                        if(Limit()==0) break;
                     }
                 }
             }

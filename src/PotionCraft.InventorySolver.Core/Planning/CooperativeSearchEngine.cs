@@ -116,19 +116,23 @@ public sealed class CooperativeSearchEngine
                 Array.Empty<SearchCandidate>(),0,0,clock.Elapsed.TotalSeconds,diagnostics);
         // Leave the search frontiers untouched. A native rejection or an
         // explicit continuation can still start a full, unrestricted search.
+        SearchCandidate? bufferedSkirt=null;
         if (UseRouteLibrary && !continuing && goal == 3 && request.MaxTargetTier == 3 &&
             request.Compound == null && options.EnableReachability && options.IngredientFamily == null &&
             SearchRequest.IsFreshPot(request) && ReachabilitySearch.Unavailable(request, constraints, goal) == null &&
             SolverRoutes.Strong(request, constraints, options, diagnostics, cancellation,
                 () => { cancellation.ThrowIfCancellationRequested(); revision?.Check(expected, cancellation); },
-                () => clock.Elapsed.TotalSeconds >= options.BudgetSeconds - .01) is { } ready)
+                () => clock.Elapsed.TotalSeconds >= options.BudgetSeconds - .01,
+                first => bufferedSkirt=first) is { } ready)
         {
             diagnostics.FirstCandidateSeconds = diagnostics.FirstGoalSeconds = clock.Elapsed.TotalSeconds;
-            var display=request.ForDisplay(ready);
+            bool padded=SkirtClearance.Prefer(request,bufferedSkirt,ready);
+            var display=request.ForDisplay(padded ? bufferedSkirt! : ready);
             FirstSolution?.Invoke(request, display);
             if (request.ExactSkirts>0 ? ready.Plan.SaltGrains==minimum.Grains : !RefineStrong)
-                return new SearchOutcome(SolverStatus.Tier3PlanReady, "自算路线库 · " + PlanSummary.Describe(ready.Plan),
-                    new[] { display }, 0, 0, clock.Elapsed.TotalSeconds, diagnostics);
+                return new SearchOutcome(SolverStatus.Tier3PlanReady, "自算路线库 · " + PlanSummary.Describe(display.Plan),
+                    padded ? new[] { display,request.ForDisplay(ready) } : new[] { display },
+                    0, 0, clock.Elapsed.TotalSeconds, diagnostics);
             _pool.Publish(request, ready);
         }
         var reported = diagnostics.LibraryAccepted;
@@ -390,6 +394,11 @@ public sealed class CooperativeSearchEngine
             { candidates.Add(polished); candidates.Sort(CandidateVerification.Compare); }
         }
         candidates.RemoveAll(c => !constraints.Accepts(request, c.Plan.Steps, c.Plan.PredictedTier));
+        if(candidates.Count>0 && SkirtClearance.Prefer(request,bufferedSkirt,candidates[0]))
+        {
+            candidates.Remove(bufferedSkirt!);
+            candidates.Insert(0,bufferedSkirt!);
+        }
         var success=candidates.Count>0&&candidates[0].Plan.MeetsOrder&&candidates[0].Plan.PredictedTier==goal;
         var status=success?(goal==3?SolverStatus.Tier3PlanReady:SolverStatus.OrderPlanReady):
             candidates.Count>0?SolverStatus.BudgetExhaustedFallback:SolverStatus.BudgetExhausted;

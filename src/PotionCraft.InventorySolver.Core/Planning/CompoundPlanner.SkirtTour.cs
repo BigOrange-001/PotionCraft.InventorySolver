@@ -67,7 +67,9 @@ public static partial class CompoundPlanner
                 Count=(prior?.Count ?? 0)+(action?.Action==RecipeAction.Ingredient ? 1 : 0);
                 Unstirred=action?.Action==RecipeAction.Ingredient || (prior?.Unstirred==true && arc<=.0001f);
                 Arc=(prior?.Arc ?? 0)+arc;
-                Used=action?.Action==RecipeAction.Ingredient ? 0 : (prior?.Used ?? 0)+arc;
+                // Count only the arc consumed on the last paid skirt. A
+                // queued group must reach it before we can shorten its grind.
+                Used=action?.Action==RecipeAction.Ingredient ? -(prior?.Tail.Length ?? 0) : (prior?.Used ?? 0)+arc;
             }
             internal RecipeStep[] Steps()
             {
@@ -190,6 +192,14 @@ public static partial class CompoundPlanner
                 var s=steps[i];
                 if (s.Action==RecipeAction.Ingredient)
                 {
+                    if (ingredient>=0 && stir<ingredient)
+                    {
+                        // The preceding throws were queued without stirring.
+                        // Charge their full length before fitting the last one.
+                        spent=-(steps[ingredient].ExpectedRemainingPathLength ?? 0);
+                        ingredient=i;
+                        continue;
+                    }
                     if (ingredient>=0 && stir>ingredient && !steps[stir].StirToEnd)
                     {
                         if (spent<_unground || spent>_profile.Full.Length) return false;
@@ -229,12 +239,13 @@ public static partial class CompoundPlanner
                 sun:signed<0 ? n : 0,moon:signed>0 ? n : 0);
         }
 
-        private Step? Draw(Step p,float length)
+        private Step? Draw(Step p,float length,bool straighten=false)
         {
-            if (length<.01f) return p;
+            if (!straighten && length<.01f) return p;
             var dir=_origin-p.At;
             float full=dir.Length;
-            if (full<.01f) return p;
+            if (!straighten && full<.01f) return p;
+            if (straighten) length=full;
             var at=length>=full-.001f ? _origin : p.At+dir*(length/full);
             float extra=at.DistanceTo(_origin)<1e-6f && _world.PourDegreesPerUnit>0
                 ? Math.Max(0,Math.Abs(TierRules.DeltaAngle(p.Angle,_world.BaseAngle))/_world.PourDegreesPerUnit-full) : 0;
@@ -308,7 +319,7 @@ public static partial class CompoundPlanner
             {
                 var difference=Math.Abs(TierRules.DeltaAngle(angle,target.Rotation));
                 if ((p.At+_world.Physics.Offset.Rotate(angle)).DistanceTo(target.Position)>goal.Radius-.005f) return false;
-                float pad=_request.SafeOnly ? .013f : .0002f;
+                float pad=_request.SafeOnly ? .013f : _reserve>0 ? .003f : .0002f;
                 // Mud removes slightly different amounts of paid path at
                 // different stir rates. Leave extra angular margin at a
                 // close tier-III arrival instead of parking on the boundary.
@@ -389,8 +400,8 @@ public static partial class CompoundPlanner
             MathF.Atan2(Point2.Cross(a,b),Point2.Dot(a,b))*(180/MathF.PI);
 
         private float Loss(Step p) =>
-            p.Arc+_price*p.Grains+(1-p.Health)*.55f+
-            Math.Max(0,p.Count-1)*_profile.Full.Length*.04f;
+            (_bundlePass ? .23f : 1)*p.Arc+_price*p.Grains+(1-p.Health)*.55f+
+            Math.Max(0,p.Count-1)*_profile.Full.Length*(_bundlePass ? .01f : .04f);
 
         private float Remaining(Step p) =>
             (_request.RemainingSkirts-p.Count)*_profile.Full.Length+p.Tail.Length;
@@ -434,7 +445,7 @@ public static partial class CompoundPlanner
             void Land(Step p)
             {
                 if (done || p.Grains>=_limit() || p.At.DistanceTo(guide.Target)>goal.Radius+.05f) return;
-                if (next==null && (p.Count!=_request.RemainingSkirts || p.Unstirred)) return;
+                if (next==null && (p.Count!=_request.RemainingSkirts || p.Unstirred || p.Count>0 && p.Used<=0)) return;
                 if (Collect(p,goal) is not {} hit) return;
                 ++Reached[phase];
                 if (next==null)
@@ -455,7 +466,7 @@ public static partial class CompoundPlanner
                     Land(wet);
                 Push(p);
                 if (p.Count>0 && p.Count<_request.RemainingSkirts && p.Tail.Length>.25f && p.Used>_unground+.05f &&
-                    (next==null || _pass%4==2))
+                    (next==null || _pass%4==2 || _bundlePass))
                     Push(new Step(p.At,p.Angle,p.Health,Polyline.Empty,p));
             }
 
@@ -515,6 +526,9 @@ public static partial class CompoundPlanner
                 if (done || _expired()) return;
                 if (p.Tail.Length<.005f && p.Count<_request.RemainingSkirts)
                 {
+                    if (_bundlePass && visits<=20 && p.Count+1<_request.RemainingSkirts)
+                        Bundles(p,guide,next==null,Advance,()=>done);
+                    if (done || _expired()) return;
                     // Vary the first throw's endpoint independently of its
                     // orientation. This can reset the tangent before a turn.
                     float grind=p.Count+1==_request.RemainingSkirts || _pass%4<2
@@ -588,7 +602,7 @@ public static partial class CompoundPlanner
             foreach (var head in heads) Advance(head);
             if (_tight && _request.RemainingSkirts==2 && _gates.Length>0 && !done && _limit()==int.MaxValue)
                 foreach (var head in heads.Take(3)) Relay(head,guide,next,Advance,()=>done);
-            if (_guided && !done)
+            if (_guided && !done && !_bundlePass)
                 foreach (var head in (_world.Physics.InstantRegeneration ? heads.AsEnumerable() :
                     heads.OrderByDescending(h=>h.Health)).Take(2))
                 {
@@ -661,10 +675,12 @@ public static partial class CompoundPlanner
                 // leave margin for shifted trigger ticks before paying for
                 // the independent whole-route perturbation tests.
                 _reserve=_request.SafeOnly ? Math.Max(_floor,(_pass%4) switch
-                    { 1=>.08f, 2=>.15f, 3=>.04f, _=>0 }) : 0;
+                    { 1=>.08f, 2=>.15f, 3=>.04f, _=>0 }) : _pass%4==0 ? 0 : .005f;
                 _guided=_pass>0 && _pass%4!=3 && _options.MemoryMiB>=128;
+                _bundlePass=_request.RemainingSkirts>=3 && _pass%5 is 1 or 3 && !_tight;
                 _width=3+(_pass%5)*2;
                 _price=_limit()<int.MaxValue || _pass%4==3 ? .006f+.018f*(float)_rng.NextDouble() : .0002f;
+                if(_bundlePass) _price=.033f+.042f*(float)_rng.NextDouble();
                 if (_tight && _request.RemainingSkirts<=2 && _world.Physics.InstantRegeneration &&
                     (_limit()==int.MaxValue || _pass%4==2))
                 {

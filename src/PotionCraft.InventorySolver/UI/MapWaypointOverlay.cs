@@ -195,8 +195,7 @@ internal sealed class MapWaypointOverlay : IDisposable
         for (var i = first; i < end; i++)
         {
             var step = plan.Steps[i];
-            if (!step.ExpectedPosition.HasValue) continue;
-            var pos = step.ExpectedPosition.Value;
+            if (step.ExpectedLanding is not {} pos) continue;
 
             var go = new GameObject("Waypoint_" + (i + 1));
             go.layer = layer;

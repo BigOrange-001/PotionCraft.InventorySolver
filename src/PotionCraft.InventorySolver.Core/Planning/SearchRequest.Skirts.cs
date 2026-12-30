@@ -177,6 +177,20 @@ public sealed partial class SearchRequest
         return new SearchCandidate(plan, candidate.Position, candidate.Angle, candidate.Power);
     }
 
-    internal IEnumerable<SearchCandidate> ForDisplay(IEnumerable<SearchCandidate> results) => ExactSkirts == 0 ? results :
-        results.Where(c => AcceptsSkirts(c.Plan.Steps)).Select(ForDisplay).OrderBy(c => c, CandidateVerification.ByCost);
+    internal IEnumerable<SearchCandidate> ForDisplay(IEnumerable<SearchCandidate> results)
+    {
+        if (ExactSkirts == 0) return results;
+        var ordered = results.Where(c => AcceptsSkirts(c.Plan.Steps)).Select(ForDisplay)
+            .OrderBy(c => c, CandidateVerification.ByCost).ToList();
+        if (!SafeOnly && ordered.Count > 1)
+        {
+            var choice = ordered.FirstOrDefault(c => SkirtClearance.Prefer(this, c, ordered[0]));
+            if (choice != null)
+            {
+                ordered.Remove(choice);
+                ordered.Insert(0, choice);
+            }
+        }
+        return ordered;
+    }
 }

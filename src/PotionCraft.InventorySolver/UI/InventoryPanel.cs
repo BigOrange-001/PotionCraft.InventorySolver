@@ -1001,7 +1001,7 @@ internal sealed partial class InventoryPanel : IDisposable
 
             UguiControls.Size(error.rectTransform, _showDetails ? 38 : 22);
             if (brew == null) { error.text = "实时数据不可用"; return; }
-            var distance = step.ExpectedPosition.HasValue ? brew.Position.DistanceTo(step.ExpectedPosition.Value) : 0;
+            var distance = step.ExpectedLanding is {} landing ? brew.Position.DistanceTo(landing) : 0;
             var angle = Mathf.Abs(TierRules.DeltaAngle(brew.Angle, step.ExpectedAngle));
             if (step.Action == RecipeAction.Salt)
             {

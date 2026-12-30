@@ -35,7 +35,13 @@ public sealed class PlanAlternative
             string.Concat(groups.Select(g => $"{g.Key.Length}:{g.Key}={g.Sum(s => s.Amount)};"));
     }
 
-    public static IReadOnlyList<PlanAlternative> Select(IReadOnlyList<SearchCandidate> verified, bool safeOnly = SearchPolicy.SafeOnlyByDefault)
+    public static IReadOnlyList<PlanAlternative> Select(IReadOnlyList<SearchCandidate> verified, bool safeOnly = SearchPolicy.SafeOnlyByDefault) =>
+        Select(verified, safeOnly, null);
+
+    public static IReadOnlyList<PlanAlternative> Select(IReadOnlyList<SearchCandidate> verified, SearchRequest request) =>
+        Select(verified, request.SafeOnly, request);
+
+    private static IReadOnlyList<PlanAlternative> Select(IReadOnlyList<SearchCandidate> verified, bool safeOnly, SearchRequest? request)
     {
         var valid = verified.Where(c => c.Plan.MeetsOrder && c.Plan.PredictedTier > 0).ToArray();
         if (valid.Length == 0) return Array.Empty<PlanAlternative>();
@@ -44,6 +50,28 @@ public sealed class PlanAlternative
         var cost = pool.OrderBy(x => x.Candidate, CandidateVerification.ByCost);
         if (pool[0].Plan.RankBySalt)
         {
+            // A previously verified preview can reappear after the worker
+            // returns its final shortlist. Apply the same two-grain window
+            // to the combined list and keep the unpadded record selectable.
+            if (request is { ExactSkirts: > 0, SafeOnly: false })
+            {
+                var minimum = cost.First();
+                var buffered = cost.FirstOrDefault(x => SkirtClearance.Prefer(request, x.Candidate, minimum.Candidate));
+                if (buffered != null)
+                {
+                    buffered.Label = "留余量";
+                    minimum.Label = "省盐";
+                    var picks = new List<PlanAlternative> { buffered, minimum };
+                    foreach (var other in cost)
+                    {
+                        if (picks.Any(p => p.Signature == other.Signature)) continue;
+                        other.Label = "备选";
+                        picks.Add(other);
+                        if (picks.Count == 4) break;
+                    }
+                    return picks;
+                }
+            }
             var ranked = cost.GroupBy(x => x.Signature).Select(g => g.First()).Take(4).ToArray();
             foreach (var choice in ranked) choice.Label = choice == ranked[0] ? "省盐" : "备选";
             return ranked;
