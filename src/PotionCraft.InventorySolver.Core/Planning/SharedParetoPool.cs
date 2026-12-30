@@ -51,7 +51,8 @@ public sealed class SharedParetoPool
         for(var i=0;i<trace.Count;i++)
         {
             var expected=candidate.Plan.Steps[i];var actual=trace[i];
-            if(expected.ExpectedPosition.HasValue&&actual.ExpectedPosition.HasValue&&expected.ExpectedPosition.Value.DistanceTo(actual.ExpectedPosition.Value)>expected.PositionTolerance+.0001f)return false;
+            if(expected.ExpectedLanding is {} end && actual.ExpectedPosition is {} measured &&
+                end.DistanceTo(measured)>expected.PositionTolerance+.0001f) return false;
             if(expected.ExpectedRemainingPathLength.HasValue&&actual.ExpectedRemainingPathLength.HasValue&&
                 i+1<trace.Count-1&&Math.Abs(expected.ExpectedRemainingPathLength.Value-actual.ExpectedRemainingPathLength.Value)>.02f)return false;
         }

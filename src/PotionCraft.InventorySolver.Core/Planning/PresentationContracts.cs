@@ -34,6 +34,19 @@ public sealed class RecipeStep
     public float GrindFraction { get; }
     public string Instruction { get; }
     public Point2? ExpectedPosition { get; }
+    // On a partial vortex turn ExpectedPosition is an input to the heat
+    // controller. Its projection on the tangent can be correct even when
+    // the spiral never crosses that exact point. Compare live drift with
+    // the measured endpoint without changing the control or its tolerance.
+    private Point2? _arcLanding;
+    public Point2? ExpectedLanding => _arcLanding ?? ExpectedPosition;
+    internal RecipeStep WithArcLanding(Point2? endpoint)
+    {
+        if (Action != RecipeAction.VortexArc || !endpoint.HasValue) return this;
+        var copy = (RecipeStep)MemberwiseClone();
+        copy._arcLanding = endpoint;
+        return copy;
+    }
     public RecipeAction Action { get; }
     public float ExpectedAngle { get; }
     public float TravelDistance { get; }

@@ -2,37 +2,40 @@ using System.Text.Json;
 using PotionCraftInventorySolver.Core.Geometry;
 using PotionCraftInventorySolver.Core.Model;
 using PotionCraftInventorySolver.Core.Planning;
+using PotionCraftInventorySolver.Core.Simulation;
 
 internal sealed partial class SkirtFront
 {
-    private void Fit(int index,int count,IEnumerable<Hit> hits)
+    private void Fit(int index,int count,IEnumerable<Hit> hits,int tier,int[,] limit,string output,int preTurn,string? sample=null)
     {
         var goal=goals[index];
         var effect=goal.Target.EffectId;
         var req=new SearchRequest(source.World,source.Snapshot,goal.Target,goal.Radius,Polyline.Empty,true,false,
-            effect,allowRotationSalts:true,allowVortex:true,maxTargetTier:3,safeOnly:safe,exactSkirts:count);
+            effect,allowRotationSalts:true,allowVortex:true,maxTargetTier:tier,safeOnly:safe,exactSkirts:count);
         if(req.SkirtViolation!=null) throw new InvalidDataException(req.SkirtViolation);
         var tried=new HashSet<(Link?,int)>();
+        var spots=new HashSet<(int,int)>();
         int probes=0;
         foreach(var hit in hits)
         {
-            if(probes>=(safe ? 10 : fine ? 64 : 32)) break;
+            if(probes>=(safe ? 10 : tier==1 ? 18 : fine ? 64 : 32)) break;
             if(!tried.Add((hit.State.Last,(int)(hit.Cursor*2)))) continue;
             probes++;
             var controls=new List<Link>();
             for(var t=hit.State.Last;t!=null;t=t.Prev) controls.Add(t);
             controls.Reverse();
             controls.Add(new Link(null,hit.Cursor,Act.Throw,1));
-            int salt=controls.Where(t=>t.Action==Act.Turn).Sum(t=>Math.Abs(t.Id))+Math.Abs(hit.Due);
-            if(salt>=limit[index,count]) continue;
+            int due=hit.Due;
+            int salt=controls.Where(t=>t.Action==Act.Turn).Sum(t=>Math.Abs(t.Id))+Math.Abs(due)+Math.Abs(preTurn);
+            if(sample==null && salt>=limit[index,count]) continue;
             int length=controls.Count;
             var x=controls.Select(t=>t.Cursor).Concat(controls.Select(t=>t.Amount)).ToArray();
             x[^1]=hit.Pull;
             int anchor=controls.FindLastIndex(t=>t.Action==Act.Warp);
             var steps=new List<RecipeStep>();
             RecipePlan Plan(IReadOnlyList<RecipeStep> r,float health=1) => new RecipePlan(source.Snapshot.Sequence,
-                req.Target.Id,r,"",3,health,saltGrains:salt,usesVortex:r.Any(s=>s.Action is RecipeAction.Vortex or RecipeAction.VortexArc),
-                goalTier:3,rankBySalt:true);
+                req.Target.Id,r,"",tier,health,saltGrains:salt,usesVortex:r.Any(s=>s.Action is RecipeAction.Vortex or RecipeAction.VortexArc),
+                goalTier:tier,rankBySalt:true);
             void Salt(int n)
             {
                 if(n!=0) steps.Add(new RecipeStep(n>0 ? source.World.Salts.MoonId : source.World.Salts.SunId,
@@ -45,6 +48,7 @@ internal sealed partial class SkirtFront
             RecipeReplayResult Project(float[] cursor)
             {
                 steps.Clear();
+                Salt(-preTurn);
                 int group=0;
                 while(group<controls.Count)
                 {
@@ -56,6 +60,9 @@ internal sealed partial class SkirtFront
                         steps.Add(new RecipeStep(Skirt,"",grind,"",null,queueOnly:true));
                         if(controls[stop].Id!=0) break;
                     }
+                    if(group==0 && preTurn!=0)
+                        steps.Add(new RecipeStep("base:"+map,"",0,"",source.World.BasePosition,
+                            RecipeAction.Pour,source.World.BaseAngle));
                     float run=0,last=0;
                     for(int i=group;i<=stop;i++)
                     {
@@ -82,6 +89,8 @@ internal sealed partial class SkirtFront
                         {
                             Stir(run);
                             if(c.Action==Act.Turn) Salt(c.Id);
+                            else if(c.Action==Act.Reset)
+                                steps.Add(new RecipeStep("base:"+map,"",0,"",source.World.BasePosition,RecipeAction.Pour,source.World.BaseAngle));
                             else if(c.Action==Act.Pull)
                                 steps.Add(new RecipeStep("base:"+map,"",0,"",new Point2(1,0),RecipeAction.Pour,travelDistance:cursor[length+i]));
                             else
@@ -99,21 +108,55 @@ internal sealed partial class SkirtFront
                 }
                 if(hit.Pull>0)
                     steps.Add(new RecipeStep("base:"+map,"",0,"",goal.Target.Position,RecipeAction.Pour,travelDistance:cursor[^1]));
-                Salt(hit.Due);
-                steps.Add(new RecipeStep("effect:"+effect,"",0,"",goal.Target.Position,RecipeAction.Collect,amount:3));
+                Salt(due);
+                steps.Add(new RecipeStep("effect:"+effect,"",0,"",goal.Target.Position,RecipeAction.Collect,amount:tier));
                 return RecipeReplay.Run(req,Plan(steps),simulator:sim,correctFinalPour:false);
             }
             // Fit all continuous cut positions together. The damped least
             // squares update needs only a 2x2 inverse, regardless of path length.
             var initial=Project(x);
             if(!Usable(initial)) continue;
+            // Save only a replayed prefix, never a simulated effect. Emit
+            // it in a separate format that cannot be packed as a solution.
+            if(sample!=null)
+            {
+                if(initial.MinimumHealth<reserve || initial.Position.DistanceTo(goal.Target.Position)>36) continue;
+                steps.RemoveAt(steps.Count-1);
+                var trace=new List<RecipeStep>();
+                RecipeReplay.Run(req,Plan(steps),trace:trace,simulator:sim,correctFinalPour:false);
+                if(trace.Count!=steps.Count ||
+                    !spots.Add(((int)initial.Position.X,(int)initial.Position.Y))) continue;
+                var saved=new {map,checkpoint=new {count,salt,robust=false,
+                    steps=Stress.Commands(RecipeReplay.BindCommands(steps.ToArray(),trace))}};
+                File.WriteAllBytes(Path.Combine(output,$"{map}-{effect}-{count}-{sample}-{spots.Count}.json"),
+                    JsonSerializer.SerializeToUtf8Bytes(saved));
+                if(spots.Count>=2) break;
+                continue;
+            }
+            var aim=goal.Target.Position;
+            if(tier<3)
+            {
+                var diff=initial.Position-aim;
+                float a=TierRules.DeltaAngle(initial.Angle,goal.Target.Rotation);
+                var rules=source.World.Tiers;
+                // Select a point inside the requested band, including the
+                // upper threshold when a stronger effect would waste a slot.
+                float desired=tier==1 ? rules.Middle*.76f : (rules.Middle+1)*.5f;
+                float lo=0,hi=goal.Radius;
+                for(int b=0;b<16;b++)
+                {
+                    float mid=(lo+hi)*.5f;
+                    if(rules.RawPower(mid,a)>desired) lo=mid; else hi=mid;
+                }
+                aim+=(diff.Length<.0001f ? new Point2(1,0) : diff/diff.Length)*lo;
+            }
             var result=initial;
             var updated=new float[x.Length];
             var jac=new Point2[x.Length];
             for(int pass=0;pass<9;pass++)
             {
-                var err=goal.Target.Position-result.Position;
-                if(result.Success && err.Length<.00015f) break;
+                var err=aim-result.Position;
+                if(result.Success && err.Length<(tier==1 ? .3f : tier==2 ? .04f : .00015f)) break;
                 float xx=.0001f,xy=0,yy=.0001f;
                 for(int i=(fine ? x.Length : length)-1;i>=0;i--)
                 {
@@ -158,7 +201,7 @@ internal sealed partial class SkirtFront
                         updated[i]=Math.Clamp(x[i]+Math.Clamp(Point2.Dot(y,jac[i]),-.7f,.7f)*rate,lo,path.Length);
                     }
                     var trial=Project(updated);
-                    if(!Usable(trial) || trial.Position.DistanceTo(goal.Target.Position)>=err.Length) continue;
+                    if(!Usable(trial) || trial.Position.DistanceTo(aim)>=err.Length) continue;
                     (x,updated)=(updated,x);
                     result=trial;
                     improved=true;
@@ -166,17 +209,27 @@ internal sealed partial class SkirtFront
                 }
                 if(!improved) break;
             }
-            if(!result.Success || !Project(x).Success || !req.AcceptsSkirts(steps)) continue;
+            if(tier==3 && Usable(result))
+            {
+                int actual=FinishDose(index,result.Angle-due*unit,tier,result.Position.DistanceTo(goal.Target.Position));
+                salt+=Math.Abs(actual)-Math.Abs(due);
+                due=actual;
+            }
+            if(salt>=limit[index,count]) continue;
+            var final=Project(x);
+            if(!final.Success || !req.AcceptsSkirts(steps)) continue;
             var rebound=SolverRoutes.Replay(req,steps.ToArray());
             if(rebound==null) continue;
-            var plan=Plan(rebound,result.MinimumHealth);
-            if(!RecipeReplay.Run(req,plan,simulator:sim,correctFinalPour:false).Success) continue;
+            var plan=Plan(rebound,final.MinimumHealth);
+            var clearance=new SkirtClearance(req,plan);
+            if(!RecipeReplay.Run(req,plan,simulator:sim,observe:clearance.Observe,correctFinalPour:false).Success) continue;
+            if(pad>0 && !clearance.Meets(final.MinimumHealth)) continue;
             if(safe && !ReachabilitySearch.ToleratesDrift(req,plan,()=>false)) continue;
-            var floor=req.SkirtFloor(3);
+            var floor=req.SkirtFloor(tier);
             if(salt<floor.Grains || count<floor.Pieces) throw new InvalidDataException(effect);
             var file=Path.Combine(output,$"{map}-{effect}-{count}.json");
-            var data=new {map,effect,count,salt,lower=floor.Grains,angle=floor.Angle,geometry=floor.Geometry,
-                optimal=salt==floor.Grains,plan=Stress.Evaluate(req,plan,3,true)};
+            var data=new {map,effect,count,salt,tier,lower=floor.Grains,angle=floor.Angle,geometry=floor.Geometry,
+                optimal=salt==floor.Grains,plan=Stress.Evaluate(req,plan,tier,true)};
             File.WriteAllBytes(file,JsonSerializer.SerializeToUtf8Bytes(data));
             limit[index,count]=salt;
             Console.WriteLine($"{map} {effect} x{count} {salt}/{floor.Grains} in {probes}");

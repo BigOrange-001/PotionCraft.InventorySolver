@@ -44,7 +44,7 @@ internal static class VortexRecovery
             cancellation.ThrowIfCancellationRequested();
             trace.Clear();
             var result = RecipeReplay.Run(live, Tail(steps), simulator: sim, trace: trace,
-                checkpoint: cancellation.ThrowIfCancellationRequested, nominalStart: anchor?.ExpectedPosition, pulseDelta: Frame,
+                checkpoint: cancellation.ThrowIfCancellationRequested, nominalStart: anchor?.ExpectedLanding, pulseDelta: Frame,
                 correctFinalPour: false);
             if (!result.Success)
             {
@@ -157,7 +157,7 @@ internal static class VortexRecovery
         {
             var path = live.RemainingPath;
             var nearest = Project(path, first.ExpectedPosition!.Value - brew.Position);
-            var miss = anchor?.ExpectedPosition?.DistanceTo(brew.Position) ?? 0;
+            var miss = anchor?.ExpectedLanding?.DistanceTo(brew.Position) ?? 0;
             foreach (var distance in new[] { nearest, first.TravelDistance - miss, first.TravelDistance + miss,
                 first.TravelDistance - miss / 2, first.TravelDistance + miss / 2 })
             {

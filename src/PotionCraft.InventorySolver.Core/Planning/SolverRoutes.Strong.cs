@@ -33,12 +33,15 @@ internal sealed partial class SolverRoutes
         // spending the slice proving that the fragile record misses a stop.
         var matches = rows.Value.Where(row => row.Id.StartsWith(tag,StringComparison.Ordinal) &&
             row.Effects.Length==wanted.Length && row.Effects.All(e=>wanted.Contains(e)));
-        foreach (var row in request.SafeOnly ? matches.OrderByDescending(r=>r.Safe) : matches)
+        static int Grains(Entry r) => int.TryParse(r.Id.Substring(r.Id.LastIndexOf('/')+1),out var n)
+            ? n : int.MaxValue;
+        foreach (var row in request.SafeOnly ? matches.OrderByDescending(r=>r.Safe).ThenBy(Grains) : matches)
             yield return row;
     }
 
     internal static SearchCandidate? Strong(SearchRequest request, OrderConstraints rules, SearchOptions options,
-        SearchDiagnostics stats, CancellationToken token, Action checkpoint, Func<bool> expired)
+        SearchDiagnostics stats, CancellationToken token, Action checkpoint, Func<bool> expired,
+        Action<SearchCandidate>? rememberFirst = null)
     {
         var target = request.Target;
         var key = target.EffectId + ":3";
@@ -60,10 +63,18 @@ internal sealed partial class SolverRoutes
             if (count <= options.MaxIngredients && cost.Complete && cost.Added <= options.GoldLimit)
                 candidates.Add((steps, count, cost, row.Safe));
         }
-        foreach (var candidate in candidates.OrderByDescending(x => request.SafeOnly && x.Safe)
-                     .ThenBy(x => mode == OptimizationMode.CountFirst ? x.Count : x.Cost.Added)
-                     .ThenBy(x => x.Cost.Added).ThenBy(x => x.Count).ThenByDescending(x => x.Safe))
+        // Within an exact-count group the first entry is the screened
+        // recommendation. It can carry up to two extra rotation grains.
+        var ordered = request.ExactSkirts > 0 ? candidates.AsEnumerable() :
+            candidates.OrderByDescending(x => request.SafeOnly && x.Safe)
+                .ThenBy(x => mode == OptimizationMode.CountFirst ? x.Count : x.Cost.Added)
+                .ThenBy(x => x.Cost.Added).ThenBy(x => x.Count).ThenByDescending(x => x.Safe);
+        SearchCandidate? best = null;
+        foreach (var candidate in ordered)
         {
+            // The exact-count ledger charges one per skirt plus one per
+            // grain. A padded hit should not hide a cheaper verified script.
+            if (best != null && candidate.Cost.Added >= best.Plan.MaterialCost!.Added) continue;
             checkpoint();
             if (expired()) break;
             stats.LibraryAttempts++;
@@ -86,8 +97,11 @@ internal sealed partial class SolverRoutes
             // tails. A failed native preview must not cap a later cold run.
             if (!new SharedParetoPool().Publish(request, verified)) continue;
             stats.LibraryAccepted++;
-            return verified;
+            if (request.ExactSkirts == 0 || request.SafeOnly || rememberFirst == null) return verified;
+            if (best == null) rememberFirst(verified);
+            best = verified;
+            if (best.Plan.SaltGrains == 0) break;
         }
-        return null;
+        return best;
     }
 }

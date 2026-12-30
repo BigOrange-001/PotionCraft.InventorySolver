@@ -59,7 +59,7 @@ internal sealed class AutoBrewGuard
     private int Tier(RecipeStep step) => _isCompound ? step.Amount : _plan.PredictedTier;
 
     private static bool OffTarget(RecipeStep step, BrewSnapshot brew) =>
-        step.ExpectedPosition is { } target && !(brew.Position.DistanceTo(target) <= step.PositionTolerance) ||
+        step.ExpectedLanding is { } target && !(brew.Position.DistanceTo(target) <= step.PositionTolerance) ||
         !(Math.Abs(TierRules.DeltaAngle(brew.Angle, step.ExpectedAngle)) <= AutomaticStepProgress.AngleTolerance);
 
     private static bool TailChanged(RecipeStep step, BrewSnapshot brew) =>
@@ -134,7 +134,7 @@ internal sealed class AutoBrewGuard
             var last = _plan.Steps[completed - 1];
             if (OffTarget(last, brew) || TailChanged(last, brew))
             {
-                var positionError = last.ExpectedPosition?.DistanceTo(brew.Position);
+                var positionError = last.ExpectedLanding?.DistanceTo(brew.Position);
                 var angleError = Math.Abs(TierRules.DeltaAngle(brew.Angle, last.ExpectedAngle));
                 var tailError = brew.Motion.RemainingPathLength - last.ExpectedRemainingPathLength;
                 log(FormattableString.Invariant($"[AutoBrew] drift step={completed} action={last.Action} positionError={positionError:F6} limit={last.PositionTolerance:F6} angleError={angleError:F4} angleLimit={AutomaticStepProgress.AngleTolerance:F4} tailDelta={tailError:F6} tailLimit={AutomaticStepProgress.PathTolerance:F4} continuing={completed + 1}"));

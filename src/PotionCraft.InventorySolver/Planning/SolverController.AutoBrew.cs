@@ -208,7 +208,7 @@ internal sealed partial class SolverController
                 {
                     var step = plan.Steps[index];
                     var frame = Mathf.Clamp(Time.smoothDeltaTime, .0001f, .25f);
-                    _log(FormattableString.Invariant($"[AutoBrew] drift={_recoveryKind} step={index+1} expected=({step.ExpectedPosition?.X:F4},{step.ExpectedPosition?.Y:F4}) actual=({brew.Position.X:F4},{brew.Position.Y:F4}) tier={brew.LiveTier} tail={brew.Motion!.RemainingPathLength:F4} dt={frame:R}"));
+                    _log(FormattableString.Invariant($"[AutoBrew] drift={_recoveryKind} step={index+1} expected=({step.ExpectedLanding?.X:F4},{step.ExpectedLanding?.Y:F4}) actual=({brew.Position.X:F4},{brew.Position.Y:F4}) tier={brew.LiveTier} tail={brew.Motion!.RemainingPathLength:F4} dt={frame:R}"));
                     panel.SetBrewPhase($"正在按{_recoveryKind}落点重算");
                     _recoveryCancellation = new CancellationTokenSource();
                     var token = _recoveryCancellation.Token;

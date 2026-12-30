@@ -7,7 +7,8 @@ internal static class Stress
     {
         var simulator = new BrewingSimulator(request.World.Map, request.World.Physics, allowVortex:vortex, useAtlas:false);
         var steps = plan.Steps;
-        var nominal = RecipeReplay.Run(request, plan, simulator:simulator, correctFinalPour:false);
+        var clearance = new SkirtClearance(request,plan);
+        var nominal = RecipeReplay.Run(request, plan, simulator:simulator, observe:clearance.Observe, correctFinalPour:false);
         var active = Enumerable.Range(0,steps.Count).Where(i => steps[i].Action == RecipeAction.Ingredient).ToArray();
         var grinds = steps.Select(s => s.GrindFraction).ToArray();
         var checks = new Dictionary<string, int[]>();
@@ -130,11 +131,16 @@ internal static class Stress
             cost = plan.MaterialCost?.Added, count = plan.IngredientCount, salt = plan.SaltGrains,
             optimization=plan.Optimization.ToString(), width=plan.GrindCertificate?.OperationalWidth,
             nominal.Success, nominal.Tier, nominal.Failure, minHealth, reserve, lowestAt, lowestAttempt, maxShift, failedShift, firstFailure,
+            nominalHealth=nominal.MinimumHealth, powerGap=clearance.PowerGap, contactGap=clearance.ContactGap,
+            margin=nominal.Success && clearance.Meets(nominal.MinimumHealth),
             robust = nominal.Success && nominal.Tier == tier && errors.Count == 0 && minHealth > reserve, checks, errors,
-            steps = steps.Select(s => new { action = s.Action.ToString(), id = s.IngredientId,
-                grind = s.GrindFraction, travel = s.TravelDistance, s.Amount, s.StirToEnd, s.QueueOnly,
-                s.ExpectedAngle, x = s.ExpectedPosition?.X, y = s.ExpectedPosition?.Y, s.TargetHeat,
-                s.AdaptiveStir, s.MinimumGrind, s.IsTeleportation, s.ExpectedRemainingPathLength })
+            steps = Commands(steps)
         };
     }
+
+    internal static object Commands(IEnumerable<RecipeStep> steps) =>
+        steps.Select(s => new { action = s.Action.ToString(), id = s.IngredientId,
+                grind = s.GrindFraction, travel = s.TravelDistance, s.Amount, s.StirToEnd, s.QueueOnly,
+                s.ExpectedAngle, x = s.ExpectedPosition?.X, y = s.ExpectedPosition?.Y, s.TargetHeat,
+                s.AdaptiveStir, s.MinimumGrind, s.IsTeleportation, s.ExpectedRemainingPathLength });
 }

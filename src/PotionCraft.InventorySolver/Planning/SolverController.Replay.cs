@@ -48,16 +48,28 @@ internal sealed partial class SolverController
             var tier = goals[0].Tier;
             if (!request.AcceptsSkirts(steps))
                 throw new InvalidOperationException($"该配方不符合整锅使用 {request.ExactSkirts} 份幻影裙的要求");
-            var plan = new RecipePlan(snap.Sequence, request.Target.Id, steps, preset.Title, tier, preset.MinimumHealth,
+            RecipePlan MakePlan() => new RecipePlan(snap.Sequence, request.Target.Id, steps, preset.Title, tier, preset.MinimumHealth,
                 saltGrains: steps.Where(s => s.Action == RecipeAction.Salt).Sum(s => s.Amount),
                 usesVortex: steps.Any(s => s.Action is RecipeAction.Vortex or RecipeAction.VortexArc or RecipeAction.VortexPulse),
                 goalTier: tier, materialCost: new MaterialCostLedger(request.PricingSnapshot).Estimate(steps),
                 rankBySalt: request.ExactSkirts > 0);
-            var replay = RecipeReplay.Run(request, plan, correctFinalPour: false);
+            var plan = MakePlan();
+            var trace = steps.Any(s => s.Action == RecipeAction.VortexArc)
+                ? new System.Collections.Generic.List<RecipeStep>(steps.Length) : null;
+            var replay = RecipeReplay.Run(request, plan, trace: trace, correctFinalPour: false);
             if (!replay.Success || replay.Tier != tier || !(replay.MinimumHealth > 0))
                 throw new InvalidOperationException("当前地图回放复核失败 " + replay.Failure);
             if (request.SafeOnly && replay.MinimumHealth < .008f)
                 throw new InvalidOperationException("回放最低生命不足 0.8%，不符合「仅安全路线」。");
+            if (trace != null)
+            {
+                // Presets store the original controller inputs. Recover the
+                // nominal stop from the current map, preserving grind ranges.
+                var bound = RecipeReplay.BindCommands(steps, trace);
+                for (var i = 0; i < steps.Length; ++i)
+                    if (steps[i].Action == RecipeAction.VortexArc) steps[i] = bound[i];
+                plan = MakePlan();
+            }
             var candidate = new SearchCandidate(plan, replay.Position, replay.Angle, 1f);
             var choices = PlanAlternative.Select(new[] { candidate }, request.SafeOnly);
             if (choices.Count == 0) throw new InvalidOperationException("当前设置未通过回放复核");

@@ -28,7 +28,7 @@ internal static class PhantomSkirtChecks
         EffectTarget Target(float x, string id = "Test", float degrees = 0) =>
             new("Water/" + id, id, id, new Point2(x, 0), degrees, EffectDiscovery.Known);
         SearchRequest Ask(int n, float x = 2, bool v3 = true, InventoryEntry[]? used = null, InventoryEntry[]? stock = null,
-            CompoundSpec? spec = null, RequirementSnapshot? rule = null, float rotation = 0)
+            CompoundSpec? spec = null, RequirementSnapshot? rule = null, float rotation = 0, bool safeOnly = false)
         {
             var target = Target(x, degrees: rotation);
             var brew = new BrewSnapshot(default, 0, 1, 0, 0, "", 0, "", 0, used ?? Array.Empty<InventoryEntry>(), Array.Empty<string>());
@@ -36,7 +36,7 @@ internal static class PhantomSkirtChecks
             var snap = new GameSnapshot(1, SnapshotAvailability.Ready, "", "Water", "", order, brew, stock ?? inventory, new[] { target });
             return new SearchRequest(world, RecipePricing.ForSearch(snap, v3), target, .4f, Polyline.Empty, true, rule != null,
                 "fixture", allowVortex: false, optimization: OptimizationMode.CountFirst, selectedBonuses: CustomerBonuses.Defaults(order),
-                compound: spec, safeOnly: false, rainbowCap: RainbowCapMode.Salted, exactSkirts: n);
+                compound: spec, safeOnly: safeOnly, rainbowCap: RainbowCapMode.Salted, exactSkirts: n);
         }
         RecipeStep Add(bool queue = false, string id = skirt) => new(id, id, 1, "", null, queueOnly: queue);
         RecipeStep Stir(float d) => new("", "", 0, "", null, RecipeAction.Stir, travelDistance: d, stirToEnd: false);
@@ -58,12 +58,62 @@ internal static class PhantomSkirtChecks
         check(measured[0].TravelDistance==.375f && measured[0].ExpectedPosition?.X==1 &&
             measured[0].ExpectedRemainingPathLength==.625f, "replay keeps stir input and rebinds readings");
         var reset = new RecipeStep("base:Water","",0,"",default(Point2),RecipeAction.Pour,travelDistance:1);
+        var upright = new RecipeStep("base:Water","",0,"",default(Point2),RecipeAction.Pour);
+        var drain = new RecipeStep("","",0,"",null,RecipeAction.Stir,travelDistance:2);
+        check(Replay(Ask(2,-2),Salt(sun,180),Add(true),Add(true),upright,drain,Collect()) &&
+            !Replay(Ask(2,-2),Salt(sun,180),Add(true),upright,Add(true),drain,Collect()),
+            "a stationary pour rotates the entire queued stack and leaves later throws upright");
         check(Replay(Ask(2,1),Add(),reset,Add(),Collect()) && !Replay(Ask(2,1),Add(),reset,Add(true),Collect()),
             "lower-quota seed needs two actual throws and motion on the last one");
 
         var normal = Ask(0);
         var exact = Ask(2);
+        var aim = new RecipeStep("vortex:7","",0,"",new Point2(.85f,0),RecipeAction.VortexArc,travelDistance:.3f);
+        var at = new RecipeStep("vortex:7","",0,"",end,RecipeAction.VortexArc,travelDistance:.299f);
+        var turn = RecipeReplay.BindCommands(new[] { aim }, new[] { at }).Single();
+        check(turn.ExpectedPosition?.X==.85f && turn.ExpectedLanding?.X==1 && turn.TravelDistance==.3f &&
+            aim.ExpectedLanding?.X==.85f && turn.PositionTolerance==aim.PositionTolerance,
+            "arc aiming input and measured landing are separate, without relaxing drift tolerance");
+        var frozen = GrindRobustness.Exact(new SearchCandidate(
+            new RecipePlan(1,exact.Target.Id,new[]{turn},"",3),end,0,1),exact).Plan.Steps.Single();
+        check(frozen.ExpectedLanding?.X==1 && frozen.ExpectedPosition?.X==.85f,
+            "freezing grind controls retains the arc endpoint and its original marker");
+        var freeArc = new RecipeStep("vortex:7","",0,"",null,RecipeAction.VortexArc,travelDistance:.3f);
+        var free = RecipeReplay.BindCommands(new[] { freeArc },new[] { at }).Single();
+        check(!free.ExpectedPosition.HasValue && free.ExpectedLanding?.X==1,
+            "binding an odometer-driven arc does not introduce a marker");
         var pair = new[] { Add(), Add(), Collect() };
+        SearchCandidate Capture(float offset, float hp, int salt, int tier = 2)
+        {
+            var point = new Point2(2 + offset, 0);
+            var acquire = new RecipeStep("effect:Test", "", 0, "", point, RecipeAction.Collect, amount: tier);
+            var steps = new[] { Add(), Add(), Salt(sun, salt), acquire };
+            return new SearchCandidate(new RecipePlan(1, exact.Target.Id, steps, "", tier, hp,
+                saltGrains: salt, goalTier: tier), point, 0, 0);
+        }
+        var fragile = Capture(.12f, .0049f, 25);
+        var padded = Capture(.12f, .005f, 27);
+        check(!SkirtClearance.Buffered(exact, fragile.Plan) && SkirtClearance.Buffered(exact, padded.Plan) &&
+            SkirtClearance.Prefer(exact, padded, fragile), "two grains can buy a half-percent health reserve");
+        var report = exact.ForDisplay(new[] { fragile, padded }).ToArray();
+        var selected = PlanAlternative.Select(report.Reverse().ToArray(), exact);
+        check(report.Length == 2 && report[0].Plan.SaltGrains == 27 && report[1].Plan.SaltGrains == 25 &&
+            selected.Count == 2 && selected[0].Plan.SaltGrains == 27 && selected[1].Plan.SaltGrains == 25 &&
+            selected[0].Label == "留余量" && selected[1].Label == "省盐",
+            "a cheaper preview cannot replace a padded recommendation or hide the strict minimum");
+        check(PlanAlternative.Select(report, Ask(2, safeOnly: true))[0].Plan.SaltGrains == 25 &&
+            PlanAlternative.Select(report, normal)[0].Plan.SaltGrains == 25,
+            "safe-only and unrestricted panels retain the original ordering");
+        check(!SkirtClearance.Prefer(exact, Capture(.12f, 1, 28), fragile) &&
+            !SkirtClearance.Prefer(exact, padded, Capture(.12f, .01f, 25)) &&
+            !SkirtClearance.Prefer(Ask(2, safeOnly: true), padded, fragile) &&
+            !SkirtClearance.Prefer(Ask(3), padded, fragile) &&
+            !SkirtClearance.Prefer(normal, padded, fragile), "reserve exception is limited to marginal exact-count records");
+        check(!SkirtClearance.Buffered(exact, Capture(.01501f, 1, 25).Plan) &&
+            !SkirtClearance.Buffered(exact, Capture(.399f, 1, 25, 1).Plan) &&
+            SkirtClearance.Buffered(exact, Capture(.37f, 1, 25, 1).Plan) &&
+            !SkirtClearance.Buffered(exact, new RecipePlan(1, exact.Target.Id, new[] { Add(), Add() }, "")),
+            "allow clearance below tier III and inside the tier I contact boundary");
         check(normal.Snapshot.Inventory.Count == inventory.Length && normal.Optimization == OptimizationMode.CountFirst &&
             normal.Revision == "fixture" && normal.RainbowCap == RainbowCapMode.Salted, "normal mode keeps stock and preferences");
         check(exact.Snapshot.Inventory.Count == 3 && exact.Snapshot.Inventory[0].Count == 2 &&

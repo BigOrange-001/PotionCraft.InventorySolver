@@ -29,10 +29,15 @@ internal sealed partial class SkirtFront
     private readonly bool dense;
     private readonly bool fine;
     private readonly bool safe;
+    private readonly bool calm;
+    private readonly int tier;
+    private readonly int pad;
+    private readonly int[,]? weak;
+    private int[] checkpoints=[];
     private readonly Stopwatch timer = Stopwatch.StartNew();
     private readonly record struct Motion(Point2 P, float Life, float Low, Link? Last,
         int Phase = 0, int Active = 0, int Complexity = 0);
-    private enum Act { Trim, Throw, Turn, Warp, Arc, Pull }
+    private enum Act { Trim, Throw, Turn, Warp, Arc, Pull, Reset }
     // Persist ancestry at operations only. A walk across 30 cells still
     // emits one stir, with its distance controlled by a continuous cursor.
     private sealed record Link(Link? Prev, float Cursor, Act Action, int Id = 0, float Amount = 0);
@@ -41,15 +46,23 @@ internal sealed partial class SkirtFront
     {
         public readonly string Name;
         public readonly int Phases;
+        public readonly int PreTurn;
         public readonly int[] Angle,Grains,Delta;
         public readonly bool[] Pour;
         public Spin(string spec)
         {
             Name=spec;
             string[] chunks=spec=="0" ? Array.Empty<string>() : spec.Split('+');
+            if(chunks.Length>0 && chunks[0].StartsWith('b'))
+            {
+                PreTurn=int.Parse(chunks[0][1..]);
+                if(PreTurn==0 || Math.Abs(PreTurn)>=500) throw new ArgumentException(spec);
+                chunks=chunks[1..];
+            }
             Phases=chunks.Length;
             if(Phases>12) throw new ArgumentException("At most twelve turn boundaries per sweep.");
             Angle=new int[Phases+1]; Grains=new int[Phases+1];
+            Grains[0]=Math.Abs(PreTurn);
             Delta=new int[Phases]; Pour=new bool[Phases];
             for(int i=0;i<Phases;i++)
             {
@@ -63,24 +76,34 @@ internal sealed partial class SkirtFront
     }
     public static void Run(string[] args)
     {
-        var input=args.Where(x=>x is not ("--dense" or "--fine" or "--safe")).ToArray();
+        int tier=args.Contains("--tier1") ? 1 : args.Contains("--tier2") ? 2 : 3;
+        var anchors=args.FirstOrDefault(s=>s.StartsWith("--anchors="));
+        var input=args.Where(x=>x!=anchors && x is not ("--dense" or "--fine" or "--safe" or "--tier1" or "--tier2" or "--pad" or "--wide" or "--legs" or "--calm")).ToArray();
         if (input.Length is <7 or >10) throw new ArgumentException(
             "--skirt-front maps output Water|Oil|Wine 1,2,3 0,92,100+50 cell [stride] [reserve] [limits.tsv] [--dense] [--fine] [--safe]");
-        var f=new SkirtFront(input,args.Contains("--dense"),args.Contains("--fine"),args.Contains("--safe"));
+        var f=new SkirtFront(input,args.Contains("--dense"),args.Contains("--fine"),args.Contains("--safe"),
+            tier,args.Contains("--wide") ? 12 : args.Contains("--pad") ? 2 : 0,args.Contains("--legs"),args.Contains("--calm"));
+        if(anchors!=null)
+            f.checkpoints=anchors.Substring(10).Split(',').Select(name=>Array.FindIndex(f.goals,g=>g.Target.EffectId==name))
+                .Where(i=>i>=0).ToArray();
         foreach (var s in input[5].Split(',')) f.Sweep(new Spin(s));
     }
-    private SkirtFront(string[] args,bool dense,bool fine,bool safe)
+    private SkirtFront(string[] args,bool dense,bool fine,bool safe,int tier,int pad,bool legs,bool calm)
     {
         this.dense=dense;
         this.fine=fine;
         this.safe=safe;
+        this.calm=calm;
+        this.tier=tier;
+        this.pad=pad;
         output=Directory.CreateDirectory(args[2]).FullName;
         map=args[3];
         counts=args[4].Split(',').Select(int.Parse).Distinct().Order().ToArray();
         cell=float.Parse(args[6]);
         stride=int.Parse(args.ElementAtOrDefault(7)??"18");
         reserve=float.Parse(args.ElementAtOrDefault(8)??".09");
-        if (stride<=0 || !(cell>0 && float.IsFinite(cell)) || !(reserve>=0 && reserve<1) || counts[0]<1 || counts[^1]>4)
+        if (stride<=0 || !(cell>0 && float.IsFinite(cell)) || !(reserve>=0 && reserve<1) ||
+            counts[0]<1 || counts[^1]>SearchPolicy.MaxSkirts)
             throw new ArgumentException("bad grid, reserve or count");
         var all=JsonSerializer.Deserialize<JsonElement>(File.ReadAllBytes(Path.Combine(args[1],map+".json")))
             .GetProperty("effects").EnumerateArray().ToDictionary(x=>x.GetProperty("id").GetString()!,x=>x.GetProperty("radius").GetSingle());
@@ -91,10 +114,10 @@ internal sealed partial class SkirtFront
             Math.Abs(world.Salts.MoonDeltaDegrees+world.Salts.SunDeltaDegrees)>1e-6f || !(world.Salts.MoonDeltaDegrees>=.001f))
             throw new InvalidDataException("Unsupported map or salt model");
         unit=world.Salts.MoonDeltaDegrees;
-        goals=all.Select(x=>new EffectGoal(source.Snapshot.Targets.Single(t=>t.EffectId==x.Key),3,x.Value+physics.Radius)).ToArray();
-        limit=new int[goals.Length,5];
+        goals=all.Select(x=>new EffectGoal(source.Snapshot.Targets.Single(t=>t.EffectId==x.Key),tier,x.Value+physics.Radius)).ToArray();
+        limit=new int[goals.Length,SearchPolicy.MaxSkirts+1];
         for(int i=0;i<goals.Length;i++)
-            for(int j=1;j<=4;j++) limit[i,j]=int.MaxValue;
+            for(int j=1;j<=counts[^1];j++) limit[i,j]=int.MaxValue;
         if (args.Length>9)
         {
             foreach(var line in File.ReadLines(args[9]))
@@ -105,9 +128,14 @@ internal sealed partial class SkirtFront
                 if (fields[0]!=map) continue;
                 int index=Array.FindIndex(goals,g=>g.Target.EffectId==fields[1]);
                 int quota=int.Parse(fields[2]);
-                if(index<0 || quota is <1 or >4) throw new InvalidDataException(line);
+                if(index<0 || quota is <1 or >SearchPolicy.MaxSkirts) throw new InvalidDataException(line);
                 limit[index,quota]=int.Parse(fields[3]);
             }
+        }
+        if(legs && tier==3)
+        {
+            weak=(int[,])limit.Clone();
+            Directory.CreateDirectory(Path.Combine(output,"legs"));
         }
         sim=new BrewingSimulator(world.Map,physics,allowVortex:true,useAtlas:false);
         profile=IngredientPathProfile.For(world.Ingredients.Single(d=>d.Id==Skirt),counts[^1]);
@@ -134,13 +162,13 @@ internal sealed partial class SkirtFront
         for(int i=0;i<world.Map.Vortexes.Count;i++)
         {
             var v=world.Map.Vortexes[i];
-            float r=v.ColliderRadius+physics.Radius-.07f;
+            float r=v.ColliderRadius+physics.Radius-(calm ? .22f : .07f);
             Raster(v.ColliderBounds.Expand(physics.Radius),p=>p.DistanceTo(v.ColliderCenter)<r,gate,checked((byte)(i+1)));
         }
         for(int i=0;i<goals.Length;i++)
         {
             var p=goals[i].Target.Position;
-            float r=fine ? 1.45f : Math.Clamp(cell*.8f,.27f,.73f);
+            float r=tier==1 || weak!=null ? goals[i].Radius : fine ? 1.45f : Math.Clamp(cell*.8f,.27f,.73f);
             Raster(Bounds2.Segment(p,p).Expand(r),q=>q.DistanceTo(p)<r,near,checked((byte)(i+1)));
             if(fine && p.Length>1)
             {
@@ -180,6 +208,22 @@ internal sealed partial class SkirtFront
         return ((x*65536+y)<<8) + (s.Phase<<4) + s.Active;
     }
     private static float Quality(Motion s) => s.Low+.46f*s.Life-.02f*s.Complexity;
+    private int FinishDose(int index,float angle,int grade,float distance=0)
+    {
+        var goal=goals[index];
+        float d=TierRules.DeltaAngle(angle,goal.Target.Rotation);
+        var rules=source.World.Tiers;
+        if(rules.Tier(distance,d,goal.Radius)>=grade) return 0;
+        int nearest=(int)MathF.Round(Math.Abs(d)/unit);
+        int lo=0,hi=nearest;
+        while(lo+1<hi)
+        {
+            int mid=(lo+hi)/2;
+            if(rules.Tier(distance,Math.Abs(d)-mid*unit,goal.Radius)<grade) lo=mid;
+            else hi=mid;
+        }
+        return Math.Sign(d)*Math.Min(hi+pad,nearest);
+    }
     private void Insert(Dictionary<long,Motion> table,Motion s)
     {
         long k=Cell(s);
@@ -190,8 +234,14 @@ internal sealed partial class SkirtFront
         var world=source.World;
         var arms=new Dictionary<(int,int),Point2[]>();
         var finals=new int[goals.Length,spin.Phases+1];
+        // Salt first, queue a stack, then pour at the origin to straighten
+        // the bottle. Only that stack carries the inverse rotation. Later
+        // free pulls leave this orientation intact until the next paid turn.
+        int queued=spin.PreTurn==0 ? 0 : spin.Phases+1;
         for(int i=0;i<=spin.Phases;i++)
         {
+            if(spin.PreTurn!=0)
+                arms[(i,queued)]=path.Points.Select(v=>v.Rotate((spin.Angle[i]+spin.PreTurn)*unit)).ToArray();
             for(int j=0;j<=i;j++)
             {
                 float angle=(spin.Angle[i]-spin.Angle[j])*unit;
@@ -199,12 +249,9 @@ internal sealed partial class SkirtFront
             }
             for(int k=0;k<goals.Length;k++)
             {
-                float d=TierRules.DeltaAngle(spin.Angle[i]*unit,goals[k].Target.Rotation);
                 // Propose a terminal dose assuming exact centering. Replay
                 // below uses the real tier curves and the measured angle.
-                int dose=0,nearest=(int)MathF.Round(Math.Abs(d)/unit);
-                while(dose<nearest && world.Tiers.Tier(0,Math.Abs(d)-dose*unit,goals[k].Radius)<3) dose++;
-                finals[k,i]=Math.Sign(d)*dose;
+                finals[k,i]=FinishDose(k,spin.Angle[i]*unit,tier);
             }
         }
         var front=new Dictionary<long,Motion>();
@@ -216,7 +263,9 @@ internal sealed partial class SkirtFront
         {
             long visited=0;
             var hits=goals.Select(_=>new PriorityQueue<Hit,float>()).ToArray();
-            bool collect=counts.Contains(count);
+            var returns=weak==null ? null : goals.Select(_=>new PriorityQueue<Hit,float>()).ToArray();
+            bool sample=checkpoints.Length>0 && counts.Contains(count);
+            bool collect=checkpoints.Length==0 && counts.Contains(count);
             after.Clear();
             var portals=new HashSet<(int,int,int)>();
             var arcs=new List<Motion>();
@@ -226,7 +275,7 @@ internal sealed partial class SkirtFront
             {
                 int end=Math.Min(last,j+stride);
                 var cursor=path.ArcAt(j);
-                if(count==1) Insert(front,new Motion(default,1,1,j==0 ? null : new Link(null,cursor,Act.Trim)));
+                if(count==1) Insert(front,new Motion(default,1,1,j==0 ? null : new Link(null,cursor,Act.Trim),Active:queued));
                 work.Clear(); arcs.Clear(); portals.Clear();
                 if(dense) ring.Clear();
                 foreach(var s in front.Values)
@@ -244,7 +293,7 @@ internal sealed partial class SkirtFront
                                 Insert(work,new Motion(v.ExitCenter,warp.Health,Math.Min(warp.Minimum,s.Low),
                                     new Link(s.Last,cursor,Act.Warp,id),s.Phase,s.Active,s.Complexity+1));
                         }
-                        if(s.P.DistanceTo(v.EntryCenter)>.93f && (j/stride)%2==0)
+                        if(!calm && s.P.DistanceTo(v.EntryCenter)>.93f && (j/stride)%2==0)
                         {
                             for(int a=1;a<=5;a++)
                             {
@@ -293,7 +342,7 @@ internal sealed partial class SkirtFront
                                     Insert(work,new Motion(v.ExitCenter,warp.Health,Math.Min(warp.Minimum,s.Low),
                                         new Link(s.Last,cursor,Act.Warp,id),s.Phase,s.Active,s.Complexity+1));
                             }
-                            if(s.P.DistanceTo(v.EntryCenter)<.58f) continue;
+                            if(calm || s.P.DistanceTo(v.EntryCenter)<.58f) continue;
                             float hp=s.Life,low=s.Low;
                             var prev=s.P;
                             for(int a=1;a<=14;a++)
@@ -334,12 +383,22 @@ internal sealed partial class SkirtFront
                             arcs.Add(s with {Phase=s.Phase+1,Last=new Link(s.Last,cursor,Act.Turn,delta),Complexity=s.Complexity+1});
                             continue;
                         }
-                        float d=Math.Abs(delta)*unit/world.PourDegreesPerUnit;
-                        if(s.P.Length<d+.01f) continue;
-                        var ray=s.P/s.P.Length;
-                        var endPoint=s.P-ray*d;
-                        float a=BrewingSimulator.PourRotation(s.P,endPoint,world.BasePosition,spin.Angle[s.Phase]*unit,
-                            world.BaseAngle,world.PourDegreesPerUnit,0);
+                        // A pour is limited both by angular speed and by
+                        // the fraction of the radius traversed. Invert both
+                        // constraints, including a final rotation at base.
+                        float from=spin.Angle[s.Phase]*unit;
+                        float extent=TierRules.DeltaAngle(from,world.BaseAngle);
+                        float radius=s.P.Length;
+                        if(world.PourDegreesPerUnit<=0 || radius<.01f || Math.Sign(extent)!=Math.Sign(delta) ||
+                            Math.Abs(delta)*unit>Math.Abs(extent)+.0005f) continue;
+                        bool reset=Math.Abs(extent-delta*unit)<.0005f;
+                        float arc=Math.Abs(delta)*unit/world.PourDegreesPerUnit;
+                        float d=reset ? radius : Math.Max(arc,radius*(delta*unit/extent));
+                        if(!reset && d>=radius-.001f) continue;
+                        var ray=s.P/radius;
+                        var endPoint=reset ? world.BasePosition : s.P-ray*d;
+                        float a=BrewingSimulator.PourRotation(s.P,endPoint,world.BasePosition,from,
+                            world.BaseAngle,world.PourDegreesPerUnit,reset ? Math.Max(0,arc-d) : 0);
                         if(Math.Abs(a-delta*unit)>.001f) continue;
                         float hp=s.Life,low=s.Low;
                         int strokes=(int)Math.Ceiling(d/.17f);
@@ -347,7 +406,7 @@ internal sealed partial class SkirtFront
                         {
                             if(!Alive(s.P-ray*(d*u/strokes),d/strokes,ref hp,ref low)) break;
                             if(u==strokes) arcs.Add(s with {Phase=s.Phase+1,P=endPoint,Life=hp,Low=low,
-                                Last=new Link(s.Last,cursor,Act.Pull,0,d),Complexity=s.Complexity+1});
+                                Last=new Link(s.Last,cursor,reset ? Act.Reset : Act.Pull,0,d),Complexity=s.Complexity+1});
                         }
                     }
                     foreach(var s in arcs) Insert(work,s);
@@ -371,28 +430,49 @@ internal sealed partial class SkirtFront
                         if(!collect) continue;
                         int grid=Grid(p);
                         int i=near[grid]-1;
-                        if(fine && rayAt[grid]>0 && spin.Angle[s.Phase]%1000==0)
+                        if(tier!=1 && fine && rayAt[grid]>0 && (spin.Phases==0 || s.Phase!=0))
                         {
                             int target=rayAt[grid]-1;
-                            int bill=spin.Grains[s.Phase]+Math.Abs(finals[target,s.Phase]);
+                            var q=goals[target].Target.Position;
+                            int finish=finals[target,s.Phase];
+                            if(spin.Angle[s.Phase]%1000!=0 && spin.Grains[s.Phase]<limit[target,count])
+                            {
+                                float angle=spin.Angle[s.Phase]*unit;
+                                var pulled=p*(q.Length/p.Length);
+                                float turn=BrewingSimulator.PourRotation(p,pulled,world.BasePosition,angle,
+                                    world.BaseAngle,world.PourDegreesPerUnit);
+                                finish=FinishDose(target,angle+turn,tier);
+                            }
+                            int bill=spin.Grains[s.Phase]+Math.Abs(finish);
                             if(bill<limit[target,count])
                             {
-                                var q=goals[target].Target.Position;
                                 float costOfPull=p.Length-q.Length;
                                 float rank=(p*(q.Length/p.Length)).DistanceTo(q)+.1f*(1-low)+bill;
                                 var line=hits[target];
                                 if(line.Count<256 || line.Peek().Rank>rank)
                                 {
                                     if(line.Count>=256) line.Dequeue();
-                                    line.Enqueue(new Hit(s,path.ArcAt(k),finals[target,s.Phase],rank,costOfPull),-rank);
+                                    line.Enqueue(new Hit(s,path.ArcAt(k),finish,rank,costOfPull),-rank);
                                 }
                             }
                         }
                         if(i<0 || spin.Phases>0 && s.Phase==0) continue;
                         int due=finals[i,s.Phase];
                         int cost=spin.Grains[s.Phase]+Math.Abs(due);
+                        if(weak!=null && spin.Grains[s.Phase]<weak[i,count])
+                        {
+                            var pile=returns![i];
+                            float value=Math.Abs(p.DistanceTo(goals[i].Target.Position)-.9f)+
+                                .62f*(1-low)+.034f*s.Complexity+spin.Grains[s.Phase];
+                            if(pile.Count<64 || value<pile.Peek().Rank)
+                            {
+                                if(pile.Count>=64) pile.Dequeue();
+                                pile.Enqueue(new Hit(s,path.ArcAt(k),0,value),-value);
+                            }
+                        }
                         if(cost>=limit[i,count]) continue;
-                        float ranking=p.DistanceTo(goals[i].Target.Position)+(safe ? .65f : .23f)*(1-low)
+                        float distance=p.DistanceTo(goals[i].Target.Position);
+                        float ranking=(tier==1 ? Math.Abs(distance-.87f) : distance)+(safe ? .65f : .23f)*(1-low)
                             +(safe ? .047f : .012f)*s.Complexity+cost;
                         var heap=hits[i];
                         if(heap.Count>=256 && heap.Peek().Rank<=ranking) continue;
@@ -401,6 +481,19 @@ internal sealed partial class SkirtFront
                     }
                     if(begin!=end) continue;
                     var t=s with { P=p, Life=life, Low=low };
+                    if(sample && (spin.Phases==0 || s.Phase!=0) && p.Length>19)
+                    {
+                        foreach(int id in checkpoints)
+                        {
+                            float gap=p.DistanceTo(goals[id].Target.Position);
+                            if(gap>36) continue;
+                            float rank=gap+1.3f*(1-low)+.053f*s.Complexity+.002f*spin.Grains[s.Phase];
+                            var line=hits[id];
+                            if(line.Count>=40 && line.Peek().Rank<=rank) continue;
+                            if(line.Count>=40) line.Dequeue();
+                            line.Enqueue(new Hit(s,path.ArcAt(end),0,rank),-rank);
+                        }
+                    }
                     if(end<last) Insert(next,t);
                     if(count==counts[^1] || path.ArcAt(end)<min) continue;
                     var buy=new Link(s.Last,path.ArcAt(end),Act.Throw);
@@ -412,9 +505,13 @@ internal sealed partial class SkirtFront
             }
             for(int i=0;i<goals.Length;i++)
             {
+                if(returns!=null && returns[i].Count>0)
+                    Fit(i,count,returns[i].UnorderedItems.Select(x=>x.Element).OrderBy(h=>h.Rank),
+                        1,weak!,Path.Combine(output,"legs"),spin.PreTurn);
                 if(hits[i].Count==0) continue;
                 if(fine) Console.WriteLine($"Candidate {goals[i].Target.EffectId} x{count} {hits[i].Count} {hits[i].UnorderedItems.Min(x=>x.Element.Rank):F3}");
-                Fit(i,count,hits[i].UnorderedItems.Select(x=>x.Element).OrderBy(h=>h.Rank));
+                Fit(i,count,hits[i].UnorderedItems.Select(x=>x.Element).OrderBy(h=>h.Rank),tier,limit,output,spin.PreTurn,
+                    sample ? spin.Name : null);
             }
             Console.WriteLine($"{spin.Name} x{count} expanded {visited}, next {after.Count}, t={timer.ElapsedMilliseconds}ms");
             (front,after)=(after,front);

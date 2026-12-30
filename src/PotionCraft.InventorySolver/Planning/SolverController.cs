@@ -207,7 +207,7 @@ internal sealed partial class SolverController : IDisposable
             candidate.Plan.PredictedTier != RecipeMapExtractor.VerifyNative(candidate, validation) ||
             !RecipeMapExtractor.VerifyOrder(candidate, validation)) return;
         panel.SetSnapshot(fresh);
-        _choices = PlanAlternative.Select(early.Outcome.Candidates, early.Request.SafeOnly);
+        _choices = PlanAlternative.Select(early.Outcome.Candidates, early.Request);
         _published = early.Request; _preview = early;
         _bonusNotice = "";
         _publishedTechDetail = $"首个方案已复核 · {_elapsed.Elapsed.TotalSeconds:F3} 秒";
@@ -250,7 +250,7 @@ internal sealed partial class SolverController : IDisposable
         // Prefer the worker's final interval certificate on ties, but never
         // lose a verified first solution when refinement produces no improvement.
         if (previous != null && !approved.Contains(previous)) approved.Add(previous);
-        var choices = PlanAlternative.Select(approved, completed.Request.SafeOnly);
+        var choices = PlanAlternative.Select(approved, validation);
         var verified = choices.FirstOrDefault();
         var statsNow = result.Diagnostics;
         if (statsNow != null)

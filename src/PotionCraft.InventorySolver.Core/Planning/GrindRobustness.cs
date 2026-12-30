@@ -55,7 +55,8 @@ public static partial class GrindRobustness
             hasIngredients |= interval != null;
             steps.Add(new RecipeStep(s.IngredientId, s.Name, s.GrindFraction, s.Instruction, s.ExpectedPosition, s.Action,
                 s.ExpectedAngle, s.TravelDistance, s.StirToEnd, request.Compound == null && s.MinimumGrind, s.IsTeleportation, s.Amount, s.TargetHeat,
-                s.ExpectedRemainingPathLength, interval, s.PositionTolerance, s.AdaptiveStir, s.QueueOnly));
+                s.ExpectedRemainingPathLength, interval, s.PositionTolerance, s.AdaptiveStir, s.QueueOnly)
+                .WithArcLanding(s.ExpectedLanding));
         }
         var primary = request.Compound == null ? null : steps.FirstOrDefault(s =>
             s.Action == RecipeAction.Collect && s.IngredientId == "effect:" + request.Target.EffectId);
